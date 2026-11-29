@@ -1,6 +1,7 @@
-"""Strict success rule of the rescue finale: arrival, falls after it, the hold, the distance to the real person.
+"""Strict success rule of the rescue finale: arrival, falls after it, the hold, the distance to the real person;
+and how close a walk came to the site's objects.
 
-Pure Python (runs in env_isaaclab with ``python tests/test_teaming_outcome.py`` or under pytest).
+numpy only (runs in env_isaaclab with ``python tests/test_teaming_outcome.py`` or under pytest).
 """
 
 from __future__ import annotations
@@ -64,6 +65,62 @@ def test_falls_after():
     assert falls_after(None, [1.0, 2.0]) == 0
     assert falls_after(math.nan, [1.0]) == 0
     assert falls_after(10.0, [5.0, 10.0, 11.0]) == 2
+
+
+def _objects():
+    """Ground-truth records: a 1 m crate, a tree (canopy footprint 3 m wide, trunk at its origin) and the pad."""
+    return [
+        {
+            "name": "crate_00",
+            "category": "crate",
+            "footprint_xy": [[0, 0], [1, 0], [1, 1], [0, 1]],
+            "position": [0.5, 0.5, 0],
+        },
+        {
+            "name": "tree_00",
+            "category": "tree",
+            "footprint_xy": [[3.5, -1.5], [6.5, -1.5], [6.5, 1.5], [3.5, 1.5]],
+            "position": [5.0, 0.0, 0.0],
+        },
+        {
+            "name": "landing_pad_00",
+            "category": "landing_pad",
+            "footprint_xy": [[-9, -9], [-7, -9], [-7, -7]],
+            "position": [-8, -8, 0],
+        },
+    ]
+
+
+def test_object_outlines_and_closest_approach():
+    import numpy as np
+
+    from drone_lab.teaming.outcome import (
+        CONTACT_DISTANCE_M,
+        TREE_TRUNK_RADIUS_M,
+        closest_approach,
+        contacts,
+        object_outlines,
+    )
+
+    outlines = object_outlines(_objects())
+    assert [name for name, _ in outlines] == ["crate_00", "tree_00"]  # the pad is walked on
+    trunk = outlines[1][1]
+    assert np.allclose(np.hypot(trunk[:, 0] - 5.0, trunk[:, 1]), TREE_TRUNK_RADIUS_M)
+    # a walk along y = -0.6 under the tree's crown, 0.4 m from its trunk and 0.6 m from the crate
+    walk = np.column_stack([np.linspace(-2.0, 8.0, 101), np.full(101, -0.6)])
+    name, d = closest_approach(walk, outlines)
+    assert name == "tree_00" and abs(d - (0.6 - TREE_TRUNK_RADIUS_M)) < 0.01
+    assert contacts(walk, outlines, CONTACT_DISTANCE_M) == []
+    assert contacts(walk, outlines, 0.5) == ["tree_00"] and contacts(walk, outlines, 0.61) == ["crate_00", "tree_00"]
+    # straight through the crate: inside its outline counts as 0
+    through = np.column_stack([np.linspace(-1.0, 2.0, 31), np.full(31, 0.5)])
+    assert closest_approach(through, outlines) == ("crate_00", 0.0)
+    assert contacts(through, outlines, CONTACT_DISTANCE_M) == ["crate_00"]
+    assert (
+        closest_approach(np.zeros((0, 2)), outlines) == (None, math.inf)
+        and contacts(np.zeros((0, 2)), outlines, 1.0) == []
+    )
+    assert closest_approach(walk, []) == (None, math.inf)
 
 
 if __name__ == "__main__":
