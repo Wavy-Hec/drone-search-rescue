@@ -32,6 +32,11 @@ to turn where it is flat. With ``max_climb_deg`` below ``max_slope_deg`` the rob
 walk up: a move that rises more steeply than ``max_climb_deg`` along its direction is not allowed
 (:meth:`TraversabilityMap.no_climb`).
 
+A map that changes while the robot walks (its own sensor fills in what it sees) does not need the whole analysis
+again: :class:`IncrementalTraversability` recomputes the terrain features in a window around the changed cells
+(how far a change reaches is :func:`terrain_reach_cells`), then the clearance and the cost, and gives the same map
+as :func:`compute_traversability` on the new inputs.
+
 Arrays are ``(ny, nx)`` with row ``iy`` = y index (the :class:`drone_lab.mapping.GridSpec` convention).
 """
 
@@ -49,6 +54,8 @@ from drone_lab.mapping import GridSpec
 
 __all__ = [
     "Footprint",
+    "IncrementalTraversability",
+    "TerrainLayers",
     "TraversabilityCfg",
     "TraversabilityMap",
     "compute_traversability",
@@ -59,6 +66,9 @@ __all__ = [
     "points_in_polygon",
     "rasterize_footprints",
     "step_height",
+    "terrain_layers",
+    "terrain_reach_cells",
+    "traversal_cost",
 ]
 
 
@@ -358,9 +368,18 @@ def plane_fit_features(
 
 
 def plane_fit_gradient(
-    z: np.ndarray, resolution: float, radius_m: float, min_valid_fraction: float = 0.6
+    z: np.ndarray,
+    resolution: float,
+    radius_m: float,
+    min_valid_fraction: float = 0.6,
+    *,
+    z_ref: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """:func:`plane_fit_features` with the plane's gradient instead of its slope.
+
+    Args:
+        z_ref: Height the fit is centred on [m], for numerical conditioning only (default: the mean of the known
+            heights). A window of a larger map passes the larger map's value, so that it gets the same numbers.
 
     Returns:
         ``(gradient (2, ny, nx) = (dz/dx, dz/dy), roughness = RMS residual [m], valid)``; NaN where fewer than
@@ -373,7 +392,7 @@ def plane_fit_gradient(
     known = np.isfinite(z)
     m = known.astype(float)
     # centre the heights for conditioning (the fit is translation invariant in z)
-    z0 = float(np.nanmean(z)) if known.any() else 0.0
+    z0 = float(z_ref) if z_ref is not None else (float(np.nanmean(z)) if known.any() else 0.0)
     zz = np.where(known, z - z0, 0.0)
 
     def corr(img, kern):
@@ -510,6 +529,99 @@ def rasterize_footprints(grid: GridSpec, footprints: Iterable[Footprint]) -> np.
     return mask
 
 
+# ------------------------------------------------------------------------------------------- terrain layers
+@dataclass
+class TerrainLayers:
+    """The per-cell terrain part of a traversability map (:func:`terrain_layers`); arrays are ``(ny, nx)``."""
+
+    elevation: np.ndarray
+    """Elevation after hole filling [m] (NaN = unknown)."""
+    gradient: np.ndarray
+    """Plane-fit gradient ``(dz/dx, dz/dy)``, shape ``(2, ny, nx)``."""
+    slope_deg: np.ndarray
+    step: np.ndarray
+    roughness: np.ndarray
+    unknown: np.ndarray
+    lethal: np.ndarray
+    """Over a limit, or unknown when unknown is lethal (:attr:`TraversabilityMap.lethal_terrain`)."""
+
+
+def terrain_layers(
+    elevation: np.ndarray, resolution: float, cfg: TraversabilityCfg, *, z_ref: float | None = None
+) -> TerrainLayers:
+    """Hole filling, plane fit, step and the terrain limits of every cell: the part of
+    :func:`compute_traversability` that depends on the elevation alone.
+
+    A cell's layers depend on the elevation up to :func:`terrain_reach_cells` cells away along each axis, so they
+    can be computed in a window of a larger map. ``z_ref`` (see :func:`plane_fit_gradient`) is then the larger
+    map's, and the window gives the same numbers as the whole map wherever its cells are that far from its edge.
+    """
+    z, _ = fill_small_holes(np.asarray(elevation, dtype=float), cfg.fill_holes_iterations, cfg.fill_holes_min_neighbors)
+    gradient, rough, fit_valid = plane_fit_gradient(
+        z, resolution, cfg.footprint_radius_m, cfg.min_valid_fraction, z_ref=z_ref
+    )
+    step = step_height(z, resolution, cfg.step_radius_m)
+    slope_deg = np.degrees(np.arctan(np.hypot(gradient[0], gradient[1])))
+    unknown = ~np.isfinite(z) | ~fit_valid
+    with np.errstate(invalid="ignore"):
+        bad = (
+            (np.nan_to_num(slope_deg, nan=0.0) > cfg.max_slope_deg)
+            | (np.nan_to_num(step, nan=0.0) > cfg.max_step_m)
+            | (np.nan_to_num(rough, nan=0.0) > cfg.max_roughness_m)
+        )
+    lethal = bad | (unknown if cfg.unknown_is_lethal else np.zeros_like(bad))
+    return TerrainLayers(z, gradient, slope_deg, step, rough, unknown, lethal)
+
+
+def terrain_reach_cells(resolution: float, cfg: TraversabilityCfg) -> int:
+    """How far a change of one elevation cell reaches into :func:`terrain_layers`, in cells along each axis: one
+    cell per hole-filling iteration, then the larger of the plane-fit disk and the step window."""
+    r_fit = max(1, int(round(cfg.footprint_radius_m / resolution)))
+    r_step = max(1, int(round(cfg.step_radius_m / resolution)))
+    return max(0, int(cfg.fill_holes_iterations)) + max(r_fit, r_step)
+
+
+def traversal_cost(
+    slope_deg: np.ndarray,
+    step: np.ndarray,
+    roughness: np.ndarray,
+    unknown: np.ndarray,
+    clearance: np.ndarray,
+    lethal: np.ndarray,
+    cfg: TraversabilityCfg,
+) -> np.ndarray:
+    """Cost per metre of every cell (see the module docstring); ``inf`` where ``lethal``. Arrays of any one shape."""
+
+    def term(v, limit):
+        return np.square(np.clip(np.nan_to_num(v, nan=0.0) / max(limit, 1e-9), 0.0, 1.0))
+
+    cost = 1.0 + cfg.w_slope * term(slope_deg, cfg.max_slope_deg)
+    cost += cfg.w_step * term(step, cfg.max_step_m)
+    cost += cfg.w_roughness * term(roughness, cfg.max_roughness_m)
+    if cfg.inflation_buffer_m > 0:
+        band = 1.0 - (clearance - cfg.robot_radius_m) / cfg.inflation_buffer_m
+        cost += cfg.w_inflation * np.square(np.clip(np.nan_to_num(band, nan=0.0, posinf=0.0, neginf=0.0), 0.0, 1.0))
+    if not cfg.unknown_is_lethal:
+        cost += np.where(unknown, cfg.unknown_cost, 0.0)
+    cost[lethal] = np.inf
+    return cost
+
+
+def _obstacle_mask(obstacles: np.ndarray | None, shape: tuple[int, int]) -> np.ndarray:
+    """The caller's obstacle cells, checked: a boolean mask of the grid's shape (all False for None)."""
+    if obstacles is None:
+        return np.zeros(shape, dtype=bool)
+    mask = np.asarray(obstacles)
+    if mask.dtype != bool or mask.shape != shape:
+        raise ValueError(f"obstacles must be a boolean mask of the grid's shape {shape}, got {mask.dtype} {mask.shape}")
+    return mask
+
+
+def _clearance(core: np.ndarray, resolution: float) -> np.ndarray:
+    """Distance from every cell centre to the nearest ``core`` cell centre [m] (inf without one)."""
+    return ndimage.distance_transform_edt(~core) * resolution if core.any() else np.full(core.shape, np.inf)
+
+
 # ----------------------------------------------------------------------------------------------------- main
 def compute_traversability(
     elevation: np.ndarray,
@@ -517,6 +629,8 @@ def compute_traversability(
     cfg: TraversabilityCfg | None = None,
     footprints: Iterable[Footprint] = (),
     obstacles: np.ndarray | None = None,
+    *,
+    z_ref: float | None = None,
 ) -> TraversabilityMap:
     """Slope / step / roughness costs, unknown cells, object footprints and obstacle cells -> inflated cost map.
 
@@ -529,66 +643,169 @@ def compute_traversability(
         obstacles: Extra no-go cells, a boolean ``(ny, nx)`` mask (e.g. what the drone's camera saw standing on
             the terrain, :func:`drone_lab.teaming.inputs.surface_obstacles`); inflated by the robot radius like the
             terrain and the footprints. ``None``: no extra cells.
+        z_ref: Height the plane fits are centred on (numerical conditioning only, see :func:`plane_fit_gradient`;
+            default: the mean of the known heights after hole filling).
     """
     cfg = cfg or TraversabilityCfg()
     z = np.asarray(elevation, dtype=float)
     if z.shape != grid.shape:
         raise ValueError(f"elevation shape {z.shape} does not match the grid {grid.shape}")
-    if obstacles is None:
-        lethal_obstacles = np.zeros(grid.shape, dtype=bool)
-    else:
-        lethal_obstacles = np.asarray(obstacles)
-        if lethal_obstacles.dtype != bool or lethal_obstacles.shape != grid.shape:
-            raise ValueError(
-                f"obstacles must be a boolean mask of the grid's shape {grid.shape}, got "
-                f"{lethal_obstacles.dtype} {lethal_obstacles.shape}"
-            )
-    res = grid.resolution
-    z, _ = fill_small_holes(z, cfg.fill_holes_iterations, cfg.fill_holes_min_neighbors)
-    gradient, rough, fit_valid = plane_fit_gradient(z, res, cfg.footprint_radius_m, cfg.min_valid_fraction)
-    step = step_height(z, res, cfg.step_radius_m)
-    slope_deg = np.degrees(np.arctan(np.hypot(gradient[0], gradient[1])))
-
-    unknown = ~np.isfinite(z) | ~fit_valid
-    with np.errstate(invalid="ignore"):
-        bad = (
-            (np.nan_to_num(slope_deg, nan=0.0) > cfg.max_slope_deg)
-            | (np.nan_to_num(step, nan=0.0) > cfg.max_step_m)
-            | (np.nan_to_num(rough, nan=0.0) > cfg.max_roughness_m)
-        )
-    lethal_terrain = bad | (unknown if cfg.unknown_is_lethal else np.zeros_like(bad))
+    lethal_obstacles = _obstacle_mask(obstacles, grid.shape)
+    terrain = terrain_layers(z, grid.resolution, cfg, z_ref=z_ref)
     footprints = list(footprints)
     lethal_objects = rasterize_footprints(grid, footprints)
-    core = lethal_terrain | lethal_objects | lethal_obstacles
-    clearance = ndimage.distance_transform_edt(~core) * res if core.any() else np.full(z.shape, np.inf)
+    core = terrain.lethal | lethal_objects | lethal_obstacles
+    clearance = _clearance(core, grid.resolution)
     lethal = core | (clearance < cfg.robot_radius_m)
-
-    def term(v, limit):
-        return np.square(np.clip(np.nan_to_num(v, nan=0.0) / max(limit, 1e-9), 0.0, 1.0))
-
-    cost = 1.0 + cfg.w_slope * term(slope_deg, cfg.max_slope_deg)
-    cost += cfg.w_step * term(step, cfg.max_step_m)
-    cost += cfg.w_roughness * term(rough, cfg.max_roughness_m)
-    if cfg.inflation_buffer_m > 0:
-        band = 1.0 - (clearance - cfg.robot_radius_m) / cfg.inflation_buffer_m
-        cost += cfg.w_inflation * np.square(np.clip(np.nan_to_num(band, nan=0.0, posinf=0.0, neginf=0.0), 0.0, 1.0))
-    if not cfg.unknown_is_lethal:
-        cost += np.where(unknown, cfg.unknown_cost, 0.0)
-    cost[lethal] = np.inf
+    cost = traversal_cost(terrain.slope_deg, terrain.step, terrain.roughness, terrain.unknown, clearance, lethal, cfg)
     return TraversabilityMap(
         grid=grid,
         cfg=cfg,
-        elevation=z,
-        slope_deg=slope_deg,
-        step=step,
-        roughness=rough,
-        unknown=unknown,
-        lethal_terrain=lethal_terrain,
+        elevation=terrain.elevation,
+        slope_deg=terrain.slope_deg,
+        step=terrain.step,
+        roughness=terrain.roughness,
+        unknown=terrain.unknown,
+        lethal_terrain=terrain.lethal,
         lethal_objects=lethal_objects,
         lethal_obstacles=lethal_obstacles,
         lethal=lethal,
         clearance=clearance,
         cost=cost,
         footprints=footprints,
-        gradient=gradient,
+        gradient=terrain.gradient,
     )
+
+
+# ------------------------------------------------------------------------------------------- incremental
+def _bounding_box(mask: np.ndarray) -> tuple[int, int, int, int]:
+    """``(iy0, iy1, ix0, ix1)`` (ends exclusive) of the set cells of a non-empty mask."""
+    rows = np.flatnonzero(mask.any(axis=1))
+    cols = np.flatnonzero(mask.any(axis=0))
+    return int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+
+
+def _grown(box: tuple[int, int, int, int], cells: int, shape: tuple[int, int]) -> tuple[int, int, int, int]:
+    """``box`` grown by ``cells`` on every side, clipped to the grid."""
+    iy0, iy1, ix0, ix1 = box
+    return max(0, iy0 - cells), min(shape[0], iy1 + cells), max(0, ix0 - cells), min(shape[1], ix1 + cells)
+
+
+def _union(boxes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
+    return min(b[0] for b in boxes), max(b[1] for b in boxes), min(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
+class IncrementalTraversability:
+    """A traversability map kept up to date while its elevation and obstacle cells change a few at a time.
+
+    The robot's own sensor changes the map around the robot only. :meth:`update` takes the new inputs, finds the
+    cells that changed and recomputes the terrain features (:func:`terrain_layers`) in a window around them only:
+    a change reaches :func:`terrain_reach_cells` cells into the features, so the window spans the changed cells
+    grown by twice that (the features of the outer cells need their own neighbours) and only its inner part, the
+    changed cells grown once, is copied back. The clearance is a distance transform of the whole grid (cheap,
+    and a new obstacle changes it up to the next one), the cost is recomputed wherever a feature, the obstacles
+    or the clearance changed. The result equals :func:`compute_traversability` on the same inputs (with this map's
+    :attr:`z_ref`; the tests check it).
+
+    :attr:`map` is updated in place, so a planner or route check that holds it sees every update.
+    """
+
+    def __init__(
+        self,
+        elevation: np.ndarray,
+        grid: GridSpec,
+        cfg: TraversabilityCfg | None = None,
+        footprints: Iterable[Footprint] = (),
+        obstacles: np.ndarray | None = None,
+    ):
+        cfg = cfg or TraversabilityCfg()
+        self.elevation = np.array(elevation, dtype=float)
+        """The elevation the map was computed from [m] (NaN = unknown)."""
+        if self.elevation.shape != grid.shape:
+            raise ValueError(f"elevation shape {self.elevation.shape} does not match the grid {grid.shape}")
+        filled, _ = fill_small_holes(self.elevation, cfg.fill_holes_iterations, cfg.fill_holes_min_neighbors)
+        self.z_ref = float(np.nanmean(filled)) if np.isfinite(filled).any() else 0.0
+        """Height every plane fit is centred on: the default of :func:`compute_traversability` for the first map,
+        kept for every update so that a window gives the numbers of the whole grid."""
+        obstacle_cells = _obstacle_mask(obstacles, grid.shape).copy()
+        self.map = compute_traversability(self.elevation, grid, cfg, footprints, obstacle_cells, z_ref=self.z_ref)
+        """The current map (updated in place)."""
+        self.reach = terrain_reach_cells(grid.resolution, cfg)
+        """How far a changed elevation cell reaches into the terrain features [cells]."""
+        self.updates = 0
+        """Number of updates that changed something."""
+
+    def update(
+        self,
+        elevation: np.ndarray | None = None,
+        obstacles: np.ndarray | None = None,
+        *,
+        tolerance_m: float = 0.0,
+    ) -> tuple[int, int, int, int] | None:
+        """Bring the map up to date with new inputs: full ``(ny, nx)`` arrays like those of the constructor (None
+        keeps that input as it is).
+
+        An elevation cell counts as changed when it becomes known or unknown, or moves by more than
+        ``tolerance_m``; a cell that moved less keeps the height the map has (:attr:`elevation`), so the map stays
+        within the tolerance of the inputs and small wobbles of a measured height cost nothing.
+
+        Returns:
+            The box ``(iy0, iy1, ix0, ix1)`` (ends exclusive) of the cells whose cost may have changed, or None when
+            nothing changed.
+        """
+        m = self.map
+        cfg, shape, res = m.cfg, m.grid.shape, m.grid.resolution
+        boxes = []
+        if elevation is not None:
+            z = np.asarray(elevation, dtype=float)
+            if z.shape != shape:
+                raise ValueError(f"elevation shape {z.shape} does not match the grid {shape}")
+            known, was_known = np.isfinite(z), np.isfinite(self.elevation)
+            with np.errstate(invalid="ignore"):
+                moved = np.abs(z - self.elevation) > tolerance_m
+            changed = (known != was_known) | (known & was_known & moved)
+            if changed.any():
+                self.elevation[changed] = z[changed]
+                box = _bounding_box(changed)
+                inner = _grown(box, self.reach, shape)
+                outer = _grown(box, 2 * self.reach, shape)
+                window = np.s_[outer[0] : outer[1], outer[2] : outer[3]]
+                part = np.s_[inner[0] - outer[0] : inner[1] - outer[0], inner[2] - outer[2] : inner[3] - outer[2]]
+                cells = np.s_[inner[0] : inner[1], inner[2] : inner[3]]
+                layers = terrain_layers(self.elevation[window], res, cfg, z_ref=self.z_ref)
+                m.elevation[cells] = layers.elevation[part]
+                m.gradient[(slice(None), *cells)] = layers.gradient[(slice(None), *part)]
+                m.slope_deg[cells] = layers.slope_deg[part]
+                m.step[cells] = layers.step[part]
+                m.roughness[cells] = layers.roughness[part]
+                m.unknown[cells] = layers.unknown[part]
+                m.lethal_terrain[cells] = layers.lethal[part]
+                boxes.append(inner)
+        if obstacles is not None:
+            mask = _obstacle_mask(obstacles, shape)
+            changed = mask != m.lethal_obstacles
+            if changed.any():
+                m.lethal_obstacles[changed] = mask[changed]
+                boxes.append(_bounding_box(changed))
+        if not boxes:
+            return None
+        core = m.lethal_terrain | m.lethal_objects | m.lethal_obstacles
+        clearance = _clearance(core, res)
+        changed = clearance != m.clearance
+        if changed.any():
+            boxes.append(_bounding_box(changed))
+        m.clearance = clearance
+        m.lethal[:] = core | (clearance < cfg.robot_radius_m)
+        box = _union(boxes)
+        cells = np.s_[box[0] : box[1], box[2] : box[3]]
+        m.cost[cells] = traversal_cost(
+            m.slope_deg[cells],
+            m.step[cells],
+            m.roughness[cells],
+            m.unknown[cells],
+            clearance[cells],
+            m.lethal[cells],
+            cfg,
+        )
+        self.updates += 1
+        return box

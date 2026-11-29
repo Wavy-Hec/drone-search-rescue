@@ -1,4 +1,6 @@
-"""Traversability on synthetic elevation grids: slope, step, roughness, unknown cells, footprints, inflation.
+"""Traversability on synthetic elevation grids: slope, step, roughness, unknown cells, footprints, inflation; the
+windowed update of a changing map, against a full computation (planes, ledges, noise, holes, footprints and
+obstacles; changes anywhere, the grid's edges included; several robot settings).
 
 numpy + scipy only (runs in env_isaaclab with ``python tests/test_teaming_traversability.py`` or under pytest).
 """
@@ -227,6 +229,114 @@ def test_queries_height_and_sample():
     iy, ix, ok = t.world_to_cell(np.array([0.05]), np.array([-0.05]))
     cx, cy = t.cell_to_world(iy, ix)
     assert ok[0] and abs(cx[0] - 0.1) < 1e-9 and abs(cy[0] + 0.1) < 1e-9
+
+
+# ----------------------------------------------------------------------------------------- incremental map
+LAYERS = ("elevation", "slope_deg", "step", "roughness", "clearance", "cost")
+MASKS = ("unknown", "lethal_terrain", "lethal_objects", "lethal_obstacles", "lethal")
+
+
+def _raises_value_error(fn, *args, **kwargs) -> bool:
+    try:
+        fn(*args, **kwargs)
+    except ValueError:
+        return True
+    return False
+
+
+def _synthetic(rng, ny=60, nx=80, resolution=0.25):
+    """Planes, a ledge, a bump field, noise, holes, two footprints and a few obstacle cells."""
+    from drone_lab.mapping import GridSpec
+    from drone_lab.teaming.traversability import Footprint
+
+    grid = GridSpec(0.0, 0.0, resolution, nx, ny)
+    xs, ys = grid.cell_centers()
+    x, y = np.meshgrid(xs, ys)
+    z = 0.15 * x + 0.3 * np.sin(x / 2.5) * np.cos(y / 2.0) + 0.4 * (x > 0.6 * xs[-1]) + rng.normal(0.0, 0.01, x.shape)
+    z[20:25, 30:34] = np.nan
+    z[5, 5] = z[40, 70] = np.nan
+    z[0, :6] = np.nan  # on the edge
+    footprints = [Footprint(5.0, 5.0, 0.8, "crate"), Footprint(15.0, 10.0, 0.6, "person")]
+    obstacles = np.zeros(grid.shape, dtype=bool)
+    obstacles[40:43, 60:62] = True
+    return grid, z, footprints, obstacles
+
+
+def _assert_same_map(inc, full, label):
+    for name in LAYERS:
+        a, b = getattr(inc.map, name), getattr(full, name)
+        known = np.isfinite(b)
+        assert np.array_equal(np.isfinite(a), known), (label, name)
+        assert np.allclose(a[known], b[known], rtol=0.0, atol=1e-12), (label, name, np.abs(a[known] - b[known]).max())
+    a, b = inc.map.gradient, full.gradient
+    assert np.array_equal(np.isfinite(a), np.isfinite(b)) and np.allclose(a, b, rtol=0.0, atol=1e-12, equal_nan=True)
+    for name in MASKS:
+        assert np.array_equal(getattr(inc.map, name), getattr(full, name)), (label, name)
+
+
+def test_windowed_update_equals_a_full_computation():
+    from drone_lab.teaming.traversability import IncrementalTraversability, TraversabilityCfg, compute_traversability
+
+    rng = np.random.default_rng(11)
+    cfgs = {
+        "go2": TraversabilityCfg(),
+        "custom": TraversabilityCfg(
+            max_slope_deg=23.0, max_step_m=0.15, footprint_radius_m=0.45, robot_radius_m=0.45, w_cross_slope=6.0
+        ),
+        # unknown cells are walkable at a price, no hole filling, a step window of 2 cells
+        "soft": TraversabilityCfg(unknown_is_lethal=False, fill_holes_iterations=0, step_radius_m=0.5),
+    }
+    for name, cfg in cfgs.items():
+        grid, z, footprints, obstacles = _synthetic(rng)
+        inc = IncrementalTraversability(z, grid, cfg, footprints, obstacles)
+        _assert_same_map(inc, compute_traversability(z, grid, cfg, footprints, obstacles, z_ref=inc.z_ref), name)
+        for k in range(30):
+            iy, ix = rng.integers(0, grid.ny), rng.integers(0, grid.nx)
+            if k % 10 == 0:  # on the grid's edges
+                iy, ix = (0, rng.integers(0, grid.nx)) if k % 20 == 0 else (rng.integers(0, grid.ny), grid.nx - 1)
+            h, w = rng.integers(1, 9, size=2)
+            cells = np.s_[iy : iy + h, ix : ix + w]
+            kind = k % 4
+            if kind == 0:  # the robot measured a little higher or lower
+                z[cells] += rng.normal(0.0, 0.2)
+            elif kind == 1:  # it saw what the drone did not (or the reverse)
+                z[cells] = np.where(np.isnan(z[cells]), rng.normal(0.0, 0.3, z[cells].shape), np.nan)
+            elif kind == 2:  # an object it found
+                obstacles[cells] = True
+            else:  # cells it found open
+                obstacles[cells] = False
+            inc.update(z, obstacles)
+            full = compute_traversability(z, grid, cfg, footprints, obstacles, z_ref=inc.z_ref)
+            _assert_same_map(inc, full, f"{name} change {k}")
+
+
+def test_update_reports_what_changed():
+    from drone_lab.teaming.traversability import IncrementalTraversability, TraversabilityCfg, compute_traversability
+
+    grid, z, footprints, obstacles = _synthetic(np.random.default_rng(3))
+    cfg = TraversabilityCfg(footprint_radius_m=0.45, robot_radius_m=0.45)
+    inc = IncrementalTraversability(z, grid, cfg, footprints, obstacles)
+    # the first map is the plain computation's: its default centring height is the one the map keeps
+    _assert_same_map(inc, compute_traversability(z, grid, cfg, footprints, obstacles), "first")
+    assert inc.reach == 2 + 2  # two filling iterations, then the plane-fit disk of 2 cells (0.45 m / 0.25 m)
+    assert inc.update(z.copy(), obstacles.copy()) is None and inc.update() is None and inc.updates == 0
+    # changes below the tolerance are ignored: the map keeps the heights it has
+    nudged = z + 0.02
+    assert inc.update(nudged, tolerance_m=0.03) is None
+    assert np.array_equal(inc.elevation, z, equal_nan=True)
+
+    before = inc.map.cost.copy()
+    z2 = z.copy()
+    z2[30:33, 10:14] += 0.5  # a 0.5 m block
+    box = inc.update(z2, tolerance_m=0.03)
+    assert box is not None and inc.updates == 1
+    changed = ~((before == inc.map.cost) | (np.isinf(before) & np.isinf(inc.map.cost)))
+    iy, ix = np.nonzero(changed)
+    assert changed.any() and iy.min() >= box[0] and iy.max() < box[1] and ix.min() >= box[2] and ix.max() < box[3]
+    assert np.isinf(inc.map.cost[29, 12])  # the block's edge is a step the robot cannot take
+    # checks
+    assert _raises_value_error(inc.update, z[:, :-1])
+    assert _raises_value_error(inc.update, None, obstacles.astype(float))
 
 
 if __name__ == "__main__":
