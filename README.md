@@ -79,7 +79,7 @@ flowchart LR
 | People and objects found (recorded live mission) | **10 / 10** people in the survey area and **40 / 41** objects on the site (the one missed: a responder walking outside the area, never in view), **0** false alarms; pins **4 cm** from the truth on average |
 | Mapping | **100 %** of the site scanned; height map within 4 mm of the true terrain away from steps |
 | Flight | 428 m in about **6 minutes**, take-off to touchdown; landed **7 mm** from the pad centre |
-| Rescue finale (custom quadruped, Isaac Sim PhysX) | **32 / 32** robots reached the person on the drone's map, **0 falls** |
+| Rescue finale (custom quadruped, Isaac Sim PhysX) | **32 / 32** robots reached the person on the drone's map, **0 falls**; on five sites, **160 / 160** strict successes (arrived, held without a fall, within 2.5 m of the real person) |
 
 Details, more runs and how each number is measured: [sim/README.md](sim/README.md) and
 [gcs/README.md](gcs/README.md).
@@ -204,6 +204,7 @@ gcs/          drone_gcs: the ground-control station. Link and wire protocol, liv
 quadruped/    quadruped_lab: the custom quadruped's walking tasks, ported to Isaac Lab 3.0
 scripts/      check.sh (lint and CPU tests), download_assets.sh, run_demo.sh (one mission, optionally the finale),
               run_benchmark.sh (the mission over many site and terrain seeds, then the benchmark table),
+              run_rescue_benchmark.sh (the finale over many sites, then its table),
               make_gif.sh (the README GIFs from the mission videos)
 docs/media/   the GIFs of this README
 ```

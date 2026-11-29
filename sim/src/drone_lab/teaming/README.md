@@ -29,8 +29,13 @@ CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --plan_only --out rescue_p
 # walk it with the custom quadruped (Isaac Sim PhysX) and record the follow-cam video
 python scripts/rescue_finale.py --video --out finale
 
-# 8 robots on the same route at once (small spawn jitter): success rate, falls, times
+# 8 robots on the same route at once (small spawn jitter): arrival and strict success rates, falls, times
 python scripts/rescue_finale.py --num_envs 8 --out finale_x8
+
+# the benchmark: 32 robots on the default person of each site (and on named pins), one table per run and in total
+../scripts/run_rescue_benchmark.sh --seeds 0-4                           # runs/rescue_s<seed>, runs/rescue_benchmark/
+../scripts/run_rescue_benchmark.sh --seeds 0,3 --pins person_04 --dry-run  # print the commands only
+python scripts/aggregate_rescue.py runs/rescue_s* --out runs/my_table    # the table of any set of runs
 
 # from the drone mission: its map and pins (a ground-station report directory, or a drone_lab survey run);
 # --goal_pin names a pin of the report (its id in report.md) instead of the planner's pick
@@ -41,6 +46,7 @@ python scripts/rescue_finale.py --report runs/lawnmower_v1 --video --out from_su
 # another person, stricter limits, another site
 python scripts/rescue_finale.py --goal_pin person_04 --video --out person04
 python scripts/rescue_finale.py --max_slope 22 --video --out rim                    # stays on the crater rim
+python scripts/rescue_finale.py --max_climb 90 --out no_climb_limit                # up as steep as down (23 deg)
 python scripts/rescue_finale.py --sar_seed 3 --video --out site3
 
 # the Go2 fallback (Newton, the backend its policy was trained on), with your own Go2 rough-terrain checkpoint
@@ -61,8 +67,8 @@ bash runs/tour/tour_legs.sh --video     # walk the legs one after another; optio
 Outputs in `runs/<out>/`: `plan.png` (elevation + traversability cost with the route), `plan.json` (route, pins,
 settings, and for a drone report which real person the goal pin marks), `traversability.npz` (all layers), `walk.csv`
 (per step: pose, velocities, command, progress, cross-track error, distances, falls), `walk.png` (walked vs planned,
-speed, distance to the goal), `summary.json` / `summary.txt` (success, time, planned and walked length, falls,
-stop distance, clearance; with several robots the success rate and every robot's result) and, with `--video`,
+speed, distance to the goal), `summary.json` / `summary.txt` (arrival and strict success, time, planned and walked
+length, falls, stop distance, clearance; with several robots both rates and every robot's result) and, with `--video`,
 `rescue.mp4`: a title card with the plan, the follow-cam walk with a minimap and a HUD, and an end card with the
 result. `rescue_share.mp4` is the same video about 5x smaller (x264 crf 26) for a README or a chat. `plan.json` also
 has `surface_obstacle_cells` (the cells the surface map marks, before the inflation; 0 without one) and
@@ -74,6 +80,23 @@ A tour (`--tour`) writes `tour.png` (the cost map with every leg, the stops numb
 person, length, cost, walking time and path; totals; the same surface-obstacle counts) and `tour_legs.sh` (one
 single-goal `rescue_finale.py --start X Y --goal_pin ID --tour_footprints` command per leg, with this run's map and
 robot options), and no `plan.*` or `traversability.npz`. The table of legs is printed too.
+
+**Success.** A robot *arrives* when the path follower reaches the end of the route (`arrived`, and `success` /
+`success_rate` as before). A *strict success* (`strict_success`, `strict_success_rate`) also needs no fall from the
+arrival to the end of the walk, the whole `--hold` (2 s) at the goal, and a last position within `--success_radius`
+(2.5 m, as `--max_goal_snap`) of the centre of the nearest real person: the site's ground truth, not the pin the route
+was planned to (on `--plain_terrain`, the person placed at the goal). `strict_failure` names the first condition that
+failed (`not_arrived`, `fell_after_arrival`, `hold_not_completed`, `no_distance`, `too_far`); the rule is
+`outcome.strict_success`.
+
+**Benchmark.** `../scripts/run_rescue_benchmark.sh` walks 32 robots (`--num-envs`) on the ground truth of each site
+seed (`--seeds 0-4`), for its default person and for every pin of `--pins`, one run each
+(`runs/<name>_s<seed>[_<pin>]`, the console output in `console.log`; a walk that writes no summary is reported and the
+benchmark goes on; options after `--` go to every walk). `scripts/aggregate_rescue.py` then writes
+`runs/<name>_benchmark/benchmark.md`, `.csv` and `.json`: per walk and in total, arrivals, strict successes with a
+95 % Wilson interval, falls (and those after arriving), times and stop distances to the real person. The interval
+counts every robot as one trial; the robots of one walk share their route, so it understates the uncertainty.
+Summaries written before the strict rule still count for arrivals, falls and times.
 
 **Inputs.** `--report` takes a `drone_gcs` mission report (`maps/elevation_mean.npy` + `maps/grid.json`, pins from
 `detections.json`, confirmed ones only) or a `drone_lab` survey run (`elevation_map.npy`; such a run has no pins, so
@@ -93,10 +116,11 @@ where both maps are known and the surface lies more than `--obstacle_height` (de
 is a no-go area like a pin's footprint. `--no_surface_obstacles` plans on the pins alone; a report without the file
 (older reports, `drone_lab` survey runs), `--elevation` and the ground truth plan as before, and the log says so. The
 log line "surface map: N cells ...; M of them were open ground for the terrain limits and the pins" tells what the
-map added: a wall or a pinned crate is in the surface map too. On a stand-in report of the demo site (not a flown
-mission) it closes 248 of 1967 marked cells. No walk has used it yet, and the 0.2 m default has not been checked on
-a real report: if steep ground such as the crater walls gets marked, raise `--obstacle_height`. The person the robot
-walks to is in the surface map too; the goal still snaps to the nearest free cell next to them.
+map added: a wall or a pinned crate is in the surface map too. On the report of a flown mission over the demo site
+(10 of 10 people found) it marks 7,030 cells and closes 1,462-1,470 of them, depending on the goal's footprint; the
+detector pins no trees. Part of the crater's west wall is among them (see the results below): where steep ground gets
+marked, raise `--obstacle_height`. The person the robot walks to is in the surface map
+too; the goal still snaps to the nearest free cell next to them.
 
 **The landing pad and the apron.** The robot starts on the drone's landing pad, which sits on the flat 6 m border
 around the surveyed area. A `drone_lab` survey map does not cover that border, and a `drone_gcs` map knows only the
@@ -111,7 +135,7 @@ mapping rays reach, and what stands there (a tree next to the route from the lan
 
 | `--robot` | Policy | Physics | Planner limits |
 |---|---|---|---|
-| `custom` (default) | `quadruped_lab/checkpoints_2x/height_scanner_model_rslrl5.pt` (task `Isaac-Velocity-Rough-Custom-Quad-v0`) | Isaac Sim PhysX | slope 23 deg, step 0.15 m, roughness 0.05 m, robot radius 0.45 m, slope fit over 0.45 m, cross-slope weight 6 |
+| `custom` (default) | `quadruped_lab/checkpoints_2x/height_scanner_model_rslrl5.pt` (task `Isaac-Velocity-Rough-Custom-Quad-v0`) | Isaac Sim PhysX | slope 23 deg, climb 15 deg, step 0.15 m, roughness 0.05 m, robot radius 0.45 m, slope fit over 0.45 m, cross-slope weight 6 |
 | `go2` | a `model_*.pt` of Isaac Lab's `Isaac-Velocity-Rough-UnitreeGo2`, passed with `--checkpoint` | Newton (MJWarp) | slope 22 deg, step 0.12 m, roughness 0.05 m, robot radius 0.35 m, slope fit over 0.35 m |
 
 The custom quadruped trained on slopes up to 0.4 rise/run (21.8 deg), stairs up to 0.23 m, boxes up to 0.1 m and
@@ -139,7 +163,66 @@ ends on the slope above the person, no robot of 32 goes faster than 1.2 m/s whil
 1.97 m from the person). On the ground truth the route comes down the crater's corner, where the fall line itself
 runs diagonally. The Go2 keeps the plain cost (weight 0).
 
-## Results (2026-11-01, RTX 5080)
+**Climbing.** The policy gets down steeper ground than it can climb. Measured along the planned route (the plane-fit
+gradient in the direction of travel, the quantity the planner limits), the two routes that rose at 21.2 and 21.7 deg,
+both out of the demo site's crater, got 7 and 5 of 32 robots to the person: the others stalled on the wall, still
+commanded 0.7 m/s, until they counted as stuck. Every route that rose at most 14.1 deg got every robot there, and
+robots walked down the crater walls at 22 deg. With an 18 deg limit the two routes went up the walls at an angle
+(17.5 deg along the route on site 1): 28 and 21 of 32. So the custom quadruped's planner refuses every move that rises
+more steeply than `max_climb_deg` = 15 deg along its direction (`--max_climb`; a value at or above `--max_slope` means
+no separate limit) and still lets it go down or across steeper ground, or up it at an angle at 15 deg or less. The
+map is then direction-dependent: A* and the reachability check follow the moves one by one (a slope may lead down to
+a place the robot cannot leave), and the path smoothing checks the same rule. The Go2 has no separate limit.
+
+## Results (2026-11-29, RTX 5080): strict success
+
+**Custom quadruped, Isaac Sim PhysX**, 32 robots per walk starting on the landing pad (small spawn jitter), counted
+with the strict rule (arrived, held 2 s without a fall, stopped within 2.5 m of the real person's centre). The
+simulation is deterministic: the walks of the 2026-11-01 table below that were repeated (site 0 and site 3 on the
+ground truth) gave the same times to the tenth of a second.
+
+**Benchmark** (`../scripts/run_rescue_benchmark.sh --seeds 0-4`: the ground truth of sites 0-4, each site's default
+person), before and after the climb limit:
+
+| Site | Person | No climb limit: strict | Climb limit 15 deg: strict | Route [m] | Time [s] | Stop [m] | Falls |
+|---|---|---|---|---|---|---|---|
+| 0 | person_08, lying on the crater floor | 32 / 32 | 32 / 32 | 16.1 | 23.5-24.1 | 1.01-1.08 | 0 |
+| 1 | person_01, lying | 7 / 32 (25 stuck on the crater wall) | 32 / 32 | 29.2 / 30.1 | 45.7-52.9 | 0.99-1.20 | 1 |
+| 2 | person_04, sitting | 32 / 32 | 32 / 32 | 18.6 | 29.9-31.0 | 1.64-1.89 | 0 |
+| 3 | person_04, lying | 32 / 32 | 32 / 32 | 20.7 / 20.4 | 33.1-36.1 | 0.84-1.12 | 0 |
+| 4 | person_02, sitting | 32 / 32 | 32 / 32 | 22.7 / 22.6 | 33.9-36.4 | 1.07-1.41 | 0 |
+| all | | 135 / 160 (84.4 %; 95 % interval 78.0-89.2 %) | **160 / 160** (100 %; 97.7-100 %) | | | | |
+
+Route, time, stop distance (to the real person's centre) and falls are those with the climb limit; where the limit
+changed the route both lengths are given. Without it, site 1's route came down into the crater and climbed out of it
+at 21.2 deg: 25 robots stalled on the wall (no progress for 30 s) and 3 fell there. With the limit it rises at most
+12.0 deg: one robot fell on the way, respawned and arrived. No robot fell after arriving.
+
+**Tour, walked** (`--tour` on the ground truth of site 0, then `bash runs/<tour>/tour_legs.sh --num_envs 32`). Without
+the climb limit the tour visited 8 of the 11 people in 151.0 m; its fourth leg climbed out of the crater at 21.7 deg
+and got 5 of 32 robots out (6 falls), and on the seventh leg 2 robots fell after arriving, which counting arrivals
+alone misses: 226 / 256 strict successes over the 8 legs. With the limit the tour visits the same 8 people in 209.3 m
+and ends on the crater floor: **256 / 256**, no fall, 0.7-126.5 s per leg.
+
+**Drone report, with and without the surface map** (the flown mission's report above, 32 robots):
+
+| Person | Surface map | Route [m] | Strict | Time [s] | Stop [m] | Closest no-go cell [m] |
+|---|---|---|---|---|---|---|
+| pin 39 (person_05, sitting), the default | yes | 17.7 | 32 / 32 | 26.3-27.9 | 1.42-1.91 | 0.25 |
+| pin 39 | no (`--no_surface_obstacles`) | 17.7 | 32 / 32 | 26.6-28.1 | 1.52-1.95 | 0.25 |
+| pin 34 (person_08, in the crater) | yes | 15.7 | 32 / 32 | 21.9-22.7 | 1.37-1.59 | 0.25 |
+| pin 34 | no | 16.5 | 32 / 32 | 23.9-24.7 | 1.58-1.72 | 0.5 |
+
+For the default person the two routes stay within 0.98 m of each other and never touch a cell the surface map marks.
+For the person in the crater the route changes (up to 2.39 m apart; 0.8 m shorter and 2 s faster with the surface
+map): without it, 27 of its 167 points lie on cells the surface map closes, at x -19.8 to -17.4 m, y -5.7 to -5.0 m.
+That is the crater's west wall, 12.9-21 deg steep, with no object within 4 m in the site's ground truth. There the
+mean of the camera's depth points agrees with the terrain map to 0.01 m, but their highest point (about 5,000 per
+cell) lies 0.25 m above it (at most 0.29 m), over the 0.2 m threshold. The robots walked across it without trouble,
+so these cells are no obstacle; comparing a less extreme statistic of the depth points than their maximum would keep
+them open. The closest approach to a no-go cell is measured on each walk's own map.
+
+## Results of 2026-11-01 (arrivals)
 
 **Custom quadruped, Isaac Sim PhysX, dressed site seed 0**, robots starting on the landing pad, 32 at once (small
 spawn jitter). A robot that falls respawns where it fell, up to `--retries` times (default 2), but no robot here
@@ -209,27 +292,34 @@ moves may not cut the corner of a no-go cell. The start snaps to the nearest fre
 cells are no-go) snaps to the nearest free cell *reachable from the start*, so the robot stops next to the person.
 The grid path is then shortcut by line of sight (never through a no-go cell, and at most 2 % more expensive than the
 stretch it replaces, by the same direction-dependent cost), its corners are rounded where that stays safe, and it is
-resampled every 0.1 m. Without `--goal` / `--goal_pin` the script tries the people 15-25 m from the start first,
+resampled every 0.1 m. With a climb limit a move may not rise more steeply than the limit along its direction in any
+cell it touches (both cells, and for a diagonal the two it squeezes past); the moves are then one-way where the ground
+is steep, so the goal snaps to the nearest free cell reachable move by move (`reachable_cells`, breadth-first with
+the A* rules) and the shortcuts and corner rounding keep to the rule too. Without `--goal` / `--goal_pin` the script
+tries the people 15-25 m from the start first,
 lying ones first, nearest to 20 m first, and takes the first one it can reach.
 
 **Tour** (`tour.py`, `--tour [N]`). One route from the start past the N reachable people nearest to it in a straight
-line (all of them without N, or with 0); a person is reachable when the robot can get within `--max_goal_snap`
-(2.5 m) of their centre, and the others are logged and listed as unreachable. Every person's stop is the one a
-single plan would choose, with the footprint a single plan gives its goal (the exact outline on the ground truth; for
-a drone pin a 1.2 m circle lying, 0.7 m standing). The cost between two stops is their A* cost on the map, cross-slope
-cost included, and the visiting order is the cheapest open route (start, every stop once, no return): exact
-(Held-Karp) up to 12 people, nearest neighbour improved by 2-opt above that, which is not always the best order;
-`tour.json` and the figure say which. Each leg is then planned with `plan_path`. The walking time is length / cruise
-speed (0.7 m/s for the custom quadruped), an estimate: the robots walked 0.51-0.68 m/s above. On the ground truth of
-the demo site (CPU, seconds) the tour visits 8 of the 11 people in 151.0 m, about 216 s: person_10, 02, 08, 09,
-03, 04, 05, 01; person_00, 06 and 07 cannot be reached within 2.5 m. Planning only: nothing new runs in the
-simulator, and the tour has not been walked. Each command of `tour_legs.sh` plans its leg again as a single-goal plan
-from the tour's stop. A single plan gives only its goal the pose-sized footprint and every other person the smaller
-0.6 m one; `--tour_footprints`, which the commands pass, gives every person the tour's footprint instead, so each
-leg plans the same path as in `tour.png` (a test checks this). Each leg is its own simulator run, with the robot
-spawned at the leg's start. In code:
-`plan_tour(tmap, start_xy, goals_xy, max_goal_snap_m=2.5)` returns a `TourResult` (order, legs, unreachable, method,
-length, cost), and `plots.plot_tour` draws it.
+line (all of them without N, or with 0); a person is reachable when the robot can get within `--max_goal_snap` (2.5 m)
+of their centre, and the others are logged and listed as unreachable. Every person's stop is the one a single plan would
+choose, with the footprint a single plan gives its goal (the exact outline on the ground truth; for a drone pin a 1.2 m
+circle lying, 0.7 m standing). The cost between two stops is their A* cost on the map, cross-slope cost included, and
+the visiting order is the cheapest open route (start, every stop once, no return): exact (Held-Karp) up to 12 people,
+nearest neighbour improved by 2-opt above that, which is not always the best order; `tour.json` and the figure say
+which. Each leg is then planned with `plan_path` from one stop to the next. With a climb limit the cost between two
+stops is planned in both directions: a stop the robot can walk down to but not climb back from costs `inf` onwards, so
+the order ends there. When no order can take in every person, the tour visits the largest set it can at the lowest cost
+and reports the others as *stranded* (log, `tour.json`). The walking time is length / cruise speed (0.7 m/s for the
+custom quadruped), an estimate: the robots walked 0.51-0.68 m/s above. On the ground truth of the demo site (CPU,
+seconds) the tour visits 8 of the 11 people in 209.3 m, about 299 s: person_10, 02, 01, 05, 04, 03, 09 and last 08, on
+the crater floor, the one stop it cannot climb out of (without the climb limit: 151.0 m, with person_08 third);
+person_00, 06 and 07 cannot be reached within 2.5 m. The walked legs are in the results above. Each command of
+`tour_legs.sh` plans its leg again as a single-goal plan from the tour's stop. A single plan gives only its goal the
+pose-sized footprint and every other person the smaller 0.6 m one; `--tour_footprints`, which the commands pass, gives
+every person the tour's footprint instead, so each leg plans the same path as in `tour.png` (a test checks this). Each
+leg is its own simulator run, with the robot spawned at the leg's start. In code: `plan_tour(tmap, start_xy, goals_xy,
+max_goal_snap_m=2.5)` returns a `TourResult` (order, legs, unreachable, stranded, method, length, cost), and
+`plots.plot_tour` draws it.
 
 **Follower** (`follower.py`). Pure pursuit: the closest point on the route is searched only around the previous
 progress (so a route that folds back is never skipped), the target is 0.8 m further along, and the robot steers on
@@ -286,3 +376,8 @@ Dijkstra and all permutations, a wall, unreachable people, connected legs and to
 cross-slope cost, `plot_tour`, and the CLI on the ground truth and a synthetic report, where every command of
 `tour_legs.sh`, run in plan mode, plans the path of its tour leg. Both run with numpy, scipy
 and matplotlib; their CLI tests need Isaac Lab and skip without it. The plan mode was tested on synthetic reports only.
+`tests/test_teaming_climb.py`: the climb limit on synthetic ramps, two lanes and walled basins reached through a steep
+trench (down but not up, a diagonal climb refused below and allowed above its grade, the detour over the gentle lane,
+the smoothed path, the directed reachability against A*, tours that end in a dead end or strand one of two).
+`tests/test_teaming_outcome.py`: the strict success rule. `tests/test_rescue_aggregate.py`: the benchmark table
+against hand-computed numbers (Wilson interval, pooled counts, older summaries, single-robot summaries).

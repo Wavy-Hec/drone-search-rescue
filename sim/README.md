@@ -23,7 +23,7 @@ The demo site (seed 0), flown and walked with the commands below on an RTX 5080:
 | Mission | take-off to touchdown in 6 min 16 s along a 428 m path; landed 7 mm from the centre of the pad |
 | People and objects found | 10 / 10 people in the survey area and 40 / 41 objects on the site, no false alarm; pins 4 cm from the truth on average (people 6 cm). The one object missed is a responder walking outside the survey area, never in the camera's view |
 | Map | 100 % of the survey area scanned and 99.8 % photographed; heights within 4 mm of the true terrain where the ground has no step (0.10 m RMSE with the block walls) |
-| Rescue finale | the custom quadruped reached the person the drone found lying in the crater in 24.3 s (16.5 m, no fall); 32 robots at once: 32 / 32 in 23.9-24.7 s, no fall |
+| Rescue finale | the custom quadruped reached the person the drone found lying in the crater in 24.3 s (16.5 m, no fall); 32 robots at once: 32 / 32 in 23.9-24.7 s, no fall. On five sites, 32 robots each: 160 / 160 strict successes (arrived, held 2 s without a fall, within 2.5 m of the real person), with the planner's climb limit (135 / 160 without it) |
 | Detector | 255 of 256 people found on 7 sites never seen in training, 54 of 54 along the mission's path ([details](../gcs/README.md#fine-tuned-detector-for-the-search-and-rescue-site)) |
 | Simulation | 1.45x real time with the Isaac Sim window, the video and the ground station's detector on one machine; 6.3 GiB of GPU memory at the peak |
 
@@ -185,6 +185,16 @@ On the plain survey map the route comes down the crater's north wall, where one 
 after arriving. No robot fell before reaching the person, so none needed the respawn after a fall (`--retries`,
 default 2).
 
+**Strict success and the benchmark.** The table above counts arrivals. A strict success also needs the robot to
+stand at the goal for the 2 s hold without a fall and to stop within 2.5 m of the real person's centre (the site's
+ground truth, not the pin). `../scripts/run_rescue_benchmark.sh --seeds 0-4` walks 32 robots to the default person
+of five sites and puts them in one table (`runs/rescue_benchmark/benchmark.md`, with Wilson intervals). It found
+the robots stalling on site 1, whose route climbed out of the crater at 21 deg: 7 of 32 arrived, 135 / 160 strict
+successes over the five sites. The planner now refuses climbs steeper than 15 deg along the route (below), and the
+same benchmark gives **160 / 160** (0.84-1.89 m from the person, one fall on the way, none after arriving). The
+tour past every reachable person of the demo site, walked leg by leg with 32 robots, gives 256 / 256 (226 / 256
+before). Details: [`src/drone_lab/teaming/README.md`](src/drone_lab/teaming/README.md#results-2026-11-29-rtx-5080-strict-success).
+
 **Which person.** The pins do not say how a person lies, sits or stands; the height of a pin above the mapped ground
 tells a person on the ground from one on their feet (on the demo site 0.1-0.5 m for people lying or sitting,
 0.8-1.9 m for standing ones). So the planner picks a person on the ground 15-25 m from the start first and gives
@@ -197,7 +207,10 @@ the order it first sees each find, so another run of the mission may number them
 route that turned on the crater wall in its last metre made a recorded robot run away at 2.2 m/s and tumble into the
 person half a second after arriving. So the custom quadruped's planner also pays for the slope across its direction
 of travel, and its routes turn on flat ground and come down the fall line
-([details](src/drone_lab/teaming/README.md#the-robots-robotspy)).
+([details](src/drone_lab/teaming/README.md#the-robots-robotspy)). It also gets down steeper ground than it can
+climb: routes that rose at about 21 deg along the route out of the crater got 12 of 64 robots there, routes that rose
+at most 14.1 deg every robot. So no move of its routes may rise more steeply than 15 deg (`--max_climb`); the map is
+then direction-dependent, and a tour ends in the crater, the one place it could not leave.
 
 **The textured site and the Go2.** The site's textured terrain needed one change for walking robots: on PhysX a
 collision mesh with material face subsets stops colliding (the robot fell through the ground), so the rescue tasks
@@ -225,7 +238,8 @@ The finale walks on the standard terrain: it cannot follow a mission flown with 
 CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --plan_only --out rescue_plan    # CPU, seconds: plan only
 python scripts/rescue_finale.py --report ../gcs/runs/<mission> --goal_pin <id> --video --out finale_mission
 python scripts/rescue_finale.py --video --out finale_gt                  # without a report: the ground truth
-python scripts/rescue_finale.py --num_envs 32 --out finale_x32           # 32 robots at once: success rate, falls
+python scripts/rescue_finale.py --num_envs 32 --out finale_x32           # 32 robots at once: both rates, falls
+../scripts/run_rescue_benchmark.sh --seeds 0-4                           # 32 robots on each of five sites: one table
 CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --tour --out tour  # CPU: one route past every reachable person
 bash runs/tour/tour_legs.sh --video                                      # walk the tour's legs one after another
 ```
