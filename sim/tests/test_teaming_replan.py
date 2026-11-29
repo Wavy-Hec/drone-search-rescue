@@ -95,6 +95,22 @@ def test_a_blocked_route_ahead_is_planned_again():
     assert d["reason"] == "blocked" and d["success"] and d["length_m"] == round(plan2.length_m, 2)
 
 
+def test_a_corner_the_route_clipped_when_planned_does_not_count_as_blocked():
+    from drone_lab.teaming.replan import ReplanCfg, Replanner
+
+    grid, z, inc, plan = _site()
+    # the route clips a no-go cell already when it is adopted (a smoothed route can cut the corner of one)
+    route = plan.path_xy.copy()
+    clipped = _box_cells(grid, (5.0, 5.3, 4.9, 5.1))
+    inc.update(obstacles=clipped)
+    rp = Replanner(inc.map, route, (14.0, 5.0), ReplanCfg(horizon_m=6.0, confirmations=1, min_interval_s=0.0))
+    assert rp.check(0.0)[0] == ""  # nothing changed since: no reason to plan again
+    assert rp.step((2.0, 5.0), 0.0, 0.0) is None and not rp.events
+    # a box the robot sees later still blocks it
+    inc.update(obstacles=clipped | _box_cells(grid))
+    assert rp.check(0.0)[0] == "blocked"
+
+
 def test_beyond_the_horizon_and_over_the_final_approach_nothing_happens():
     from drone_lab.teaming.replan import ReplanCfg, Replanner
 

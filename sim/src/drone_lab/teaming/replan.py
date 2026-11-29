@@ -138,6 +138,9 @@ class _Route:
     s: np.ndarray
     reference: np.ndarray
     """Cumulative cost at the points when the route was planned."""
+    blocked_at_plan: np.ndarray
+    """Points already on a no-go cell when the route was planned: a smoothed route may clip the corner of one. Only
+    cells the robot's map closed since then count as blocking it."""
 
     @property
     def length(self) -> float:
@@ -181,8 +184,8 @@ class Replanner:
     def _make_route(self, xy: ArrayLike) -> _Route:
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
         s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
-        reference, _ = route_cost_profile(self.tmap, xy)
-        return _Route(xy, s, reference)
+        reference, blocked = route_cost_profile(self.tmap, xy)
+        return _Route(xy, s, reference, blocked)
 
     def check(self, progress_m: float) -> tuple[str, float | None, float | None]:
         """Look at the route ahead of ``progress_m``: ``(reason, blocked_at_m, cost_ratio)``, where ``reason`` is
@@ -195,6 +198,7 @@ class Replanner:
         i0 = int(np.clip(np.searchsorted(r.s, s0, side="right") - 1, 0, len(r.s) - 1))
         i1 = int(np.clip(np.searchsorted(r.s, s1, side="left"), i0, len(r.s) - 1))
         cumulative, blocked = route_cost_profile(self.tmap, r.xy[i0 : i1 + 1])
+        blocked &= ~r.blocked_at_plan[i0 : i1 + 1]
         if blocked.any():
             first = i0 + int(np.argmax(blocked))
             return "blocked", max(0.0, float(r.s[first]) - s0), None
