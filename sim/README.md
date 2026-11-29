@@ -216,7 +216,8 @@ then direction-dependent, and a tour ends in the crater, the one place it could 
 collision mesh with material face subsets stops colliding (the robot fell through the ground), so the rescue tasks
 move the textures to a render-only copy of the terrain mesh. The Unitree Go2 with Isaac Lab's rough-terrain policy
 is a fallback (`--robot go2 --checkpoint <its model_*.pt>`, on Newton: that policy flips within about 2 s on PhysX);
-it reached the crater person 4/4.
+it reached the crater person 4/4. `--robot custom_rubble` walks the custom quadruped with sphere feet and a policy
+retrained from scratch on terrain like this site's ([`../quadruped/README.md`](../quadruped/README.md)).
 
 **What the detector did not pin.** The drone's elevation map is the bare terrain (in Isaac Sim the mapping rays hit
 only the terrain mesh), so a tree (trees are never labelled) or an object the detector missed did not exist for the
@@ -390,6 +391,7 @@ src/drone_lab/
     sar/            DroneLab-SAR-ARL-Robot-1-v0             (the survey over the dressed site, with the camera)
                     DroneLab-SAR-Trajectory-ARL-Robot-1-v0  (the same, flown by a trajectory-tracking policy)
     rescue/         DroneLab-Rescue-CustomQuad-v0           (the custom quadruped walks a planned route; PhysX)
+                    DroneLab-Rescue-CustomQuad-Rubble-v0    (the same with sphere feet and the rubble policy; PhysX)
                     DroneLab-Rescue-Go2-v0                  (the Go2 fallback; Newton physics)
     track_trajectory/ DroneLab-TrackTrajectory-ARL-Robot-1-v0 (new RL task: follow moving references)
 scripts/

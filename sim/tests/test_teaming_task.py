@@ -1,9 +1,9 @@
 """The rescue tasks and the finale script (no simulator).
 
-* both rescue tasks keep the policy interface of the velocity task their checkpoint was trained on (custom quadruped:
-  ``Isaac-Velocity-Rough-Custom-Quad-v0``; Go2: ``Isaac-Velocity-Rough-UnitreeGo2``), on the survey terrain with the
-  path-following command and deterministic events; the custom quadruped walks the dressed SAR site on Isaac Sim
-  PhysX with the 2.x execution settings;
+* the rescue tasks keep the policy interface of the velocity task their checkpoint was trained on (custom quadruped:
+  ``Isaac-Velocity-Rough-Custom-Quad-v0``, and ``Isaac-Velocity-Rubble-Custom-Quad-v0`` for its rubble policy; Go2:
+  ``Isaac-Velocity-Rough-UnitreeGo2``), on the survey terrain with the path-following command and deterministic
+  events; the custom quadruped walks the dressed SAR site on Isaac Sim PhysX with the 2.x execution settings;
 * the site's textured terrain stays a plain collider (the textures move to a render-only copy of the mesh);
 * the robot's own range sensor (only when asked for): on the height scanner's body, cast against the terrain and
   every object of the site, one target per object (a tree's trunk), the policy's inputs untouched;
@@ -34,6 +34,10 @@ RESCUE_GO2 = "DroneLab-Rescue-Go2-v0"
 BASE_GO2 = "Isaac-Velocity-Rough-UnitreeGo2"
 RESCUE_QUAD = "DroneLab-Rescue-CustomQuad-v0"
 BASE_QUAD = "Isaac-Velocity-Rough-Custom-Quad-v0"
+RESCUE_RUBBLE = "DroneLab-Rescue-CustomQuad-Rubble-v0"
+BASE_RUBBLE = "Isaac-Velocity-Rubble-Custom-Quad-v0"
+RUBBLE_CFG = "quadruped_lab.tasks.locomotion.config.custom_quad.rubble_env_cfg"
+"""The rubble task's module: an installed ``quadruped_lab`` from before the rubble task has none (its tests skip)."""
 POLICY_TERMS = [
     "base_lin_vel",
     "base_ang_vel",
@@ -62,9 +66,11 @@ def _parse(task, overrides=()):
 
     import drone_lab.tasks  # noqa: F401
 
-    if task in (RESCUE_QUAD, BASE_QUAD):
+    if task in (RESCUE_QUAD, BASE_QUAD, RESCUE_RUBBLE, BASE_RUBBLE):
         require("quadruped_lab")
         import quadruped_lab.tasks  # noqa: F401  (registers the custom quadruped's velocity tasks)
+    if task in (RESCUE_RUBBLE, BASE_RUBBLE):
+        require(RUBBLE_CFG)
     return parse_env_cfg(task, device="cpu", overrides=list(overrides))
 
 
@@ -147,6 +153,11 @@ def test_rescue_task_registrations():
             RESCUE_QUAD,
             "drone_lab.tasks.rescue.config.custom_quad.rescue_env_cfg:RescueCustomQuadEnvCfg",
             "quadruped_lab.tasks.locomotion.config.custom_quad.agents.rsl_rl_ppo_cfg:CustomQuadRoughPPORunnerCfg",
+        ),
+        (
+            RESCUE_RUBBLE,
+            "drone_lab.tasks.rescue.config.custom_quad.rescue_rubble_env_cfg:RescueCustomQuadRubbleEnvCfg",
+            "quadruped_lab.tasks.locomotion.config.custom_quad.agents.rsl_rl_ppo_cfg:CustomQuadRubblePPORunnerCfg",
         ),
     ):
         spec = gym.spec(rescue)
@@ -242,6 +253,40 @@ def test_mapping_sensor_sees_the_terrain_and_every_site_object():
     plain = _parse(RESCUE_QUAD)
     add_mapping_sensor(plain)
     assert getattr(plain.scene, MAPPING_SENSOR).mesh_prim_paths == ["/World/ground"]
+
+
+def test_custom_quad_rubble_rescue_task_keeps_its_policy_interface_on_physx():
+    """The rubble policy walks the site of the 2.x policy: same rescue MDP and physics, its own robot and runner."""
+    cfg, base = _parse(RESCUE_RUBBLE), _parse(BASE_RUBBLE)
+    old = _parse(RESCUE_QUAD)
+    from isaaclab.utils import replace
+
+    from drone_lab.tasks.rescue.config.custom_quad.rescue_rubble_env_cfg import RESPAWN_HEIGHT_OFFSET
+
+    _check_policy_interface(cfg, base)
+    _check_rescue_mdp(cfg, base)
+    # the robot with sphere feet, the same physics as the 2.x policy's rescue task
+    assert cfg.scene.robot.spawn.usd_path.endswith("custom_quad/robot_feet.usd")
+    for overrides in ((), ("physics=isaacsim_physx",)):
+        c = _parse(RESCUE_RUBBLE, overrides)
+        assert c.sim.physics == old.sim.physics and c.sim.use_newton_actuators is False
+    for backend in ("newton_mjwarp", "physx"):
+        try:
+            _parse(RESCUE_RUBBLE, [f"physics={backend}"])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"physics={backend} must not resolve")
+    # the same site and the same path follower as the 2.x policy's rescue task; observations as in training
+    assert cfg.scene.sar_site.spawn == old.scene.sar_site.spawn and cfg.scene.person is None
+    assert cfg.commands.base_velocity == replace(old.commands.base_velocity, spawn_height_offset=RESPAWN_HEIGHT_OFFSET)
+    assert cfg.scene.height_scanner.update_period == base.scene.height_scanner.update_period == 0.0
+    assert cfg.terminations.flipped == old.terminations.flipped
+    assert cfg.terminations.goal_reached == old.terminations.goal_reached
+    # placed on the route 0.65 m up: within the 0.5-0.7 m the training resets drop it from
+    spawn = cfg.scene.robot.init_state.pos[2] + RESPAWN_HEIGHT_OFFSET
+    z_lo, z_hi = base.events.reset_base.params["pose_range"]["z"]
+    assert base.scene.robot.init_state.pos[2] + z_lo <= spawn <= base.scene.robot.init_state.pos[2] + z_hi
 
 
 def test_apply_rescue_task_is_robot_agnostic():
@@ -477,13 +522,23 @@ def test_respawns_keep_the_new_route_and_episodes_start_on_the_planned_one():
 def test_robot_profiles():
     from drone_lab.teaming.robots import ROBOTS, quadruped_lab_dir
 
-    assert list(ROBOTS) == ["custom", "go2"]  # the first one is the script's default
-    custom, go2 = ROBOTS["custom"], ROBOTS["go2"]
+    assert list(ROBOTS) == ["custom", "custom_rubble", "go2"]  # the first one is the script's default
+    custom, rubble, go2 = ROBOTS["custom"], ROBOTS["custom_rubble"], ROBOTS["go2"]
     assert (custom.task, custom.physics) == (RESCUE_QUAD, "isaacsim_physx")
+    assert (rubble.task, rubble.physics) == (RESCUE_RUBBLE, "isaacsim_physx")
     assert (go2.task, go2.physics) == (RESCUE_GO2, "newton_mjwarp")
     assert Path(custom.checkpoint) == quadruped_lab_dir() / "checkpoints_2x" / "height_scanner_model_rslrl5.pt"
     if importlib.util.find_spec("quadruped_lab") is not None:
         assert Path(custom.checkpoint).is_file()
+    # the rubble policy is trained in this project (quadruped/README.md): no file before its training run
+    assert Path(rubble.checkpoint) == quadruped_lab_dir() / "checkpoints" / "rubble_policy.pt"
+    # both custom-quadruped policies walk the same routes at the same speed
+    assert rubble.traversability == custom.traversability
+    assert (rubble.cruise_speed, rubble.lookahead_m, rubble.camera_scale) == (
+        custom.cruise_speed,
+        custom.lookahead_m,
+        custom.camera_scale,
+    )
     # the custom quadruped is larger than a Go2 (0.89 m x 0.47 m): it needs more room and fits its plane to its body
     tc, tg = custom.traversability, go2.traversability
     assert tc.robot_radius_m > tg.robot_radius_m and tc.footprint_radius_m > tg.footprint_radius_m

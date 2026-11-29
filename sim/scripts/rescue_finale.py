@@ -15,7 +15,8 @@
    N), in the cheapest order, writes ``tour.png``, ``tour.json`` and ``tour_legs.sh`` (one command per leg, to walk
    them one after another) and stops there too.
 3. **Walk (GPU):** ``--robot custom`` (default): the custom quadruped (``quadruped_lab``, converted 2.x height-scan
-   policy) on Isaac Sim PhysX, the drone mission's backend; ``--robot go2``: the Unitree Go2 with Isaac Lab's
+   policy) on Isaac Sim PhysX, the drone mission's backend; ``--robot custom_rubble``: the same robot with sphere feet
+   and the rubble policy trained from scratch, also on PhysX; ``--robot go2``: the Unitree Go2 with Isaac Lab's
    rough-terrain policy on Newton (the fallback). The rescue task puts the robot on the same seeded terrain and SAR
    site and replaces its velocity command with pure pursuit on the route. After a fall the robot respawns where it
    fell (up to ``--retries`` times).
@@ -68,7 +69,8 @@ parser.add_argument(
     "--robot",
     choices=tuple(ROBOTS),
     default=next(iter(ROBOTS)),
-    help="Ground robot: 'custom' = the custom quadruped on Isaac Sim PhysX, 'go2' = the Go2 fallback on Newton.",
+    help="Ground robot: 'custom' = the custom quadruped on Isaac Sim PhysX, 'custom_rubble' = the same robot with "
+    "sphere feet and its rubble policy (PhysX), 'go2' = the Go2 fallback on Newton.",
 )
 src = parser.add_argument_group("map and pins")
 src.add_argument(

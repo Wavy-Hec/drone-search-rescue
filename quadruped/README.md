@@ -114,8 +114,8 @@ display. Training with 1024 envs needs about 4 GB of GPU memory on Isaac Sim Phy
 
 The rescue finale ([`../sim/src/drone_lab/teaming/README.md`](../sim/src/drone_lab/teaming/README.md)) walks the
 converted 2.x policy across the drone mission's disaster site. `Isaac-Velocity-Rubble-Custom-Quad-v0` trains the same
-network from scratch for that job. It keeps the rough task's 235 observations, so the finale can drive the new policy
-as it drives the old one, and changes what the 2.x policy does wrong there:
+network from scratch for that job. It keeps the rough task's 235 observations, so the finale drives the new policy as
+it drives the old one (`--robot custom_rubble`), and changes what the 2.x policy does wrong there:
 
 | The 2.x policy | The rubble task |
 |---|---|
@@ -133,7 +133,7 @@ run 2-4 h; the smoke test prints the actual iteration time.
 ```bash
 # smoke test: 10 iterations (iteration time, GPU memory, and Episode_Reward/feet_air_time is no longer 0)
 isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 10 --run_name smoke
-# train, then keep the last checkpoint as checkpoints/rubble_policy.pt
+# train, then put the last checkpoint where the finale's `--robot custom_rubble` looks for it
 isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --seed 42 --run_name scratch
 mkdir -p checkpoints
 cp "$(ls -d logs/rsl_rl/custom_quad_rubble/*_scratch | tail -1)/model_3999.pt" checkpoints/rubble_policy.pt

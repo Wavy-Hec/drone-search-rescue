@@ -53,6 +53,9 @@ python scripts/rescue_finale.py --max_slope 22 --video --out rim                
 python scripts/rescue_finale.py --max_climb 90 --out no_climb_limit                # up as steep as down (23 deg)
 python scripts/rescue_finale.py --sar_seed 3 --video --out site3
 
+# the custom quadruped with sphere feet and its rubble policy, once trained (quadruped/README.md)
+python scripts/rescue_finale.py --robot custom_rubble --num_envs 8 --out finale_rubble_x8
+
 # the Go2 fallback (Newton, the backend its policy was trained on), with your own Go2 rough-terrain checkpoint
 python scripts/rescue_finale.py --robot go2 --checkpoint <model_*.pt> --video --out finale_go2
 
@@ -145,18 +148,26 @@ mapping rays reach, and what stands there (a tree next to the route from the lan
 | `--robot` | Policy | Physics | Planner limits |
 |---|---|---|---|
 | `custom` (default) | `quadruped_lab/checkpoints_2x/height_scanner_model_rslrl5.pt` (task `Isaac-Velocity-Rough-Custom-Quad-v0`) | Isaac Sim PhysX | slope 23 deg, climb 15 deg, step 0.15 m, roughness 0.05 m, robot radius 0.45 m, slope fit over 0.45 m, cross-slope weight 6 |
+| `custom_rubble` | `quadruped_lab/checkpoints/rubble_policy.pt` (task `Isaac-Velocity-Rubble-Custom-Quad-v0`, trained from scratch) | Isaac Sim PhysX | those of `custom` |
 | `go2` | a `model_*.pt` of Isaac Lab's `Isaac-Velocity-Rough-UnitreeGo2`, passed with `--checkpoint` | Newton (MJWarp) | slope 22 deg, step 0.12 m, roughness 0.05 m, robot radius 0.35 m, slope fit over 0.35 m |
 
-The custom quadruped trained on slopes up to 0.4 rise/run (21.8 deg), stairs up to 0.23 m, boxes up to 0.1 m and
-random rough ground up to 0.06 m. It is 0.89 m long and 0.47 m wide (feet included) and walks with its trunk about
-0.7 m up, so it gets a larger clearance than the Go2 and the slope is fitted over half its body length. Fitted that
-way, the crater walls of the demo site reach about 24 deg. At 23 deg the routes into the crater run down the fall
-line and end on the crater floor. At 24 deg the planner also takes the steepest parts of the wall: on the ground
-truth the robots still walked straight down them (8 of 8), but on the drone's map the last two metres then ran
-across the wall, and while slowing down for the goal the robots drifted 0.4 m downhill and ended beside the person's
-legs (still 8 of 8 reached). With `--max_slope 22` the route stays on the crater rim and stops on the slope 1.8-2.2 m
-from the person. The `--max_*`, `--robot_radius` and `--cross_slope_weight` flags override any limit or weight;
-`--task`, `--checkpoint`, `--physics`, `--speed` and `--lookahead` override the robot's walk settings.
+The custom quadruped's 2.x policy trained on slopes up to 0.4 rise/run (21.8 deg), stairs up to 0.23 m, boxes up to
+0.1 m and random rough ground up to 0.06 m. The robot is 0.89 m long and 0.47 m wide (feet included) and walks with its
+trunk about 0.7 m up, so it gets a larger clearance than the Go2 and the slope is fitted over half its body length.
+Fitted that way, the crater walls of the demo site reach about 24 deg. At 23 deg the routes into the crater run down the
+fall line and end on the crater floor. At 24 deg the planner also takes the steepest parts of the wall: on the ground
+truth the robots still walked straight down them (8 of 8), but on the drone's map the last two metres then ran across
+the wall, and while slowing down for the goal the robots drifted 0.4 m downhill and ended beside the person's legs
+(still 8 of 8 reached). With `--max_slope 22` the route stays on the crater rim and stops on the slope 1.8-2.2 m from
+the person. The `--max_*`, `--robot_radius` and `--cross_slope_weight` flags override any limit or weight; `--task`,
+`--checkpoint`, `--physics`, `--speed` and `--lookahead` override the robot's walk settings.
+
+**The rubble policy** (`custom_rubble`) is the same robot with sphere feet, so that its feet and not its calves
+touch the ground, and a policy trained from scratch on terrain like this site's (slopes and pits up to 28 deg, rubble,
+boxes and debris up to 0.18 m) with commands like the follower's, a trunk-height target and a penalty for running
+faster than commanded (`quadruped/README.md`, "Retraining for the rescue finale"). It keeps the planner limits of
+`custom`, so a benchmark of both walks the same routes. Its rescue task respawns it 0.15 m higher than its training
+spawn height (0.65 m above the route), which keeps the hind feet clear of a 23 deg slope.
 
 **Steep ground along the fall line.** Turning on a steep descent is what makes this policy run away downhill. In the
 walk logs on this site (about 8,700 policy steps on ground of 17 deg and steeper), yaw-rate commands below 0.4 rad/s
@@ -352,6 +363,9 @@ height scan) are those of the training task, so the checkpoints drive the robots
   converted 2.x checkpoint walks as it did in Isaac Lab 2.3.2 (`quadruped/PORT_NOTES.md`, section 5):
   `sim.use_newton_actuators = False` and `enable_external_forces_every_iteration = False`. The robot respawns
   0.719 m above the ground, its training reset height.
+* `DroneLab-Rescue-CustomQuad-Rubble-v0`: `quadruped_lab`'s `CustomQuadRubbleEnvCfg` (the robot with sphere feet,
+  the same 235 observations as the rough task) on the same site with the same physics and rescue MDP; the agent
+  config is the rubble runner's.
 * `DroneLab-Rescue-Go2-v0`: Isaac Lab's `Isaac-Velocity-Rough-UnitreeGo2` on Newton by default (its checkpoint flips
   within about 2 s on PhysX, a sim-to-sim gap of that checkpoint), on the plain terrain with one person unless the
   script adds the site.
@@ -443,7 +457,7 @@ along the fall line, exact across a plane; A* with direction costs against Dijks
 A* optimality against Dijkstra and obstacle avoidance, snapping and smoothing, failure reasons (a start off the map or
 boxed in is reported once, not once per person), follower limits / steering / goal / progress and a closed-loop run on
 an S-curve, input formats and figures, the apron (added around a survey map, filled in on a site-sized map; drone
-cells unchanged, equal to the terrain mesh), both rescue tasks' parity with the velocity task their checkpoint was
+cells unchanged, equal to the terrain mesh), the rescue tasks' parity with the velocity task their checkpoint was
 trained on (observations, actions, robot, sensors, command ranges, physics settings), the textured site terrain moved
 to a render-only mesh (in-memory USD stage), the robot profiles, and the CLI on the ground truth, a survey map and a
 drone_gcs mission report (start on the landing pad, drone pins only, the goal pin checked against the truth).

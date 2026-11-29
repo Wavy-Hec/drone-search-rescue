@@ -2,11 +2,14 @@
 
 * ``custom`` -- the custom quadruped (``quadruped_lab``): the converted Isaac Lab 2.x height-scan policy on Isaac
   Sim PhysX, the drone mission's backend, so the robot walks the very site the drone flew over.
+* ``custom_rubble`` -- the same robot with sphere feet and the policy trained from scratch on rubble and slopes like
+  the site's (``quadruped_lab`` task ``Isaac-Velocity-Rubble-Custom-Quad-v0``), on Isaac Sim PhysX.
 * ``go2`` -- the Unitree Go2 with Isaac Lab's rough-terrain policy trained on Newton (the fallback; it flips within
   about 2 s on PhysX, so it walks on Newton).
 
 The planner limits follow each policy's training terrain (Isaac Lab's rough-terrain curriculum) and the robot's
-size; ``scripts/rescue_finale.py`` uses them unless a ``--max_*`` / ``--robot_radius`` flag overrides one.
+size, and ``custom_rubble`` keeps those of ``custom`` so that both policies walk the same routes;
+``scripts/rescue_finale.py`` uses them unless a ``--max_*`` / ``--robot_radius`` flag overrides one.
 """
 
 from __future__ import annotations
@@ -88,6 +91,23 @@ CUSTOM_QUAD = RobotProfile(
 )
 """The custom quadruped: ``quadruped_lab`` task ``Isaac-Velocity-Rough-Custom-Quad-v0``, converted 2.x checkpoint."""
 
+CUSTOM_QUAD_RUBBLE = RobotProfile(
+    key="custom_rubble",
+    name="Custom quadruped, rubble policy",
+    task="DroneLab-Rescue-CustomQuad-Rubble-v0",
+    physics="isaacsim_physx",
+    # where the training commands of quadruped/README.md put the last checkpoint of the rubble run
+    checkpoint=str(quadruped_lab_dir() / "checkpoints" / "rubble_policy.pt"),
+    # the planner limits of `custom`, so that a before/after benchmark walks both policies on the same routes. The
+    # rubble policy trained on slopes of up to 28 deg and steps of up to 0.18 m: relax them once it has been measured
+    traversability=CUSTOM_QUAD.traversability,
+    cruise_speed=CUSTOM_QUAD.cruise_speed,
+    lookahead_m=CUSTOM_QUAD.lookahead_m,
+    camera_scale=CUSTOM_QUAD.camera_scale,
+)
+"""The custom quadruped with sphere feet: ``quadruped_lab`` task ``Isaac-Velocity-Rubble-Custom-Quad-v0``, trained from
+scratch (no published checkpoint yet: train it, or pass ``--checkpoint``)."""
+
 GO2 = RobotProfile(
     key="go2",
     name="Go2",
@@ -98,5 +118,5 @@ GO2 = RobotProfile(
 )
 """Unitree Go2: Isaac Lab's ``Isaac-Velocity-Rough-UnitreeGo2`` policy (600 + 900 iterations on Newton)."""
 
-ROBOTS: dict[str, RobotProfile] = {p.key: p for p in (CUSTOM_QUAD, GO2)}
+ROBOTS: dict[str, RobotProfile] = {p.key: p for p in (CUSTOM_QUAD, CUSTOM_QUAD_RUBBLE, GO2)}
 """Robots by ``--robot`` key; the first one is the default."""

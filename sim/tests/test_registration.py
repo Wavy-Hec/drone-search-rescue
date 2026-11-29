@@ -13,6 +13,16 @@ EXPECTED = {
         ),
         "default_agent": "rsl_rl",
     },
+    "DroneLab-Rescue-CustomQuad-Rubble-v0": {
+        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
+        "env_cfg_entry_point": (
+            "drone_lab.tasks.rescue.config.custom_quad.rescue_rubble_env_cfg:RescueCustomQuadRubbleEnvCfg"
+        ),
+        "rsl_rl_cfg_entry_point": (
+            "quadruped_lab.tasks.locomotion.config.custom_quad.agents.rsl_rl_ppo_cfg:CustomQuadRubblePPORunnerCfg"
+        ),
+        "default_agent": "rsl_rl",
+    },
     "DroneLab-Rescue-Go2-v0": {
         "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
         "env_cfg_entry_point": "drone_lab.tasks.rescue.config.go2.rescue_env_cfg:RescueGo2EnvCfg",
