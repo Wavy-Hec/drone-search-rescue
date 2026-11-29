@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -540,7 +541,7 @@ def test_a_fall_right_after_a_new_route_respawns_on_it():
 def test_robot_profiles():
     from drone_lab.teaming.robots import ROBOTS, quadruped_lab_dir
 
-    assert list(ROBOTS) == ["custom", "custom_rubble", "go2"]  # the first one is the script's default
+    assert list(ROBOTS) == ["custom_rubble", "custom", "go2"]  # the first one is the script's default
     custom, rubble, go2 = ROBOTS["custom"], ROBOTS["custom_rubble"], ROBOTS["go2"]
     assert (custom.task, custom.physics) == (RESCUE_QUAD, "isaacsim_physx")
     assert (rubble.task, rubble.physics) == (RESCUE_RUBBLE, "isaacsim_physx")
@@ -550,8 +551,11 @@ def test_robot_profiles():
         assert Path(custom.checkpoint).is_file()
     # the rubble policy is trained in this project (quadruped/README.md): no file before its training run
     assert Path(rubble.checkpoint) == quadruped_lab_dir() / "checkpoints" / "rubble_policy.pt"
-    # both custom-quadruped policies walk the same routes at the same speed
-    assert rubble.traversability == custom.traversability
+    # both custom-quadruped policies walk at the same speed with the same limits, except that the rubble policy may
+    # climb steeper ground
+    assert replace(rubble.traversability, max_climb_deg=None) == replace(custom.traversability, max_climb_deg=None)
+    tc, tr = custom.traversability, rubble.traversability
+    assert tc.max_climb_deg < tr.max_climb_deg < tr.max_slope_deg
     assert (rubble.cruise_speed, rubble.lookahead_m, rubble.camera_scale) == (
         custom.cruise_speed,
         custom.lookahead_m,
@@ -601,8 +605,9 @@ def _cli(out: Path, *args: str) -> tuple[subprocess.CompletedProcess, dict | Non
 
 
 def test_rescue_finale_plan_only_cli():
-    """Default: the custom quadruped on the ground truth of SAR site 0 goes to a lying person 15-25 m from the landing
-    pad, down into the crater; the Go2 on the plain terrain still plans to a standing person on the hill."""
+    """Default: the custom quadruped (its rubble policy) on the ground truth of SAR site 0 goes to a lying person
+    15-25 m from the landing pad, down into the crater; the Go2 on the plain terrain still plans to a standing person
+    on the hill."""
     require("isaaclab")
     require("trimesh")
     from drone_lab.teaming.robots import ROBOTS
@@ -611,8 +616,8 @@ def test_rescue_finale_plan_only_cli():
         out = Path(tmp) / "default"
         r, plan = _cli(out)
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-        assert plan["robot"] == "custom" and plan["map_mode"] == "ground_truth" and plan["sar_seed"] == 0
-        assert plan["traversability_cfg"] == ROBOTS["custom"].traversability.to_dict()
+        assert plan["robot"] == "custom_rubble" and plan["map_mode"] == "ground_truth" and plan["sar_seed"] == 0
+        assert plan["traversability_cfg"] == ROBOTS["custom_rubble"].traversability.to_dict()
         assert plan["start_xy"] == [-23.0, -18.0]  # the landing pad
         goal = plan["goal_pin"]
         assert goal["class"] == "person" and goal["pose"].startswith("lying")

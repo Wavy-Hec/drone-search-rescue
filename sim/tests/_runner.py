@@ -14,9 +14,11 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 SRC_DIR = TESTS_DIR.parent / "src"
-for p in (str(SRC_DIR), str(TESTS_DIR)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+QUADRUPED_SRC_DIR = TESTS_DIR.parents[1] / "quadruped" / "src"
+"""The custom quadruped's package from the same repository, ahead of any other installed copy of ``quadruped_lab``."""
+for p in (QUADRUPED_SRC_DIR, SRC_DIR, TESTS_DIR):
+    if p.is_dir() and str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
 
 def require(module_name: str):

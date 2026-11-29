@@ -16,7 +16,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ASSETS=(
   "arl-robot-1_policy.pt|downloads/arl-robot-1_policy.pt|drone flight policy (TorchScript) for sim/scripts/sar_mission.py"
   "drone_sar_yolo26n.pt|downloads/drone_sar_yolo26n.pt|fine-tuned YOLO26n detector for gcs/scripts/gcs.py (AGPL-3.0)"
-  "height_scanner_model_rslrl5.pt|quadruped/checkpoints_2x/height_scanner_model_rslrl5.pt|custom quadruped walking policy for the rescue finale"
+  "rubble_policy.pt|quadruped/checkpoints/rubble_policy.pt|custom quadruped walking policy for the rescue finale (its rubble policy)"
+  "height_scanner_model_rslrl5.pt|quadruped/checkpoints_2x/height_scanner_model_rslrl5.pt|custom quadruped walking policy as converted from Isaac Lab 2.x"
   "height_scanner_model.pt|quadruped/checkpoints_2x/height_scanner_model.pt|the same policy as trained in Isaac Lab 2.x (input of the checkpoint conversion)"
   "drone-sar-demo.mp4|downloads/drone-sar-demo.mp4|demo video: Isaac Sim and the ground station side by side"
 )

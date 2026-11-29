@@ -14,12 +14,12 @@
    (no simulator). ``--tour [N]`` plans one route past the N nearest reachable people instead (all of them without
    N), in the cheapest order, writes ``tour.png``, ``tour.json`` and ``tour_legs.sh`` (one command per leg, to walk
    them one after another) and stops there too.
-3. **Walk (GPU):** ``--robot custom`` (default): the custom quadruped (``quadruped_lab``, converted 2.x height-scan
-   policy) on Isaac Sim PhysX, the drone mission's backend; ``--robot custom_rubble``: the same robot with sphere feet
-   and the rubble policy (the 2.x policy fine-tuned), also on PhysX; ``--robot go2``: the Unitree Go2 with Isaac Lab's
-   rough-terrain policy on Newton (the fallback). The rescue task puts the robot on the same seeded terrain and SAR
-   site and replaces its velocity command with pure pursuit on the route. After a fall the robot respawns where it
-   fell (up to ``--retries`` times).
+3. **Walk (GPU):** ``--robot custom_rubble`` (default): the custom quadruped (``quadruped_lab``) with sphere feet and
+   its rubble policy (the converted 2.x height-scan policy, fine-tuned) on Isaac Sim PhysX, the drone mission's
+   backend; ``--robot custom``: the same robot with the converted 2.x policy, also on PhysX; ``--robot go2``: the
+   Unitree Go2 with Isaac Lab's rough-terrain policy on Newton (the fallback). The rescue task puts the robot on the
+   same seeded terrain and SAR site and replaces its velocity command with pure pursuit on the route. After a fall
+   the robot respawns where it fell (up to ``--retries`` times).
 4. **The robot's own sensing** (off unless asked for): ``--replan`` gives the robot a range sensor of its own (the
    policy's height scanner sees only the terrain) and a map of what it sees, fused with the drone's; when the route
    ahead gets blocked, it plans again from where it is. ``--localize`` makes the follower (and the map) use a pose
@@ -54,8 +54,11 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT / "src"))
+# this project's package, and the custom quadruped's from the same repository (its rubble policy and the robot with
+# sphere feet), ahead of any other installed copy of quadruped_lab
+for _src in (PROJECT_ROOT.parent / "quadruped" / "src", PROJECT_ROOT / "src"):
+    if _src.is_dir() and str(_src) not in sys.path:
+        sys.path.insert(0, str(_src))
 
 from isaaclab.app import add_launcher_args, launch_simulation
 
@@ -71,8 +74,8 @@ parser.add_argument(
     "--robot",
     choices=tuple(ROBOTS),
     default=next(iter(ROBOTS)),
-    help="Ground robot: 'custom' = the custom quadruped on Isaac Sim PhysX, 'custom_rubble' = the same robot with "
-    "sphere feet and its rubble policy (PhysX), 'go2' = the Go2 fallback on Newton.",
+    help="Ground robot: 'custom_rubble' = the custom quadruped with sphere feet and its rubble policy (Isaac Sim "
+    "PhysX), 'custom' = the same robot with the converted 2.x policy (PhysX), 'go2' = the Go2 fallback on Newton.",
 )
 src = parser.add_argument_group("map and pins")
 src.add_argument(

@@ -1,9 +1,10 @@
 # Rescue finale: air-ground teaming
 
 After the drone's survey, a ground robot gets the drone's elevation map and the pins of what it found, plans a safe
-route over the rubble and walks to a person. The robot is the custom quadruped (`quadruped_lab`, the converted
-Isaac Lab 2.x height-scan policy) on Isaac Sim PhysX, the same backend as the drone mission, on the same seeded
-terrain and dressed disaster site. A Unitree Go2 on Newton is the fallback.
+route over the rubble and walks to a person. The robot is the custom quadruped (`quadruped_lab`) with sphere feet and
+its rubble policy (the converted Isaac Lab 2.x height-scan policy, fine-tuned) on Isaac Sim PhysX, the same backend as
+the drone mission, on the same seeded terrain and dressed disaster site; `--robot custom` walks it with the 2.x
+policy as converted. A Unitree Go2 on Newton is the fallback.
 
 ```
 drone elevation map ─┐
@@ -150,8 +151,8 @@ mapping rays reach, and what stands there (a tree next to the route from the lan
 
 | `--robot` | Policy | Physics | Planner limits |
 |---|---|---|---|
-| `custom` (default) | `quadruped_lab/checkpoints_2x/height_scanner_model_rslrl5.pt` (task `Isaac-Velocity-Rough-Custom-Quad-v0`) | Isaac Sim PhysX | slope 23 deg, climb 15 deg, step 0.15 m, roughness 0.05 m, robot radius 0.45 m, slope fit over 0.45 m, cross-slope weight 6 |
-| `custom_rubble` | `quadruped_lab/checkpoints/rubble_policy.pt` (task `Isaac-Velocity-Rubble-Custom-Quad-v0`, the 2.x policy fine-tuned) | Isaac Sim PhysX | those of `custom` |
+| `custom_rubble` (default) | `quadruped_lab/checkpoints/rubble_policy.pt` (task `Isaac-Velocity-Rubble-Custom-Quad-v0`, the 2.x policy fine-tuned) | Isaac Sim PhysX | those of `custom`, but climb 22 deg |
+| `custom` | `quadruped_lab/checkpoints_2x/height_scanner_model_rslrl5.pt` (task `Isaac-Velocity-Rough-Custom-Quad-v0`) | Isaac Sim PhysX | slope 23 deg, climb 15 deg, step 0.15 m, roughness 0.05 m, robot radius 0.45 m, slope fit over 0.45 m, cross-slope weight 6 |
 | `go2` | a `model_*.pt` of Isaac Lab's `Isaac-Velocity-Rough-UnitreeGo2`, passed with `--checkpoint` | Newton (MJWarp) | slope 22 deg, step 0.12 m, roughness 0.05 m, robot radius 0.35 m, slope fit over 0.35 m |
 
 The custom quadruped's 2.x policy trained on slopes up to 0.4 rise/run (21.8 deg), stairs up to 0.23 m, boxes up to
@@ -165,16 +166,16 @@ the wall, and while slowing down for the goal the robots drifted 0.4 m downhill 
 the person. The `--max_*`, `--robot_radius` and `--cross_slope_weight` flags override any limit or weight; `--task`,
 `--checkpoint`, `--physics`, `--speed` and `--lookahead` override the robot's walk settings.
 
-**The rubble policy** (`custom_rubble`) is the same robot with sphere feet, so that its feet and not its calves
-touch the ground, and the 2.x policy fine-tuned on terrain like this site's (slopes and pits up to 28 deg, rubble,
-boxes and debris up to 0.18 m) with commands like the follower's, a trunk-height target and a penalty for running
-faster than commanded (`quadruped/README.md`, "Retraining for the rescue finale"). It keeps the planner limits of
-`custom`, so a benchmark of both walks the same routes. Its rescue task respawns it 0.15 m higher than its training
-spawn height (0.65 m above the route), which keeps the hind feet clear of a 23 deg slope. On the benchmark (sites
-0-4, 32 robots each) it gives 160 / 160 strict successes and no fall, like the 2.x policy (one fall). It also climbs
-what the 2.x policy cannot: without the climb limit (`--max_climb 90`) 160 / 160 and no fall (the 2.x policy:
-135 / 160), and the tour of the demo site whose fourth leg climbs out of the crater at 21.7 deg 256 / 256 and no fall
-(the 2.x policy: 226 / 256, 5 of 32 on that leg).
+**The rubble policy** (`custom_rubble`, the default) is the same robot with sphere feet, so that its feet and not its
+calves touch the ground, and the 2.x policy fine-tuned on terrain like this site's (slopes and pits up to 28 deg,
+rubble, boxes and debris up to 0.18 m) with commands like the follower's, a trunk-height target and a penalty for
+running faster than commanded (`quadruped/README.md`, "Retraining for the rescue finale"). Its rescue task respawns it
+0.15 m higher than its training spawn height (0.65 m above the route), which keeps the hind feet clear of a 23 deg
+slope. Measured with the planner limits of `custom` (climb 15 deg), the benchmark (sites 0-4, 32 robots each) gives
+160 / 160 strict successes and no fall, like the 2.x policy (one fall). It also climbs what the 2.x policy cannot:
+without a climb limit (`--max_climb 90`) 160 / 160 and no fall (the 2.x policy: 135 / 160), and the tour of the demo
+site whose fourth leg climbs out of the crater at 21.7 deg 256 / 256 and no fall (the 2.x policy: 226 / 256, 5 of 32
+on that leg). So its own climb limit is 22 deg, just above the 21.7 deg it climbed with every robot.
 
 **Steep ground along the fall line.** Turning on a steep descent is what makes this policy run away downhill. In the
 walk logs on this site (about 8,700 policy steps on ground of 17 deg and steeper), yaw-rate commands below 0.4 rad/s

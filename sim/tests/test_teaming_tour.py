@@ -458,7 +458,7 @@ def test_rescue_finale_cli_tour_on_the_ground_truth():
         out = Path(tmp) / "tour"
         r, tour = _cli(out, "--tour", "3")
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-        assert tour["robot"] == "custom" and tour["map_mode"] == "ground_truth" and tour["sar_seed"] == 0
+        assert tour["robot"] == "custom_rubble" and tour["map_mode"] == "ground_truth" and tour["sar_seed"] == 0
         assert tour["people"] == len(people) == 11 and tour["max_people"] == 3 and tour["method"] == "held_karp"
         # nearest first, the ones that cannot be reached left out
         assert set(tour["unreachable"]) < {p.id for p in people}

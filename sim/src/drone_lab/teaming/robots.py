@@ -1,21 +1,21 @@
 """Ground robots of the rescue finale: task, policy, physics and what the planner may ask of each (no simulator).
 
-* ``custom`` -- the custom quadruped (``quadruped_lab``): the converted Isaac Lab 2.x height-scan policy on Isaac
-  Sim PhysX, the drone mission's backend, so the robot walks the very site the drone flew over.
-* ``custom_rubble`` -- the same robot with sphere feet and the 2.x policy fine-tuned on rubble and slopes like
-  the site's (``quadruped_lab`` task ``Isaac-Velocity-Rubble-Custom-Quad-v0``), on Isaac Sim PhysX.
+* ``custom_rubble`` (the default) -- the custom quadruped (``quadruped_lab``) with sphere feet that touch the ground
+  and the 2.x policy fine-tuned on rubble and slopes like the site's (task ``Isaac-Velocity-Rubble-Custom-Quad-v0``),
+  on Isaac Sim PhysX, the drone mission's backend, so the robot walks the very site the drone flew over.
+* ``custom`` -- the same robot as converted from Isaac Lab 2.x, with its height-scan policy: it walks on its calves
+  and climbs worse.
 * ``go2`` -- the Unitree Go2 with Isaac Lab's rough-terrain policy trained on Newton (the fallback; it flips within
   about 2 s on PhysX, so it walks on Newton).
 
-The planner limits follow each policy's training terrain (Isaac Lab's rough-terrain curriculum) and the robot's
-size, and ``custom_rubble`` keeps those of ``custom`` so that both policies walk the same routes;
+The planner limits follow each policy's training terrain and what it was measured to walk, and the robot's size;
 ``scripts/rescue_finale.py`` uses them unless a ``--max_*`` / ``--robot_radius`` flag overrides one.
 """
 
 from __future__ import annotations
 
 import importlib.util
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .traversability import TraversabilityCfg
@@ -96,17 +96,18 @@ CUSTOM_QUAD_RUBBLE = RobotProfile(
     name="Custom quadruped, rubble policy",
     task="DroneLab-Rescue-CustomQuad-Rubble-v0",
     physics="isaacsim_physx",
-    # where the training commands of quadruped/README.md put the last checkpoint of the rubble run
+    # a release asset (scripts/download_assets.sh), where the training commands of quadruped/README.md put it too
     checkpoint=str(quadruped_lab_dir() / "checkpoints" / "rubble_policy.pt"),
-    # the planner limits of `custom`, so that a before/after benchmark walks both policies on the same routes. The
-    # rubble policy trained on slopes of up to 28 deg and steps of up to 0.18 m: relax them once it has been measured
-    traversability=CUSTOM_QUAD.traversability,
+    # the limits of `custom`, but it climbs the crater walls the 2.x policy stalls on: with no climb limit every robot
+    # got up the routes that rose at 21.2 and 21.7 deg along the route (32 of 32 each; the 2.x policy 7 and 5), so
+    # 22 deg, just above them
+    traversability=replace(CUSTOM_QUAD.traversability, max_climb_deg=22.0),
     cruise_speed=CUSTOM_QUAD.cruise_speed,
     lookahead_m=CUSTOM_QUAD.lookahead_m,
     camera_scale=CUSTOM_QUAD.camera_scale,
 )
-"""The custom quadruped with sphere feet: ``quadruped_lab`` task ``Isaac-Velocity-Rubble-Custom-Quad-v0``, trained from
-scratch (no published checkpoint yet: train it, or pass ``--checkpoint``)."""
+"""The custom quadruped with sphere feet: ``quadruped_lab`` task ``Isaac-Velocity-Rubble-Custom-Quad-v0``, the 2.x
+policy fine-tuned (``quadruped/README.md``, "Retraining for the rescue finale"). The finale's default."""
 
 GO2 = RobotProfile(
     key="go2",
@@ -118,5 +119,5 @@ GO2 = RobotProfile(
 )
 """Unitree Go2: Isaac Lab's ``Isaac-Velocity-Rough-UnitreeGo2`` policy (600 + 900 iterations on Newton)."""
 
-ROBOTS: dict[str, RobotProfile] = {p.key: p for p in (CUSTOM_QUAD, CUSTOM_QUAD_RUBBLE, GO2)}
+ROBOTS: dict[str, RobotProfile] = {p.key: p for p in (CUSTOM_QUAD_RUBBLE, CUSTOM_QUAD, GO2)}
 """Robots by ``--robot`` key; the first one is the default."""

@@ -48,7 +48,7 @@ fi
 [[ -n $POLICY && $POLICY != /* ]] && POLICY=$PWD/$POLICY # the mission runs in sim/: a relative path would move
 POLICY=${POLICY:-$ROOT/downloads/arl-robot-1_policy.pt}
 WEIGHTS=$ROOT/downloads/drone_sar_yolo26n.pt
-QUAD_POLICY=$ROOT/quadruped/checkpoints_2x/height_scanner_model_rslrl5.pt
+QUAD_POLICY=$ROOT/quadruped/checkpoints/rubble_policy.pt
 
 if [[ -z ${CONDA_SH:-} ]]; then
   for c in "$(conda info --base 2>/dev/null || true)" "$HOME/anaconda3" "$HOME/miniconda3" "$HOME/miniforge3"; do
@@ -119,10 +119,6 @@ fi
 
 if ((FINALE)); then
   echo "== 3/3 rescue finale ($SIM_ENV): the custom quadruped walks to a person the drone found"
-  if ((!DRY)) && ! in_env "$SIM_ENV" "$ROOT" python -c "import quadruped_lab" 2>/dev/null; then
-    echo "quadruped_lab is not installed in $SIM_ENV: python -m pip install --no-deps -e quadruped" >&2
-    exit 1
-  fi
   in_env "$SIM_ENV" "$ROOT/sim" python scripts/rescue_finale.py --report "$ROOT/gcs/runs/$NAME" \
     --checkpoint "$QUAD_POLICY" --video --out "finale_$NAME"
 fi

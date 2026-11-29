@@ -206,7 +206,7 @@ PORT_NOTES.md                              engineering notes: port, measurements
 |---|---|
 | `checkpoints_2x/height_scanner_model_rslrl5.pt` | the rough-terrain policy in rsl-rl 5.5 format (use this one) |
 | `checkpoints_2x/height_scanner_model.pt` | the original Isaac Lab 2.x checkpoint (rsl-rl 3.x, iteration 13,900) |
-| `checkpoints/rubble_policy.pt` | the rubble task's policy (rsl-rl 5.5), written by the commands of [Retraining for the rescue finale](#retraining-for-the-rescue-finale); not published yet |
+| `checkpoints/rubble_policy.pt` | the rubble task's policy (rsl-rl 5.5), written by the commands of [Retraining for the rescue finale](#retraining-for-the-rescue-finale); a release asset (`../scripts/download_assets.sh`) |
 
 `../scripts/download_assets.sh` downloads both from the repository's releases. The 2.x depth checkpoint is not
 published: its input matches no recorded camera config (see PORT_NOTES.md).

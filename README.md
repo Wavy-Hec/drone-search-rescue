@@ -115,7 +115,8 @@ scripts/download_assets.sh          # checks each file against the release's SHA
 |---|---|
 | `arl-robot-1_policy.pt` | the drone's flight policy (TorchScript) |
 | `drone_sar_yolo26n.pt` | the fine-tuned detector (AGPL-3.0, like the YOLO weights it starts from) |
-| `height_scanner_model_rslrl5.pt` | the custom quadruped's walking policy |
+| `rubble_policy.pt` | the custom quadruped's walking policy (its rubble policy, the finale's default) |
+| `height_scanner_model_rslrl5.pt` | the custom quadruped's walking policy as converted from Isaac Lab 2.x |
 | `height_scanner_model.pt` | the same policy as trained in Isaac Lab 2.x, to rerun the checkpoint conversion |
 | `drone-sar-demo.mp4` | the demo video |
 

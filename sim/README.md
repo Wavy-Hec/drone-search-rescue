@@ -151,12 +151,13 @@ check with perfect boxes and the loop rates are in the [ground station's results
        alt="Rescue finale: the custom quadruped walks the route planned on the drone's map down into the crater and stops next to the person lying there">
 </p>
 
-After the mission, a ground robot goes to a person the drone found. The custom quadruped (`quadruped_lab`, the
-converted Isaac Lab 2.x height-scan policy, unchanged) gets the drone's elevation map and its pins of people and
-objects from the ground station's mission report. It works out where it can walk (slope, step height, roughness,
-object footprints, its own size), plans the cheapest safe route with A*, and follows it with pure pursuit. It starts
-on the drone's landing pad and walks on Isaac Sim PhysX, the drone mission's backend, over the same seeded terrain
-and dressed site. Method, options and tests: [`src/drone_lab/teaming/README.md`](src/drone_lab/teaming/README.md).
+After the mission, a ground robot goes to a person the drone found. The custom quadruped (`quadruped_lab`, with sphere
+feet and its rubble policy: the converted Isaac Lab 2.x height-scan policy, fine-tuned on terrain like this site's)
+gets the drone's elevation map and its pins of people and objects from the ground station's mission report. It works
+out where it can walk (slope, step height, roughness, object footprints, its own size), plans the cheapest safe route
+with A*, and follows it with pure pursuit. It starts on the drone's landing pad and walks on Isaac Sim PhysX, the
+drone mission's backend, over the same seeded terrain and dressed site. Method, options and tests:
+[`src/drone_lab/teaming/README.md`](src/drone_lab/teaming/README.md).
 
 ![The quadruped next to the person in the crater, after walking the route planned on the drone's map](docs/images/rescue_finale_arrival.jpg)
 
