@@ -9,6 +9,9 @@ Colour roles follow :mod:`drone_lab.plotting` (same validated palette and ink to
 * identity: planned route = categorical slot 2 (orange), walked path = slot 1 (blue), each with a surface halo;
   the raw A* path is a thin dashed muted line; the stops of a tour are rings in the route's colour with the visiting
   number in primary ink;
+* the robot's own sensing (:func:`plot_sensing`): the cells it found blocked that the drone's map had open =
+  slot 3 (green); the first plan dashed, every route it planned on the way solid in the route's colour, the places
+  it planned again as numbered rings; where the robot thought it walked = the walked colour, dashed;
 * falls use the reserved status colour *critical* and always carry an "x" marker and a "fall" label.
 """
 
@@ -45,6 +48,7 @@ __all__ = [
     "STATUS_CRITICAL",
     "STATUS_GOOD",
     "plot_plan",
+    "plot_sensing",
     "plot_tour",
     "plot_walk",
     "render_minimap",
@@ -603,6 +607,182 @@ def plot_walk(
         bits.append(f"physics {summary['physics']}")
     fig.text(0.04, 0.975, title, ha="left", va="top", fontsize=13, fontweight="semibold", color=th.ink)
     fig.text(0.04, 0.938, "  |  ".join(bits), ha="left", va="top", fontsize=8.5, color=th.ink_secondary)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_path, facecolor=th.surface)
+    plt.close(fig)
+    return out_path
+
+
+def plot_sensing(
+    tmap: TraversabilityMap,
+    plan: PlanResult,
+    out_path: str | Path,
+    *,
+    walked_xy: ArrayLike,
+    routes: Sequence[tuple[float, ArrayLike]] = (),
+    found: np.ndarray | None = None,
+    estimated_xy: ArrayLike | None = None,
+    errors: ArrayLike | None = None,
+    pins: Sequence[Pin] = (),
+    goal_pin: Pin | None = None,
+    title: str = "",
+    subtitle: str = "",
+    theme: str | Theme = "light",
+) -> Path:
+    """What one robot sensed on its walk: its own map at the end with the cells it found blocked, the first plan,
+    every route it planned on the way and where it walked (left); with a pose estimate also its error over time
+    (right).
+
+    Args:
+        tmap: The robot's cost map at the end of the walk (its elevation and no-go cells are drawn).
+        plan: The first plan.
+        walked_xy: Where the robot walked ``(N, 2)`` [m].
+        routes: ``(time [s], route (M, 2))`` of every new route, in order.
+        found: Cells the robot found blocked that the drone's map had open ``(ny, nx)``.
+        estimated_xy: Where the robot thought it walked ``(N, 2)`` [m].
+        errors: ``(time [s], position error [m], heading error [rad])`` rows of the estimate.
+    """
+    th = _theme(theme)
+    g = tmap.grid
+    walked = np.asarray(walked_xy, dtype=float).reshape(-1, 2)
+    errors = None if errors is None else np.asarray(errors, dtype=float).reshape(-1, 3)
+    with_errors = errors is not None and len(errors) > 0
+    if with_errors:
+        fig = plt.figure(figsize=(13.0, 7.0), dpi=150, facecolor=th.surface)
+        ax = fig.add_axes([0.05, 0.07, 0.45, 0.76])
+        ax_p = fig.add_axes([0.58, 0.50, 0.38, 0.30])
+        ax_h = fig.add_axes([0.58, 0.10, 0.38, 0.30])
+    else:
+        fig = plt.figure(figsize=(8.6, 8.4), dpi=150, facecolor=th.surface)
+        ax = fig.add_axes([0.085, 0.055, 0.86, 0.79])
+    route_list = [np.asarray(r, dtype=float).reshape(-1, 2) for _, r in routes]
+    view = _view_bounds(tmap, [plan.path_xy, walked, *route_list], 3.0, False)
+
+    ax.imshow(
+        _hillshade_rgb(tmap.elevation, th, g.resolution), origin="lower", extent=g.extent, interpolation="nearest"
+    )
+    lethal = np.where(tmap.lethal & ~tmap.unknown, 1.0, np.nan)
+    ax.imshow(
+        lethal,
+        origin="lower",
+        extent=g.extent,
+        cmap=ListedColormap([th.ink]),
+        alpha=0.35,
+        vmin=0,
+        vmax=1,
+        interpolation="nearest",
+        zorder=2,
+    )
+    if found is not None and np.any(found):
+        ax.imshow(
+            np.where(found, 1.0, np.nan),
+            origin="lower",
+            extent=g.extent,
+            cmap=ListedColormap([th.series[2]]),
+            alpha=0.9,
+            vmin=0,
+            vmax=1,
+            interpolation="nearest",
+            zorder=3,
+        )
+    _style_axes(ax, th)
+    _draw_footprints(ax, th, tmap)
+    _route(ax, th, plan.path_xy, th.series[1], lw=1.8, ls=(0, (4, 2)), zorder=5)
+    for route in route_list:
+        _route(ax, th, route, th.series[1], lw=2.0, zorder=5)
+    if estimated_xy is not None:
+        _route(ax, th, estimated_xy, th.series[0], lw=1.2, ls=(0, (2, 1.5)), zorder=6, halo=False)
+    _route(ax, th, walked, th.series[0], lw=2.2, zorder=6)
+    for number, route in enumerate(route_list, start=1):
+        x, y = route[0]
+        ax.plot(x, y, marker="o", ms=11, mfc=th.surface, mec=th.series[1], mew=1.6, zorder=11)
+        ax.text(
+            x,
+            y,
+            str(number),
+            ha="center",
+            va="center_baseline",
+            fontsize=6.5,
+            fontweight="bold",
+            color=th.ink,
+            zorder=12,
+        )
+    _draw_pins(ax, th, pins, goal_pin)
+    ax.plot(*plan.start_xy, marker="o", ms=9, mfc=th.surface, mec=th.ink, mew=1.8, zorder=10)
+    if len(walked):
+        ax.plot(*walked[-1], marker="o", ms=7, color=th.series[0], mec=th.surface, mew=1.2, zorder=10)
+    ax.set_xlim(view[0], view[1])
+    ax.set_ylim(view[2], view[3])
+    ax.set_aspect("equal")
+    ax.set_xlabel("x [m]")
+    ax.set_ylabel("y [m]")
+    _scale_bar(ax, th, view[0] + 0.04 * (view[1] - view[0]), view[2] + 0.04 * (view[3] - view[2]), view[1] - view[0])
+    handles = [
+        Line2D([], [], color=th.series[1], lw=1.8, ls=(0, (4, 2)), label="first plan"),
+        Line2D([], [], color=th.series[0], lw=2.2, label="walked"),
+        Patch(facecolor=th.ink, alpha=0.35, label="no-go on the robot's map"),
+    ]
+    if route_list:
+        handles.insert(1, Line2D([], [], color=th.series[1], lw=2.0, label="planned again on the way"))
+        handles.append(
+            Line2D([], [], marker="o", ls="", ms=9, mfc=th.surface, mec=th.series[1], mew=1.6, label="new plan (order)")
+        )
+    if estimated_xy is not None:
+        handles.append(Line2D([], [], color=th.series[0], lw=1.2, ls=(0, (2, 1.5)), label="where it thought it was"))
+    if found is not None and np.any(found):
+        handles.append(Patch(facecolor=th.series[2], alpha=0.9, label="found blocked by the robot"))
+    fig.legend(
+        handles=handles,
+        loc="upper left",
+        bbox_to_anchor=(0.045, 0.915 if with_errors else 0.925),
+        ncol=4 if with_errors else 3,
+        frameon=False,
+        fontsize=7.8,
+        labelcolor=th.ink_secondary,
+        handlelength=2.2,
+        columnspacing=1.6,
+    )
+
+    if with_errors:
+        t = errors[:, 0]
+        for a in (ax_p, ax_h):
+            _style_axes(a, th)
+            a.grid(True, color=th.grid, lw=0.5)
+            a.set_axisbelow(True)
+            a.set_xlim(t[0], t[-1] if t[-1] > t[0] else t[0] + 1.0)
+        ax_p.plot(t, errors[:, 1], color=th.series[0], lw=1.4)
+        ax_p.set_ylabel("position error [m]")
+        ax_p.set_ylim(bottom=0)
+        ax_h.plot(t, np.degrees(errors[:, 2]), color=th.series[0], lw=1.4)
+        ax_h.set_ylabel("heading error [deg]")
+        ax_h.set_ylim(bottom=0)
+        ax_h.set_xlabel("time [s]")
+        ax_p.text(
+            0.0,
+            1.03,
+            "Pose estimate: position error",
+            transform=ax_p.transAxes,
+            fontsize=9.5,
+            color=th.ink,
+            fontweight="semibold",
+        )
+        ax_h.text(
+            0.0, 1.03, "Heading error", transform=ax_h.transAxes, fontsize=9.5, color=th.ink, fontweight="semibold"
+        )
+
+    fig.text(
+        0.04,
+        0.975,
+        title or "The robot's own sensing",
+        ha="left",
+        va="top",
+        fontsize=13,
+        fontweight="semibold",
+        color=th.ink,
+    )
+    if subtitle:
+        fig.text(0.04, 0.945, subtitle, ha="left", va="top", fontsize=8.5, color=th.ink_secondary)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, facecolor=th.surface)

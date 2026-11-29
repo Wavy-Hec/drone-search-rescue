@@ -14,7 +14,12 @@ Newton) gets the drone's elevation map and the pins of what it found, and walks 
 * :mod:`.inputs` -- drone maps (drone_lab / drone_gcs runs), pins, terrain ground truth, and the obstacles the
   detector did not pin (the drone_gcs surface map against the elevation map).
 * :mod:`.robots` -- the ground robots: task, policy, physics and planner limits of each.
-* :mod:`.plots` -- plan, tour and walked-path figures (matplotlib).
+* :mod:`.online_map` -- what the walking robot's own sensor sees, fused with the drone's map on the planning grid.
+* :mod:`.replan` -- watch the route ahead on that map and plan again when it is blocked.
+* :mod:`.localization` -- the robot's pose from odometry with drift, corrected by matching its height scan
+  against the drone's elevation map.
+* :mod:`.onboard` -- the three together, robot by robot, for a walk (``rescue_finale.py --replan --localize``).
+* :mod:`.plots` -- plan, tour, walked-path and own-sensing figures (matplotlib).
 
 Everything here is CPU-only (numpy + scipy; matplotlib for the figures). The simulator side lives in
 ``drone_lab.tasks.rescue`` (tasks ``DroneLab-Rescue-CustomQuad-v0`` and ``DroneLab-Rescue-Go2-v0``) and
