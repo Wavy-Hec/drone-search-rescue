@@ -17,7 +17,8 @@ Newton) gets the drone's elevation map and the pins of what it found, and walks 
 * :mod:`.online_map` -- what the walking robot's own sensor sees, fused with the drone's map on the planning grid.
 * :mod:`.replan` -- watch the route ahead on that map and plan again when it is blocked.
 * :mod:`.localization` -- the robot's pose from odometry with drift, corrected by matching its height scan
-  against the drone's elevation map.
+  against the drone's elevation map and its range sensor's hits on what stands on the ground against the drone's
+  surface map.
 * :mod:`.onboard` -- the three together, robot by robot, for a walk (``rescue_finale.py --replan --localize``).
 * :mod:`.plots` -- plan, tour, walked-path and own-sensing figures (matplotlib).
 

@@ -24,7 +24,9 @@
    policy's height scanner sees only the terrain) and a map of what it sees, fused with the drone's; when the route
    ahead gets blocked, it plans again from where it is. ``--localize`` makes the follower (and the map) use a pose
    estimate instead of the simulator's true pose: odometry with drift, corrected by matching the height scan
-   against the drone's elevation map (``--localize odometry``: odometry alone). See ``drone_lab.teaming.onboard``.
+   against the drone's elevation map and, with a report's surface map, the range sensor's hits on what stands on
+   the ground against the surface map's obstacles (``--localize odometry``: odometry alone; ``--no_object_match``:
+   the height scan alone). See ``drone_lab.teaming.onboard``.
 5. **Outputs** (``runs/<out>/``): ``plan.png``, ``plan.json``, ``walk.csv``, ``walk.png``, ``summary.json`` /
    ``summary.txt`` (success, time, path lengths, falls, the closest object, ...), and with ``--video``
    ``rescue.mp4``: a title card with the plan, the follow-cam walk with a minimap and a HUD, and an end card with
@@ -253,7 +255,14 @@ sense_g.add_argument(
     default=None,
     choices=("map", "odometry"),
     help="Steer (and map) by a pose estimate instead of the true pose: odometry with drift, corrected by matching the "
-    "height scan against the drone's elevation map ('map', the default), or odometry alone ('odometry').",
+    "height scan against the drone's elevation map and, with a report's surface map, the range sensor's hits on what "
+    "stands on the ground against its obstacles ('map', the default), or odometry alone ('odometry').",
+)
+sense_g.add_argument(
+    "--no_object_match",
+    action="store_true",
+    help="With --localize map: correct the odometry by the height scan alone, not by the range sensor's hits against "
+    "the surface map's obstacles too.",
 )
 sense_g.add_argument(
     "--odometry_drift",
@@ -382,7 +391,7 @@ def robot_profile() -> RobotProfile:
 
 def onboard_cfg():
     """What the robots sense for themselves in the walk, from the command line (``--replan``, ``--localize``)."""
-    from drone_lab.teaming.localization import OdometryDriftCfg
+    from drone_lab.teaming.localization import LocalizerCfg, ObjectMatchCfg, OdometryDriftCfg
     from drone_lab.teaming.onboard import OnboardCfg
     from drone_lab.teaming.online_map import RobotMapCfg
     from drone_lab.teaming.replan import ReplanCfg
@@ -391,11 +400,19 @@ def onboard_cfg():
     return OnboardCfg(
         replan=a.replan,
         localize=a.localize,
+        match_objects=not a.no_object_match,
         map=RobotMapCfg(obstacle_height_m=a.obstacle_height),
         replanning=ReplanCfg(max_goal_snap_m=a.max_goal_snap),
         drift=OdometryDriftCfg().scaled(a.odometry_drift),
+        localizer=LocalizerCfg(objects=ObjectMatchCfg(min_height_m=a.obstacle_height)),
         seed=a.seed,
     )
+
+
+def matches_objects(ctx: dict) -> bool:
+    """Whether the pose estimate also matches the range sensor's hits against the surface map's obstacle cells
+    (``--localize map`` with a surface map, unless ``--no_object_match``): the walk then needs the range sensor."""
+    return args_cli.localize == "map" and not args_cli.no_object_match and ctx["obstacles"] is not None
 
 
 # ------------------------------------------------------------------------------------------------------ plan
@@ -925,7 +942,7 @@ def configure_env(env_cfg, ctx: dict, profile: RobotProfile, max_time: float) ->
         env_cfg.scene.sar_site.spawn.seed = args_cli.sar_seed
     else:
         add_sar_site(env_cfg, args_cli.sar_seed)
-    if args_cli.replan:
+    if args_cli.replan or matches_objects(ctx):
         from drone_lab.tasks.rescue.rescue_env_cfg import add_mapping_sensor
 
         # the terrain and every object the simulator spawns (no object on the plain terrain)
@@ -1233,8 +1250,8 @@ def nearest_true_person(true_people: list[Pin], xy: np.ndarray) -> tuple[str, fl
 # ------------------------------------------------------------------------------------------ own sensing
 def start_sensing(ctx: dict, base, term, robot):
     """The robots' own sensing for the walk (``--replan`` / ``--localize``): the onboard state of every robot, the
-    range sensor (with ``--replan``), the height scanner (with ``--localize map``); with a pose estimate, the path
-    followers steer by it from the first step on.
+    range sensor (with ``--replan``, or for the object match of ``--localize map``), the height scanner (with
+    ``--localize map``); with a pose estimate, the path followers steer by it from the first step on.
 
     Returns:
         ``(OnboardSensing, range sensor or None, height scanner or None)``.
@@ -1255,7 +1272,7 @@ def start_sensing(ctx: dict, base, term, robot):
         num_robots=base.num_envs,
         step_dt=base.step_dt,
     )
-    mapper = base.scene[MAPPING_SENSOR] if args_cli.replan else None
+    mapper = base.scene[MAPPING_SENSOR] if args_cli.replan or sensing.matching_objects else None
     scanner = base.scene["height_scanner"] if args_cli.localize == "map" else None
     if sensing.localizing:
 
@@ -1276,10 +1293,16 @@ def start_sensing(ctx: dict, base, term, robot):
             f"{c.map.obstacle_height_m:g} m, a new route when the next {c.replanning.horizon_m:g} m are blocked"
         )
     if c.localize:
-        parts.append(
-            f"pose from odometry (drift x{args_cli.odometry_drift:g})"
-            + (f", matched against the drone's map every {c.scan_period_s:g} s" if c.localize == "map" else " alone")
-        )
+        how = " alone"
+        if c.localize == "map":
+            how = f", matched against the drone's map every {c.scan_period_s:g} s"
+            if sensing.matching_objects:
+                how += (
+                    f" (the height scan, and the hits of a range sensor of {mapper.num_rays} rays on what stands more "
+                    f"than {c.localizer.objects.min_height_m:g} m above the ground against the surface map's "
+                    f"{int(ctx['obstacles'].sum())} obstacle cells)"
+                )
+        parts.append(f"pose from odometry (drift x{args_cli.odometry_drift:g})" + how)
     log("own sensing: " + "; ".join(parts))
     return sensing, mapper, scanner
 
@@ -1298,14 +1321,22 @@ def feed_sensing(sensing, step: int, t: float, pos, yaw, term, mapper, scanner, 
     """Hand this step's sensor data to the robots' onboard sensing and give the new routes to the command term.
     Returns the envs that got a new route."""
     hits = scan = None
-    if mapper is not None and sensing.due_map(step):
+    mapping, matching = sensing.due_map(step), sensing.due_objects(step)
+    if mapper is not None and (mapping or matching):
         hits = mapper.data.ray_hits_w.torch.detach().cpu().numpy()
     if scanner is not None and sensing.due_scan(step):
         scan = scanner.data.ray_hits_w.torch.detach().cpu().numpy()
     if hits is None and scan is None:
         return []
     new_routes = sensing.observe(
-        t, pos[:, :2], yaw, progress=term.progress_s.copy(), active=~finished, map_hits=hits, height_scan=scan
+        t,
+        pos[:, :2],
+        yaw,
+        progress=term.progress_s.copy(),
+        active=~finished,
+        map_hits=hits if mapping else None,
+        height_scan=scan,
+        object_hits=hits if matching else None,
     )
     for e, route in new_routes.items():
         term.set_route(e, route)
@@ -1315,7 +1346,7 @@ def feed_sensing(sensing, step: int, t: float, pos, yaw, term, mapper, scanner, 
             f"robot {e} planned again at t={t:.1f} s at ({event.xy[0]:.1f}, {event.xy[1]:.1f}): route {event.reason}"
             f"{ahead}; new route {event.length_m:.1f} m"
         )
-    if step == 0 and hits is not None:
+    if step == 0 and mapping and hits is not None:
         log_first_scan(sensing, hits)
     return list(new_routes)
 
@@ -1328,8 +1359,11 @@ def sensor_description(mapper, scanner, sensing) -> dict:
             "rays": int(mapper.num_rays),
             "targets": len(mapper.cfg.mesh_prim_paths),
             "max_distance_m": float(mapper.cfg.max_distance),
-            "map_every_steps": sensing.map_every,
         }
+        if sensing.cfg.replan:
+            out["range_sensor"]["map_every_steps"] = sensing.map_every
+        if sensing.matching_objects:
+            out["range_sensor"]["object_match_every_steps"] = sensing.scan_every
     if scanner is not None:
         out["height_scanner"] = {"rays": int(scanner.num_rays), "match_every_steps": sensing.scan_every}
     return out
@@ -1815,6 +1849,7 @@ def format_summary(s: dict) -> str:
         lines.append(
             f"  pose estimate    : {sensing['localize']}: error {loc.get('error_mean_m')} m on average, "
             f"{loc.get('error_max_m')} m at most, {loc.get('error_final_m')} m at the end; matches {loc.get('matches')}"
+            + (f", object matches {loc['object_matches']}" if "object_matches" in loc else "")
         )
     if s.get("robots", 1) > 1:
         times = s.get("time_s_reached") or []

@@ -5,8 +5,12 @@
   and its error is logged;
 * the hits go into the map where the robot thinks they are (an estimate 1 m off shifts its map by 1 m);
 * the schedule of map updates and height-scan matches; robots that stopped walking are left alone; the summaries;
+* the object match: on with the drone's obstacle cells and ``localize="map"`` only, with every height scan, and
+  counted next to the height-scan matches;
 * both at once, closed loop: on bumpy ground a robot steering and mapping by its own estimate goes around a box the
-  drone's map does not have;
+  drone's map does not have; on flat ground, in a corridor of crates the drone mapped, the object match keeps them
+  where they are in the robot's own map, while on the height scan alone the drift moves them onto the route and the
+  robot plans again;
 * the figure of what a robot sensed, with and without a pose estimate.
 
 numpy + scipy only (``python tests/test_teaming_onboard.py`` or under pytest).
@@ -19,7 +23,9 @@ from _runner import main_for
 from _world import Walker, World, bumps, flat
 
 
-def _sensing(cfg, n=2, terrain=flat, boxes=()):
+def _sensing(cfg, n=2, terrain=flat, boxes=(), obstacles=False):
+    """The onboard sensing of ``n`` robots on a 16 m x 10 m world; with ``obstacles`` the drone's obstacle cells of
+    its boxes (the surface map's) are known."""
     from drone_lab.mapping import GridSpec
     from drone_lab.teaming.onboard import OnboardSensing
     from drone_lab.teaming.traversability import TraversabilityCfg
@@ -33,7 +39,7 @@ def _sensing(cfg, n=2, terrain=flat, boxes=()):
         elevation=world.drone_map(grid),
         traversability_cfg=TraversabilityCfg(footprint_radius_m=0.45, robot_radius_m=0.45),
         footprints=[],
-        obstacles=None,
+        obstacles=world.drone_obstacles(grid) if obstacles else None,
         route_xy=route,
         goal_xy=(14.0, 5.0),
         num_robots=n,
@@ -151,6 +157,50 @@ def test_schedule_and_inactive_robots():
     assert total["settings"]["map"]["obstacle_height_m"] == 0.2
 
 
+def _range_hits(world, xy) -> np.ndarray:
+    """One scan of the range sensor 0.6 m above the terrain at ``xy`` (16 rings, a ray every 3 degrees), world frame."""
+    z = float(world.terrain(xy[0], xy[1])) + 0.6
+    return world.lidar(np.array([xy[0], xy[1], z]), channels=16, horizontal_step_deg=3.0, step=0.05)
+
+
+def test_the_object_match_runs_with_the_drone_obstacle_cells_only():
+    from drone_lab.teaming.onboard import OnboardCfg
+
+    boxes = [(6.0, 6.6, 6.5, 7.1, 0.6), (7.5, 8.0, 2.5, 3.3, 0.7), (3.0, 3.8, 3.0, 3.5, 0.5)]
+    sensing, world, _ = _sensing(OnboardCfg(localize="map"), boxes=boxes, obstacles=True)
+    assert sensing.matching_objects and all(r.localizer.obstacle_distance is not None for r in sensing.robots)
+    assert [k for k in range(41) if sensing.due_objects(k)] == [0, 20, 40]  # with every height scan
+    xy, yaw = np.array([[5.0, 5.0], [5.0, 5.0]]), np.zeros(2)
+    sensing.follower_pose(xy, yaw, np.array([True, True]), np.zeros((2, 2)), np.zeros(2))
+    hits = _range_hits(world, xy[0])
+    scan = world.height_scan(xy[0], 0.0)
+    sensing.observe(
+        0.02, xy, yaw, progress=np.zeros(2), active=[True, False], height_scan=np.stack([scan, scan]),
+        object_hits=np.stack([hits, hits]),
+    )  # fmt: skip
+    assert sensing.robots[0].matches == {"flat": 1} and sensing.robots[0].object_matches == {"applied": 1}
+    assert not sensing.robots[1].object_matches  # it stopped walking
+    loc = sensing.robot_summary(0)["localization"]
+    assert loc["matches"] == {"flat": 1} and loc["object_matches"] == {"applied": 1}
+    total = sensing.summary()
+    assert total["object_matches"] == {"applied": 1} and total["settings"]["match_objects"] is True
+    assert total["settings"]["localizer"]["objects"]["min_height_m"] == 0.2
+    # no surface map, the object match switched off, odometry alone: no object match, and nothing about it in the
+    # summaries (a walk without a surface map reports what it did before)
+    for cfg, obstacles in (
+        (OnboardCfg(localize="map"), False),
+        (OnboardCfg(localize="map", match_objects=False), True),
+        (OnboardCfg(localize="odometry"), True),
+    ):
+        off, _, _ = _sensing(cfg, boxes=boxes, obstacles=obstacles)
+        assert not off.matching_objects and not any(off.due_objects(k) for k in range(41))
+        assert all(r.localizer.obstacle_distance is None for r in off.robots)
+        off.follower_pose(xy, yaw, np.array([True, True]), np.zeros((2, 2)), np.zeros(2))
+        off.observe(0.02, xy, yaw, progress=np.zeros(2), active=[True, True], object_hits=np.stack([hits, hits]))
+        assert not off.robots[0].object_matches
+        assert "object_matches" not in off.robot_summary(0)["localization"] and "object_matches" not in off.summary()
+
+
 def test_the_map_matches_on_bumpy_ground():
     from drone_lab.teaming.onboard import OnboardCfg
 
@@ -221,6 +271,83 @@ def test_a_robot_on_its_own_estimate_detours_around_a_box():
     assert summary["replans"] >= 1 and closest > 0.3, (summary["replans"], closest)
     loc = summary["localization"]
     assert loc["error_max_m"] < 0.2 and loc["matches"].get("applied", 0) > 20, loc
+
+
+def _walk_the_crate_corridor(match_objects: bool) -> tuple[dict, float]:
+    """A robot walks 18 m down a corridor of crates the drone mapped (its surface map's obstacle cells), on flat
+    ground, mapping with its own sensor and steering by its estimate (odometry with twice the default drift). Returns
+    its summary and where it stopped from the goal [m]."""
+    from drone_lab.mapping import GridSpec
+    from drone_lab.teaming.follower import FollowerCfg, PurePursuitFollower
+    from drone_lab.teaming.localization import OdometryDriftCfg
+    from drone_lab.teaming.onboard import OnboardCfg, OnboardSensing
+    from drone_lab.teaming.planner import plan_path
+    from drone_lab.teaming.traversability import TraversabilityCfg, compute_traversability
+
+    grid = GridSpec(0.0, 0.0, 0.25, 80, 40)  # 20 m x 10 m
+    crates = []
+    for k, x in enumerate(np.arange(3.5, 17.0, 2.5)):
+        for side in (-1.0, 1.0):
+            y = 5.0 + side * (1.3 + 0.3 * (k % 2))  # 1.3-1.6 m to the side of the corridor's middle
+            crates.append((x - 0.3, x + 0.3, y - 0.3, y + 0.3, 0.6 + 0.1 * (k % 3)))
+    world = World(flat, crates)
+    drone, obstacles = world.drone_map(grid), world.drone_obstacles(grid)
+    tcfg = TraversabilityCfg(footprint_radius_m=0.45, robot_radius_m=0.45)
+    goal = (19.0, 5.0)
+    plan = plan_path(compute_traversability(drone, grid, tcfg, obstacles=obstacles), (1.0, 5.0), goal)
+    assert plan.success, plan.message
+    cfg = OnboardCfg(
+        replan=True, localize="map", match_objects=match_objects, drift=OdometryDriftCfg().scaled(2.0), seed=0
+    )
+    sensing = OnboardSensing(
+        cfg,
+        grid=grid,
+        elevation=drone,
+        traversability_cfg=tcfg,
+        footprints=[],
+        obstacles=obstacles,
+        route_xy=plan.path_xy,
+        goal_xy=goal,
+        num_robots=1,
+        step_dt=0.02,
+    )
+    follower = PurePursuitFollower(plan.path_xy, FollowerCfg())
+    robot = Walker(plan.path_xy[0].copy(), 0.0)
+    for step in range(2500):
+        xy, yaw = sensing.follower_pose(
+            robot.xy[None], np.array([robot.yaw]), np.array([step == 0]), robot.velocity_world[None],
+            np.array([robot.velocity[2]]),
+        )  # fmt: skip
+        out = follower.compute(xy[0, 0], xy[0, 1], float(yaw[0]))
+        if out.done:
+            break
+        robot.step((out.vx, out.vy, out.wz), 0.02)
+        mapping, matching = sensing.due_map(step), sensing.due_objects(step)
+        hits = _range_hits(world, robot.xy)[None] if mapping or matching else None
+        scan = world.height_scan(robot.xy, robot.yaw)[None] if sensing.due_scan(step) else None
+        routes = sensing.observe(
+            (step + 1) * 0.02, robot.xy[None], np.array([robot.yaw]), progress=np.array([follower.progress]),
+            active=[True], map_hits=hits if mapping else None, height_scan=scan,
+            object_hits=hits if matching else None,
+        )  # fmt: skip
+        if 0 in routes:
+            follower = PurePursuitFollower(routes[0], FollowerCfg())
+    assert out.done
+    return sensing.robot_summary(0), float(np.hypot(*(robot.xy - goal)))
+
+
+def test_the_object_match_keeps_mapped_crates_off_the_route():
+    alone, alone_stop = _walk_the_crate_corridor(match_objects=False)
+    matched, matched_stop = _walk_the_crate_corridor(match_objects=True)
+    # on the height scan alone (it says nothing on flat ground) the estimate drifts, the robot maps the crates where
+    # it thinks they are, closer to the route than they stand, and plans again
+    assert set(alone["localization"]["matches"]) == {"flat"} and alone["localization"]["error_max_m"] > 1.0
+    assert alone["replans"] >= 1 and alone_stop > 1.0, (alone["replan_events"], alone_stop)
+    # with the object match the crates stay where the drone mapped them: no new route, and it stops at the goal
+    loc = matched["localization"]
+    assert loc["object_matches"].get("applied", 0) > 50 and loc["error_max_m"] < 0.3, loc
+    assert matched["replans"] == 0 and matched_stop < 0.5, (matched["replan_events"], matched_stop)
+    assert matched["mapped_obstacle_cells"] < 0.5 * alone["mapped_obstacle_cells"]
 
 
 def test_plot_sensing_writes_a_file():

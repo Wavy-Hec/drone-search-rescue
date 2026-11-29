@@ -6,17 +6,20 @@ the simulator and in the CPU tests:
 
 * every policy step, :meth:`OnboardSensing.follower_pose` gives the pose each path follower steers by: the true
   pose, or with :attr:`OnboardCfg.localize` the estimate of a :class:`~.localization.MapLocalizer` (odometry with
-  drift; ``map``: corrected by matching the height scan against the drone's elevation map);
+  drift; ``map``: corrected by matching what the robot senses against the drone's map);
 * every :attr:`OnboardCfg.scan_period_s` (``localize="map"``), :meth:`OnboardSensing.observe` adds each robot's
-  height scan and matches it;
+  height scan and matches it; given the drone's obstacle cells (a surface map), it also matches the range sensor's
+  hits on what stands on the ground against them (:attr:`OnboardCfg.match_objects`);
 * every :attr:`OnboardCfg.map_period_s` (:attr:`OnboardCfg.replan`), it fuses each robot's ray hits into its own
   map (:class:`~.online_map.RobotMap`), brings its cost map up to date
   (:class:`~.traversability.IncrementalTraversability`) and checks its route (:class:`~.replan.Replanner`); the
   new routes come back to be handed to the path follower.
 
 With a pose estimate, the hits go into the map where the robot thinks they are: from the sensor's true pose (where
-the rays really started) into the robot's frame, then into the world with the estimate. Every robot keeps its own
-map and estimate: the robots of one walk are independent trials.
+the rays really started) into the robot's frame, then into the world with the estimate. The object match takes the
+hits into the robot's frame the same way and looks for the pose that puts them on the drone's obstacle cells; in a
+step with both, it comes first, so the map gets the hits where the corrected estimate puts them. Every robot keeps
+its own map and estimate: the robots of one walk are independent trials.
 """
 
 from __future__ import annotations
@@ -56,10 +59,13 @@ class OnboardCfg:
     """Map with the robot's own sensor and plan again when the route ahead is blocked."""
     localize: str | None = None
     """None: the true pose; ``odometry`` or ``map`` (:data:`LOCALIZE_MODES`): steer and map by the estimate."""
+    match_objects: bool = True
+    """With ``localize="map"`` and the drone's obstacle cells (a surface map): match the range sensor's hits on what
+    stands on the ground against them too, with every height scan (False: the height scan alone)."""
     map_period_s: float = 0.2
     """How often the ray hits are fused and the route checked [s]."""
     scan_period_s: float = 0.4
-    """How often a height scan is matched [s]."""
+    """How often a height scan is matched (and, with the object match, a scan of the range sensor) [s]."""
     map: RobotMapCfg = field(default_factory=RobotMapCfg)
     replanning: ReplanCfg = field(default_factory=ReplanCfg)
     drift: OdometryDriftCfg = field(default_factory=OdometryDriftCfg)
@@ -90,7 +96,9 @@ class RobotSensing:
     errors: list[tuple[float, float, float]] = field(default_factory=list)
     """``(time [s], position error [m], heading error [rad])`` of the estimate, every policy step."""
     matches: Counter = field(default_factory=Counter)
-    """Matches by outcome: ``applied`` or why the odometry was kept."""
+    """Height-scan matches by outcome: ``applied`` or why the odometry was kept."""
+    object_matches: Counter = field(default_factory=Counter)
+    """Object matches by outcome, the same way (with :attr:`OnboardSensing.matching_objects`)."""
     restarts: int = 0
     """Times the estimate was restarted at the true pose (the first step and every respawn)."""
 
@@ -132,7 +140,7 @@ class OnboardSensing:
             cfg: What to sense.
             grid, elevation, traversability_cfg, footprints, obstacles: The inputs the route was planned with: the
                 drone's elevation after the apron fill [m], the robot's limits, the pins' footprints (the goal's
-                included) and the surface map's obstacle cells (or None).
+                included) and the surface map's obstacle cells (or None), which the object match uses too.
             route_xy: The planned route [m].
             goal_xy: The person the robots walk to [m].
             num_robots: Robots in the walk.
@@ -144,7 +152,7 @@ class OnboardSensing:
         self.map_every = max(1, round(cfg.map_period_s / self.step_dt))
         """Policy steps between two map updates."""
         self.scan_every = max(1, round(cfg.scan_period_s / self.step_dt))
-        """Policy steps between two height-scan matches."""
+        """Policy steps between two height-scan matches (and object matches)."""
         self.steps = 0
         """Calls of :meth:`follower_pose` so far (one per policy step)."""
         self.robots = [RobotSensing() for _ in range(int(num_robots))]
@@ -158,6 +166,9 @@ class OnboardSensing:
                 robot.traversability = first if i == 0 else copy.deepcopy(first)
                 robot.map = RobotMap(grid, elevation, obstacles, cfg.map)
                 robot.replanner = Replanner(robot.traversability.map, route_xy, goal_xy, cfg.replanning)
+        self.matching_objects = cfg.localize == "map" and cfg.match_objects and obstacles is not None
+        """The localizers also match the range sensor's hits against the drone's obstacle cells (``localize="map"``
+        with obstacle cells, unless :attr:`OnboardCfg.match_objects` is off)."""
         if cfg.localize is not None:
             # the map the scans are matched against: the planner's elevation (small holes filled)
             matched, _ = fill_small_holes(
@@ -166,7 +177,14 @@ class OnboardSensing:
             seeds = np.random.SeedSequence(cfg.seed).spawn(len(self.robots))
             for robot, seed in zip(self.robots, seeds, strict=True):
                 robot.odometry = DriftingOdometry(cfg.drift, np.random.default_rng(seed))
-                robot.localizer = MapLocalizer(matched, grid, cfg.localizer, cfg.drift, use_map=cfg.localize == "map")
+                robot.localizer = MapLocalizer(
+                    matched,
+                    grid,
+                    cfg.localizer,
+                    cfg.drift,
+                    use_map=cfg.localize == "map",
+                    obstacles=obstacles if self.matching_objects else None,
+                )
 
     # --------------------------------------------------------------------------------------------- queries
     @property
@@ -181,6 +199,11 @@ class OnboardSensing:
     def due_scan(self, step: int) -> bool:
         """Whether the height scans of policy step ``step`` (0-based) are wanted."""
         return self.cfg.localize == "map" and step % self.scan_every == 0
+
+    def due_objects(self, step: int) -> bool:
+        """Whether the range sensor's hits of policy step ``step`` (0-based) are wanted for the object match: with
+        every height scan, when :attr:`matching_objects`."""
+        return self.matching_objects and self.due_scan(step)
 
     def traversability(self, robot: int) -> TraversabilityMap | None:
         """The cost map robot ``robot`` plans on now (None without :attr:`OnboardCfg.replan`)."""
@@ -239,6 +262,7 @@ class OnboardSensing:
         active: np.ndarray,
         map_hits: np.ndarray | None = None,
         height_scan: np.ndarray | None = None,
+        object_hits: np.ndarray | None = None,
     ) -> dict[int, np.ndarray]:
         """Take in what the robots sensed at time ``t`` and say which ones get a new route.
 
@@ -250,6 +274,7 @@ class OnboardSensing:
             active: Robots still walking ``(N,)``; the others are left alone.
             map_hits: The mapping sensor's hits ``(N, R, 3)`` [m, world frame; misses non-finite], or None.
             height_scan: The height scanner's hits ``(N, K, 3)`` [m, world frame], or None.
+            object_hits: The same sensor's hits for the object match (:meth:`due_objects`), or None.
 
         Returns:
             ``{robot: new route (M, 2)}`` for the robots that planned again.
@@ -266,6 +291,11 @@ class OnboardSensing:
                 r.localizer.add_scan(_to_frame(scan[:, :2], xy[i], float(yaw[i])), scan[:, 2])
                 result = r.localizer.correct()
                 r.matches[result.reason or "applied"] += 1
+            if object_hits is not None and r.localizer is not None and r.localizer.obstacle_distance is not None:
+                hits = np.asarray(object_hits[i], dtype=float).reshape(-1, 3)
+                hits = hits[np.all(np.isfinite(hits), axis=1)]
+                result = r.localizer.correct_objects(_to_frame(hits[:, :2], xy[i], float(yaw[i])), hits[:, 2])
+                r.object_matches[result.reason or "applied"] += 1
             if map_hits is not None and r.map is not None:
                 hits = np.asarray(map_hits[i], dtype=float).reshape(-1, 3)
                 hits = hits[np.all(np.isfinite(hits), axis=1)]
@@ -304,6 +334,8 @@ class OnboardSensing:
         if r.localizer is not None:
             errors = np.array([e for e in r.errors if until_t is None or e[0] <= until_t + 1e-9]).reshape(-1, 3)
             loc = {"mode": self.cfg.localize, "restarts": r.restarts, "matches": dict(r.matches)}
+            if self.matching_objects:
+                loc["object_matches"] = dict(r.object_matches)
             if len(errors):
                 pos, head = errors[:, 1], np.degrees(errors[:, 2])
                 loc.update(
@@ -340,4 +372,6 @@ class OnboardSensing:
                 out["localization_error_final_mean_m"] = round(float(np.mean(finals)), 3)
                 out["localization_error_max_m"] = round(float(np.max(maxes)), 3)
             out["matches"] = dict(sum((self.robots[i].matches for i in range(len(self.robots))), Counter()))
+            if self.matching_objects:
+                out["object_matches"] = dict(sum((r.object_matches for r in self.robots), Counter()))
         return out
