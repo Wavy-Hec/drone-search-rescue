@@ -519,6 +519,24 @@ def test_respawns_keep_the_new_route_and_episodes_start_on_the_planned_one():
     assert np.allclose(env.robot.written[1][:2], path[0], atol=1e-6)
 
 
+def test_a_fall_right_after_a_new_route_respawns_on_it():
+    env, term, path = _command(2)  # skips without Isaac Lab or torch
+    import torch
+
+    from drone_lab.tasks.rescue.mdp import reset_root_on_route
+
+    detour = np.column_stack([np.linspace(2.0, 10.0, 81), np.full(81, 1.0)])
+    term.set_route(1, detour, np.zeros(81))
+    # behind the new route's first point, so the progress on it is still 0 when the robot falls
+    env.place([[1.9, 1.0], [1.9, 1.0]], [0.0, 0.0])
+    term.compute(0.02)
+    assert term.progress_s[1] == 0.0
+    env.termination_manager.terminated = torch.tensor([False, True])
+    reset_root_on_route(env, torch.tensor([1]))
+    assert term.routes[1] is not term.planned_route and term.respawn_s[1] == 0.0
+    assert np.allclose(env.robot.written[1][:2], detour[0], atol=1e-6)  # the start of its own route, not the pad
+
+
 def test_robot_profiles():
     from drone_lab.teaming.robots import ROBOTS, quadruped_lab_dir
 

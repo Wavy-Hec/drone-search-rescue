@@ -286,7 +286,9 @@ class PathFollowCommand(CommandTerm):
                 terminated = None
         for i in ids:
             fell = bool(terminated[i]) if terminated is not None else False
-            if self.cfg.respawn_on_fall and fell and self.progress_s[i] > 0.0:
+            # a fall on a route of the robot's own respawns on it even at progress 0: it fell right after planning it
+            on_own_route = self.routes[i] is not self.planned_route
+            if self.cfg.respawn_on_fall and fell and (self.progress_s[i] > 0.0 or on_own_route):
                 self.respawn_s[i] = max(0.0, self.progress_s[i] - self.cfg.respawn_backoff_m)
             else:
                 self.respawn_s[i] = 0.0
