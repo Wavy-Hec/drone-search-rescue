@@ -5,6 +5,11 @@
   path-following command and deterministic events; the custom quadruped walks the dressed SAR site on Isaac Sim
   PhysX with the 2.x execution settings;
 * the site's textured terrain stays a plain collider (the textures move to a render-only copy of the mesh);
+* the robot's own range sensor (only when asked for): on the height scanner's body, cast against the terrain and
+  every object of the site, one target per object (a tree's trunk), the policy's inputs untouched;
+* the path-following command on a stand-in environment: without new routes it commands what plain followers on the
+  planned route would; a new route per env, a pose source for the followers, respawns on the env's own route and
+  new episodes on the planned one;
 * the robot profiles; the default plan; the script's CPU plan mode on the ground truth, a drone_lab survey map and a
   drone_gcs mission report.
 
@@ -201,6 +206,44 @@ def test_custom_quad_rescue_task_keeps_its_policy_interface_on_physx():
     assert _parse(RESCUE_QUAD, ["env.scene.sar_site.spawn.seed=3"]).scene.sar_site.spawn.seed == 3
 
 
+def test_mapping_sensor_sees_the_terrain_and_every_site_object():
+    import re
+
+    require("isaaclab_tasks")
+    from drone_lab.sar.scene import SarSiteCfg, scenario_for
+    from drone_lab.tasks.rescue.rescue_env_cfg import MAPPING_SENSOR, add_mapping_sensor
+
+    cfg, base = _parse(RESCUE_QUAD), _parse(BASE_QUAD)
+    assert getattr(cfg.scene, MAPPING_SENSOR, None) is None  # only when a walk asks for it
+    objects = scenario_for(SarSiteCfg(seed=0)).ground_truth()["objects"]
+    add_mapping_sensor(cfg, objects)
+    _check_policy_interface(cfg, base)  # the policy's inputs and its height scanner are untouched
+    sensor = getattr(cfg.scene, MAPPING_SENSOR)
+    assert type(sensor).__name__ == "MultiMeshRayCasterCfg"
+    assert sensor.prim_path == cfg.scene.height_scanner.prim_path == "{ENV_REGEX_NS}/Robot/trunk"
+    assert sensor.ray_alignment == "yaw" and sensor.max_distance == 8.0 and sensor.offset.pos == (0.0, 0.0, 0.15)
+    targets = sensor.mesh_prim_paths
+    assert targets[0] == "/World/ground" and len(targets) == 1 + len(objects)
+    by_name = {o["name"]: t for o, t in zip(objects, targets[1:], strict=True)}
+    assert all(not t.track_mesh_transforms for t in targets[1:])
+    assert by_name["crate_03"].prim_expr == "/World/sar/objects/crate_03"
+    trunk = by_name["tree_00"].prim_expr
+    assert re.fullmatch(trunk, "/World/sar/objects/tree_00/Douglas_Fir_trunk")
+    assert not re.fullmatch(trunk, "/World/sar/objects/tree_00/Douglas_Fir_branchL_instancer/Douglas_Fir_branchL")
+    assert not re.fullmatch(trunk, "/World/sar/objects/tree_01/Red_Ash_trunk")
+    assert sum(o["category"] == "tree" for o in objects) == sum(t.prim_expr.endswith("_trunk") for t in targets[1:])
+    # 24 rings from 40 deg down to 10 deg up, a ray every 1.5 deg all around
+    require("torch")
+    starts, directions = sensor.pattern_cfg.func(sensor.pattern_cfg, "cpu")
+    assert directions.shape == (24 * 240, 3) and float(starts.abs().max()) == 0.0
+    elevation = np.degrees(np.arcsin(directions[:, 2].numpy()))
+    assert np.isclose(elevation.min(), -40.0, atol=1e-4) and np.isclose(elevation.max(), 10.0, atol=1e-4)
+    # the plain terrain: the terrain only
+    plain = _parse(RESCUE_QUAD)
+    add_mapping_sensor(plain)
+    assert getattr(plain.scene, MAPPING_SENSOR).mesh_prim_paths == ["/World/ground"]
+
+
 def test_apply_rescue_task_is_robot_agnostic():
     require("isaaclab_tasks")
     from isaaclab_tasks.core.velocity.config.go2.rough_env_cfg import UnitreeGo2RoughEnvCfg
@@ -286,6 +329,149 @@ def test_textured_site_terrain_stays_a_plain_collider():
     # nothing left to move: no second copy
     assert move_ground_materials_to_visual_mesh("/World/ground", "/World/sar/other", stage=stage) == 0
     assert not stage.GetPrimAtPath("/World/sar/other").IsValid()
+
+
+class _StandInEnv:
+    """Just enough of an Isaac Lab env for the path-following command and the reset event (no simulator)."""
+
+    def __init__(self, n: int):
+        from types import SimpleNamespace
+
+        import torch
+
+        self.num_envs = n
+        self.device = "cpu"
+        self.step_dt = 0.02
+        data = SimpleNamespace(
+            root_pos_w=SimpleNamespace(torch=torch.zeros(n, 3)), heading_w=SimpleNamespace(torch=torch.zeros(n))
+        )
+        self.robot = SimpleNamespace(
+            cfg=SimpleNamespace(init_state=SimpleNamespace(pos=(0.0, 0.0, 0.5))),
+            data=data,
+            is_initialized=True,
+            written={},
+            write_root_pose_to_sim_index=self._write_pose,
+            write_root_velocity_to_sim_index=lambda root_velocity, env_ids: None,
+        )
+        self.scene = {"robot": self.robot}
+        registry = SimpleNamespace(clear_debug_vis_callback=lambda term: None, add_debug_vis_callback=lambda t: None)
+        self.sim = SimpleNamespace(vis_marker_registry=registry)
+        self.termination_manager = SimpleNamespace(terminated=torch.zeros(n, dtype=torch.bool))
+        self.term = None
+        self.command_manager = SimpleNamespace(get_term=lambda name: self.term)
+
+    def _write_pose(self, root_pose, env_ids):
+        for k, e in enumerate(env_ids.tolist()):
+            self.robot.written[e] = root_pose[k].numpy().copy()
+            self.robot.data.root_pos_w.torch[e] = root_pose[k, :3]
+
+    def place(self, xy, yaw):
+        import torch
+
+        self.robot.data.root_pos_w.torch[:, :2] = torch.as_tensor(np.asarray(xy, dtype=np.float32))
+        self.robot.data.heading_w.torch[:] = torch.as_tensor(np.asarray(yaw, dtype=np.float32))
+
+
+def _command(n: int):
+    require("isaaclab")
+    require("torch")
+    from drone_lab.tasks.rescue.mdp.commands import PathFollowCommand
+    from drone_lab.tasks.rescue.mdp.commands_cfg import PathFollowCommandCfg
+
+    env = _StandInEnv(n)
+    path = np.column_stack([np.linspace(0.0, 10.0, 101), 0.5 * np.sin(np.linspace(0.0, 3.0, 101))])
+    cfg = PathFollowCommandCfg(asset_name="robot", path_xy=path.tolist(), path_z=[0.0] * 101, debug_vis=False)
+    env.term = PathFollowCommand(cfg, env)
+    return env, env.term, path
+
+
+def test_path_follow_command_without_new_routes_is_the_plain_follower():
+    from drone_lab.teaming.follower import PurePursuitFollower
+
+    env, term, path = _command(3)
+    plain = [PurePursuitFollower(path, term.follower_cfg) for _ in range(3)]
+    rng = np.random.default_rng(0)
+    xy = np.zeros((3, 2))
+    for k in range(40):
+        xy = xy + rng.uniform(0.0, 0.05, (3, 2)) * [1.0, 0.2]
+        yaw = rng.uniform(-0.2, 0.2, 3)
+        env.place(xy, yaw)
+        term.compute(0.02)
+        x32, y32 = xy.astype(np.float32).astype(float), yaw.astype(np.float32).astype(float)
+        for i, f in enumerate(plain):
+            out = f.compute(x32[i, 0], x32[i, 1], y32[i])
+            assert np.allclose(term.command[i].numpy(), (out.vx, out.vy, out.wz), atol=1e-6), (k, i)
+            assert term.progress_s[i] == out.progress_m
+    assert all(r is term.planned_route for r in term.routes) and term.pose_source is None
+    assert np.allclose(term.follow_xy, x32) and term.path_length == term.planned_route.length
+    assert term.route_pose(2.0) == term.route_pose(2.0, 1)
+
+
+def test_path_follow_command_takes_new_routes_and_a_pose_source():
+    env, term, path = _command(2)
+    env.place([[2.0, 0.0], [2.0, 0.0]], [0.0, 0.0])
+    term.compute(0.02)
+    assert term.progress_s[1] > 1.5
+    detour = np.column_stack([np.linspace(2.0, 10.0, 81), np.full(81, 1.0)])
+    term.set_route(1, detour, np.zeros(81))
+    assert term.routes[1].length == 8.0 and term.routes[0] is term.planned_route
+    assert term.progress_s[1] == 0.0 and not term.goal_reached[1] and term.distance_to_goal[1] == 8.0
+    assert np.allclose(
+        term._route_marker_points[:, 1].numpy(),
+        np.interp(term._route_marker_points[:, 0].numpy(), path[:, 0], path[:, 1]),
+        atol=1e-5,
+    )
+    term.set_route(0, detour, np.zeros(81))  # env 0's route is the one the markers show
+    assert np.allclose(term._route_marker_points[:, 1].numpy(), 1.0)
+    term.compute(0.02)
+    assert term.cross_track[1] > 0.9  # the new route is 1 m to the robot's left
+    assert term.route_pose(1.0, 1)[:2] == (3.0, 1.0) and term.route_pose(1.0)[:2] != (3.0, 1.0)
+    for bad in (detour[:1], detour):
+        try:
+            term.set_route(1, bad, np.zeros(3))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a route of one point, or with the wrong number of heights, must be refused")
+
+    # the followers steer by what the pose source says; it hears which envs were put down anew
+    calls = []
+
+    def shifted(xy, yaw, restarted):
+        calls.append(restarted.tolist())
+        return xy + np.array([0.0, 1.0]), yaw
+
+    term.pose_source = shifted
+    term.compute(0.02)
+    assert calls == [[False, False]] and abs(term.cross_track[1]) < 0.05
+    assert np.allclose(term.follow_xy[:, 1], 1.0)
+    term._resample_command([1])
+    term.compute(0.02)
+    assert calls[-1] == [False, True]
+
+
+def test_respawns_keep_the_new_route_and_episodes_start_on_the_planned_one():
+    env, term, path = _command(2)  # skips without Isaac Lab or torch
+    import torch
+
+    from drone_lab.tasks.rescue.mdp import reset_root_on_route
+
+    detour = np.column_stack([np.linspace(2.0, 10.0, 81), np.full(81, 1.0)])
+    term.set_route(1, detour, np.zeros(81))
+    env.place([[4.0, 1.0], [4.0, 1.0]], [0.0, 0.0])
+    term.compute(0.02)
+    assert abs(term.progress_s[1] - 2.0) < 0.05
+    # env 1 falls: it respawns where it fell on its new route, a little behind
+    env.termination_manager.terminated = torch.tensor([False, True])
+    reset_root_on_route(env, torch.tensor([1]))
+    pose = env.robot.written[1]
+    assert abs(pose[0] - (4.0 - term.cfg.respawn_backoff_m)) < 0.06 and abs(pose[1] - 1.0) < 1e-6
+    assert term.routes[1] is not term.planned_route
+    # a time-out (a new episode): back to the start of the planned route
+    env.termination_manager.terminated = torch.tensor([False, False])
+    reset_root_on_route(env, torch.tensor([1]))
+    assert term.routes[1] is term.planned_route and term.respawn_s[1] == 0.0
+    assert np.allclose(env.robot.written[1][:2], path[0], atol=1e-6)
 
 
 def test_robot_profiles():

@@ -25,17 +25,19 @@ def reset_root_on_route(
 ) -> None:
     """Place the robot on its route, at rest, facing along it.
 
-    At the first reset (and after a time-out) that is the start of the route; after a fall it is where the robot
-    fell, a little behind (see :meth:`PathFollowCommand.prepare_respawn`). The root height is the terrain height
-    under the spot plus the robot's standing height (``init_state.pos[2]``) plus a small margin.
-    ``xy_jitter`` [m] and ``yaw_jitter`` [rad] add uniform noise per env (e.g. for several envs at once).
+    At the first reset (and after a time-out) that is the start of the planned route; after a fall it is where the
+    robot fell on the route it was following, a little behind (see :meth:`PathFollowCommand.prepare_respawn`). The
+    root height is the terrain height under the spot plus the robot's standing height (``init_state.pos[2]``) plus
+    a small margin. ``xy_jitter`` [m] and ``yaw_jitter`` [rad] add uniform noise per env (e.g. for several envs at
+    once).
     """
     asset: Articulation = env.scene[asset_cfg.name]
     term = env.command_manager.get_term(command_name)
     if isinstance(env_ids, slice):
         env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
     s = term.prepare_respawn(env_ids)
-    poses = np.array([term.route_pose(float(si)) for si in s], dtype=float).reshape(-1, 4)
+    ids = env_ids.flatten().tolist() if isinstance(env_ids, torch.Tensor) else [int(i) for i in env_ids]
+    poses = np.array([term.route_pose(float(si), e) for si, e in zip(s, ids, strict=True)], dtype=float).reshape(-1, 4)
     num = len(poses)
     pos = torch.tensor(poses[:, :3], dtype=torch.float32, device=env.device)
     pos[:, 2] += term.standing_height + term.cfg.spawn_height_offset

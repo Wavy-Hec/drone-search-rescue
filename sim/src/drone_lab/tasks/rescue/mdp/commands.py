@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,6 +26,34 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+PoseSource = Callable[[np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]
+"""``(true xy (N, 2), true yaw (N,), restarted (N,)) -> (xy, yaw)``: the poses the followers steer by. ``restarted``
+marks the envs put down at a new pose since the last call (the first step, a respawn)."""
+
+
+@dataclass
+class Route:
+    """One route of the command: points, arclength and terrain height under them (numpy)."""
+
+    xy: np.ndarray
+    """Points ``(K, 2)`` [m, world]."""
+    s: np.ndarray
+    """Arclength at each point ``(K,)`` [m]."""
+    z: np.ndarray
+    """Terrain height under each point ``(K,)`` [m]."""
+
+    @classmethod
+    def from_points(cls, xy: np.ndarray, z: np.ndarray) -> Route:
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
+        return cls(xy, s, np.asarray(z, dtype=float).ravel())
+
+    @property
+    def length(self) -> float:
+        """Length [m]."""
+        return float(self.s[-1])
+
+
 def _env_id_list(env_ids: torch.Tensor | Sequence[int] | slice | None, num_envs: int) -> list[int]:
     if env_ids is None:
         return list(range(num_envs))
@@ -41,11 +70,16 @@ class PathFollowCommand(CommandTerm):
     Public state (read by the reset event, the terminations and ``scripts/rescue_finale.py``):
 
     * :attr:`command` -- ``(num_envs, 3)`` body-frame ``(vx, vy, yaw_rate)``, clipped to the policy's ranges.
-    * :attr:`path_xy`, :attr:`path_z`, :attr:`path_s`, :attr:`path_length` -- the route (numpy).
+    * :attr:`path_xy`, :attr:`path_z`, :attr:`path_s`, :attr:`path_length` -- the planned route (numpy).
+    * :attr:`routes` -- the route each env follows now: the planned one, or the one :meth:`set_route` gave it (a
+      robot that planned again on its own map). A respawn after a fall keeps the env's route; every other reset
+      (the start of an episode) goes back to the planned one.
     * :attr:`person_xy` -- where the person is.
     * :attr:`progress_s`, :attr:`cross_track`, :attr:`distance_to_goal`, :attr:`goal_reached`,
-      :attr:`time_at_goal`, :attr:`target_w` -- follower state per env.
+      :attr:`time_at_goal`, :attr:`target_w` -- follower state per env, on the env's own route.
     * :attr:`respawn_s` -- arclength where each env was (re)spawned last.
+    * :attr:`pose_source` -- None: the followers steer by the robots' true poses; else the poses it returns (e.g. a
+      localization estimate). :attr:`follow_xy` / :attr:`follow_yaw` hold the poses of the last step.
     """
 
     cfg: PathFollowCommandCfg
@@ -56,10 +90,11 @@ class PathFollowCommand(CommandTerm):
         self._terrain_query = None
         path_xy, path_z, person_xy, source = self._resolve_route()
         self.route_source = source
-        self.path_xy = path_xy
-        self.path_s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path_xy, axis=0), axis=1))])
-        self.path_length = float(self.path_s[-1])
-        self.path_z = path_z
+        self.planned_route = Route.from_points(path_xy, path_z)
+        self.path_xy = self.planned_route.xy
+        self.path_s = self.planned_route.s
+        self.path_length = self.planned_route.length
+        self.path_z = self.planned_route.z
         self.person_xy = person_xy
         self.follower_cfg = FollowerCfg(
             cruise_speed=cfg.cruise_speed,
@@ -73,6 +108,11 @@ class PathFollowCommand(CommandTerm):
         )
         self.followers = [PurePursuitFollower(path_xy, self.follower_cfg) for _ in range(self.num_envs)]
         n = self.num_envs
+        self.routes = [self.planned_route] * n
+        self.pose_source: PoseSource | None = None
+        self.follow_xy = np.zeros((n, 2))
+        self.follow_yaw = np.zeros(n)
+        self._restarted = np.ones(n, dtype=bool)
         self.vel_command_b = torch.zeros(n, 3, device=self.device)
         self.progress_s = np.zeros(n)
         self.cross_track = np.zeros(n)
@@ -87,17 +127,7 @@ class PathFollowCommand(CommandTerm):
         self.metrics["progress"] = torch.zeros(n, device=self.device)
         self.metrics["cross_track"] = torch.zeros(n, device=self.device)
         self.metrics["distance_to_goal"] = torch.zeros(n, device=self.device)
-        # markers along the route (every marker_spacing metres, slightly above the ground)
-        k = max(
-            1,
-            int(
-                round(cfg.marker_spacing / max(np.median(np.diff(self.path_s)) if len(self.path_s) > 1 else 1.0, 1e-3))
-            ),
-        )
-        pts = np.column_stack([path_xy[::k], path_z[::k] + 0.06])
-        self._route_marker_points = torch.tensor(pts, dtype=torch.float32, device=self.device)
-        goal = np.array([[path_xy[-1, 0], path_xy[-1, 1], path_z[-1] + 0.03]])
-        self._goal_marker_points = torch.tensor(goal, dtype=torch.float32, device=self.device)
+        self._set_route_markers(self.planned_route)
         logger.info(str(self))
 
     def __str__(self) -> str:
@@ -188,25 +218,63 @@ class PathFollowCommand(CommandTerm):
         logger.info("rescue route: %s", plan.message)
         return plan.path_xy, plan.path_z
 
-    def route_pose(self, s: float) -> tuple[float, float, float, float]:
-        """``(x, y, terrain z, yaw)`` of the route at arclength ``s`` (yaw = route direction a little ahead)."""
-        s = float(np.clip(s, 0.0, self.path_length))
-        x = float(np.interp(s, self.path_s, self.path_xy[:, 0]))
-        y = float(np.interp(s, self.path_s, self.path_xy[:, 1]))
-        z = float(np.interp(s, self.path_s, self.path_z))
-        s2 = min(s + 0.5, self.path_length)
+    def route_pose(self, s: float, env_id: int | None = None) -> tuple[float, float, float, float]:
+        """``(x, y, terrain z, yaw)`` at arclength ``s`` of the route of ``env_id`` (None: the planned route); yaw =
+        route direction a little ahead."""
+        r = self.planned_route if env_id is None else self.routes[int(env_id)]
+        s = float(np.clip(s, 0.0, r.length))
+        x = float(np.interp(s, r.s, r.xy[:, 0]))
+        y = float(np.interp(s, r.s, r.xy[:, 1]))
+        z = float(np.interp(s, r.s, r.z))
+        s2 = min(s + 0.5, r.length)
         if s2 - s < 1e-3:
             s, s2 = max(0.0, s2 - 0.5), s2
-        x0, y0 = np.interp(s, self.path_s, self.path_xy[:, 0]), np.interp(s, self.path_s, self.path_xy[:, 1])
-        x1, y1 = np.interp(s2, self.path_s, self.path_xy[:, 0]), np.interp(s2, self.path_s, self.path_xy[:, 1])
+        x0, y0 = np.interp(s, r.s, r.xy[:, 0]), np.interp(s, r.s, r.xy[:, 1])
+        x1, y1 = np.interp(s2, r.s, r.xy[:, 0]), np.interp(s2, r.s, r.xy[:, 1])
         yaw = math.atan2(y1 - y0, x1 - x0) if (abs(x1 - x0) + abs(y1 - y0)) > 1e-6 else 0.0
         return x, y, z, yaw
+
+    def set_route(self, env_id: int, path_xy: np.ndarray, path_z: np.ndarray | None = None) -> None:
+        """Give env ``env_id`` a new route from where its robot is (e.g. after it planned again on its own map): a
+        new follower at its start, progress 0, not at the goal. ``path_z``: terrain heights under the points (None:
+        read from the stage terrain). Env 0's route is the one the route markers show."""
+        i = int(env_id)
+        xy = np.asarray(path_xy, dtype=float).reshape(-1, 2)
+        if len(xy) < 2:
+            raise ValueError("a route needs at least two points")
+        z = self.terrain_height(xy) if path_z is None else np.asarray(path_z, dtype=float).ravel()
+        if len(z) != len(xy):
+            raise ValueError(f"{len(z)} heights for {len(xy)} route points")
+        self._assign(i, Route.from_points(xy, z))
+        if i == 0:
+            self._set_route_markers(self.routes[0])
+
+    def _assign(self, i: int, route: Route) -> None:
+        """Env ``i`` follows ``route`` from its start."""
+        self.routes[i] = route
+        self.followers[i] = PurePursuitFollower(route.xy, self.follower_cfg)
+        self.progress_s[i] = 0.0
+        self.goal_reached[i] = False
+        self.time_at_goal[i] = 0.0
+        self.cross_track[i] = 0.0
+        self.distance_to_goal[i] = route.length
+        self.modes[i] = "track"
+
+    def _set_route_markers(self, route: Route) -> None:
+        """Markers along ``route`` (every ``marker_spacing`` metres, slightly above the ground) and at its end."""
+        step = np.median(np.diff(route.s)) if len(route.s) > 1 else 1.0
+        k = max(1, int(round(self.cfg.marker_spacing / max(step, 1e-3))))
+        pts = np.column_stack([route.xy[::k], route.z[::k] + 0.06])
+        self._route_marker_points = torch.tensor(pts, dtype=torch.float32, device=self.device)
+        goal = np.array([[route.xy[-1, 0], route.xy[-1, 1], route.z[-1] + 0.03]])
+        self._goal_marker_points = torch.tensor(goal, dtype=torch.float32, device=self.device)
 
     def prepare_respawn(self, env_ids: torch.Tensor | Sequence[int] | slice | None) -> np.ndarray:
         """Decide where the reset envs (re)start on the route and remember it (:attr:`respawn_s`).
 
-        A fall (an env that terminated without a time-out) respawns where it fell, :attr:`cfg.respawn_backoff_m`
-        behind the progress it had made, when :attr:`cfg.respawn_on_fall` is set; everything else starts at 0.
+        A fall (an env that terminated without a time-out) respawns where it fell on its route,
+        :attr:`cfg.respawn_backoff_m` behind the progress it had made, when :attr:`cfg.respawn_on_fall` is set;
+        everything else starts at 0 on the planned route.
         """
         ids = _env_id_list(env_ids, self.num_envs)
         terminated = None
@@ -222,6 +290,10 @@ class PathFollowCommand(CommandTerm):
                 self.respawn_s[i] = max(0.0, self.progress_s[i] - self.cfg.respawn_backoff_m)
             else:
                 self.respawn_s[i] = 0.0
+                if self.routes[i] is not self.planned_route:
+                    self._assign(i, self.planned_route)
+                    if i == 0:
+                        self._set_route_markers(self.planned_route)
         return self.respawn_s[ids]
 
     """
@@ -248,12 +320,18 @@ class PathFollowCommand(CommandTerm):
             self.time_at_goal[i] = 0.0
             self.cross_track[i] = 0.0
             self.modes[i] = "track"
+            self._restarted[i] = True
         ids = torch.as_tensor(_env_id_list(env_ids, self.num_envs), dtype=torch.long, device=self.device)
         self.vel_command_b[ids] = 0.0
 
     def _update_command(self):
         pos = self.robot.data.root_pos_w.torch[:, :2].detach().cpu().numpy().astype(float)
         yaw = self.robot.data.heading_w.torch.detach().cpu().numpy().astype(float)
+        if self.pose_source is not None:
+            pos, yaw = self.pose_source(pos, yaw, self._restarted.copy())
+        self._restarted[:] = False
+        self.follow_xy[:] = pos
+        self.follow_yaw[:] = yaw
         cmd = np.zeros((self.num_envs, 3))
         target = np.zeros((self.num_envs, 2))
         for i, f in enumerate(self.followers):
@@ -268,7 +346,8 @@ class PathFollowCommand(CommandTerm):
             self.goal_reached[i] = out.done
         self.time_at_goal = np.where(self.goal_reached, self.time_at_goal + self._env.step_dt, 0.0)
         self.vel_command_b[:] = torch.as_tensor(cmd, dtype=torch.float32, device=self.device)
-        tz = np.interp(self.progress_s + self.follower_cfg.lookahead_m, self.path_s, self.path_z) + 0.12
+        ahead = self.progress_s + self.follower_cfg.lookahead_m
+        tz = np.array([np.interp(ahead[i], r.s, r.z) for i, r in enumerate(self.routes)]) + 0.12
         self.target_w[:] = torch.as_tensor(np.column_stack([target, tz]), dtype=torch.float32, device=self.device)
 
     def _set_debug_vis_impl(self, debug_vis: bool):

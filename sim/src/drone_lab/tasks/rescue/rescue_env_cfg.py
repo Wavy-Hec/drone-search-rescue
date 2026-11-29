@@ -17,11 +17,18 @@ policy observations stay exactly as trained) and changes only what the finale ne
   robot starts on the route (after a fall it respawns where it fell, see ``respawn_on_fall``).
 * **Terminations:** the base task's (time-out, base contact) plus a flip check and ``goal_reached`` (a time-out
   a few seconds after arriving, so ``isaaclab play`` loops the walk).
+
+The policy's height scanner ray-casts the terrain mesh alone (``mesh_prim_paths=["/World/ground"]``: Isaac Lab's
+ray caster takes one mesh, the first under that prim), so it never sees the site's crates, vehicle, barrels,
+people or trees. For a robot that maps on its own, :func:`add_mapping_sensor` adds a second sensor and leaves the
+policy's observations alone: a 360-degree range sensor on the trunk (Isaac Lab's multi-mesh ray caster, a lidar
+pattern) that ray-casts the terrain and every object of the site (:func:`mapping_ray_targets`).
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 import isaaclab.sim as sim_utils
@@ -36,6 +43,7 @@ from drone_lab.tasks.rescue import mdp as rescue_mdp
 from drone_lab.terrain import SURVEY_TERRAIN_CFG
 
 if TYPE_CHECKING:
+    from isaaclab.sensors import MultiMeshRayCasterCfg
     from isaaclab.terrains import TerrainGeneratorCfg
 
     from isaaclab_tasks.core.velocity.velocity_env_cfg import LocomotionVelocityRoughEnvCfg
@@ -58,6 +66,26 @@ DEFAULT_START_XY = (-23.0, -18.0)
 
 DEFAULT_GOAL_XY = (-4.5, -12.5)
 """Default person on the plain terrain: in a gap between collapsed buildings of the south blocks tile."""
+
+MAPPING_SENSOR = "mapping_scanner"
+"""Scene name of the robot's own range sensor (:func:`add_mapping_sensor`)."""
+
+MAPPING_SENSOR_OFFSET = (0.0, 0.0, 0.15)
+"""Where the range sensor sits on the body of the height scanner (the trunk): on top of it [m]. The robot's own
+meshes are not ray-cast, so the sensor never sees itself."""
+
+MAPPING_SENSOR_CHANNELS = 24
+"""Rings of the range sensor, spread evenly over :data:`MAPPING_SENSOR_VERTICAL_DEG`."""
+
+MAPPING_SENSOR_VERTICAL_DEG = (-40.0, 10.0)
+"""Vertical field of view [deg]: from the ground less than a metre from the robot (on flat ground, standing) up to
+the tops of objects taller than the robot."""
+
+MAPPING_SENSOR_HORIZONTAL_RES_DEG = 1.5
+"""Angle between two rays of a ring [deg] (360 degrees: 240 rays per ring, 5760 in all)."""
+
+MAPPING_SENSOR_RANGE_M = 8.0
+"""Longest ray [m]."""
 
 
 @configclass
@@ -143,6 +171,58 @@ def use_plain_terrain(cfg: LocomotionVelocityRoughEnvCfg, person: AssetBaseCfg |
     )
     if person is not None or getattr(cfg.scene, "person", None) is not None:
         cfg.scene.person = person
+
+
+def mapping_ray_targets(objects: Iterable[Mapping] = (), terrain_prim_path: str = "/World/ground") -> list:
+    """What the robot's range sensor ray-casts: the terrain and every object of the dressed site.
+
+    ``objects`` are ground-truth records of the site (``prim_path``, ``category``: those of
+    :meth:`drone_lab.sar.scenario.Scenario.ground_truth`, i.e. what :func:`add_sar_site` spawns). Each object is a
+    target of its own that matches exactly one prim, so its meshes are read once and serve every env, and none of
+    them moves. A tree is its trunk only: its branches are point-instanced, and the ray caster would read the
+    instancers' single prototype branch where it is defined, at the tree's foot, instead of the crown.
+    """
+    from isaaclab.sensors import MultiMeshRayCasterCfg
+
+    targets: list = [terrain_prim_path]
+    for o in objects:
+        path = str(o["prim_path"])
+        if o.get("category") == "tree":
+            path = f"{path}/[^/]*_trunk"
+        targets.append(MultiMeshRayCasterCfg.RaycastTargetCfg(prim_expr=path, track_mesh_transforms=False))
+    return targets
+
+
+def mapping_sensor_cfg(prim_path: str, targets: list) -> MultiMeshRayCasterCfg:
+    """The robot's range sensor: a 360-degree lidar pattern on ``prim_path`` (a body of the robot), level whatever
+    the trunk's tilt (``ray_alignment="yaw"``: the rays start at the sensor and keep their world directions), cast
+    against ``targets`` (:func:`mapping_ray_targets`). Misses read as inf."""
+    from isaaclab.sensors import MultiMeshRayCasterCfg, patterns
+
+    return MultiMeshRayCasterCfg(
+        prim_path=prim_path,
+        mesh_prim_paths=list(targets),
+        offset=MultiMeshRayCasterCfg.OffsetCfg(pos=MAPPING_SENSOR_OFFSET),
+        ray_alignment="yaw",
+        pattern_cfg=patterns.LidarPatternCfg(
+            channels=MAPPING_SENSOR_CHANNELS,
+            vertical_fov_range=MAPPING_SENSOR_VERTICAL_DEG,
+            horizontal_fov_range=(-180.0, 180.0),
+            horizontal_res=MAPPING_SENSOR_HORIZONTAL_RES_DEG,
+        ),
+        max_distance=MAPPING_SENSOR_RANGE_M,
+        update_period=0.0,
+        debug_vis=False,
+    )
+
+
+def add_mapping_sensor(cfg: LocomotionVelocityRoughEnvCfg, objects: Iterable[Mapping] = ()) -> None:
+    """Give the robot of a rescue config its own range sensor, ``scene.mapping_scanner`` (in place): on the body of
+    the policy's height scanner, cast against the terrain and the site's ``objects`` (:func:`mapping_ray_targets`).
+    The policy's observations, and its height scanner, are not touched."""
+    scanner = cfg.scene.height_scanner
+    targets = mapping_ray_targets(objects, cfg.scene.terrain.prim_path)
+    setattr(cfg.scene, MAPPING_SENSOR, mapping_sensor_cfg(scanner.prim_path, targets))
 
 
 def apply_rescue_task(
