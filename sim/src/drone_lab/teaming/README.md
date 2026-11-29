@@ -73,6 +73,7 @@ bash runs/tour/tour_legs.sh --video     # walk the legs one after another; optio
 # the robot's own sensing: map what it sees and plan again when the route is blocked; steer by a pose estimate
 python scripts/rescue_finale.py --report ../gcs/runs/<mission> --no_surface_obstacles --replan --num_envs 32 --out own_map
 python scripts/rescue_finale.py --report ../gcs/runs/<mission> --goal_pin <id> --localize --num_envs 32 --out own_pose
+python scripts/rescue_finale.py --report ../gcs/runs/<mission> --goal_pin <id> --localize --no_object_match --num_envs 32 --out own_pose_heights
 python scripts/rescue_finale.py --report ../gcs/runs/<mission> --localize odometry --num_envs 32 --out dead_reckoning
 ```
 
@@ -380,15 +381,15 @@ before.
 
 **What the robot sees.** The policy's height scanner (187 rays over 1.6 m x 1.0 m under the trunk, cast down from
 20 m above it, turning with the robot's heading) ray-casts `/World/ground` only, and Isaac Lab's ray caster reads one
-mesh, the first under that prim: the terrain. It never sees a crate, the forklift, a barrel, a person or a tree, so it
-cannot find what the drone's map missed. `--replan` gives the robot a second sensor
-(`tasks/rescue/rescue_env_cfg.py`, `add_mapping_sensor`) and leaves the policy and its height scanner as they are:
-Isaac Lab 3.0's multi-mesh ray caster with a lidar pattern, 24 rings from 40 deg down to 10 deg up and a ray every
-1.5 deg all around (5760 rays, 8 m long), on the trunk 0.15 m up and kept level, cast against the terrain and every
-object of the site. Each object is a target of its own (its prim under `/World/sar/objects`), so its meshes are read
-once and serve every robot. A tree is its trunk only: its branches are point-instanced, and the ray caster would put
-the instancer's single prototype branch at the tree's foot. Trees and people have no colliders, so a robot can walk
-through them in the simulator; it sees them all the same.
+mesh, the first under that prim: the terrain. It never sees a crate, the forklift, a barrel, a person or a tree, so
+it cannot find what the drone's map missed. `--replan` gives the robot a second sensor (and so does `--localize map`
+with a surface map, for its object match below; `tasks/rescue/rescue_env_cfg.py`, `add_mapping_sensor`) and leaves
+the policy and its height scanner as they are: Isaac Lab 3.0's multi-mesh ray caster with a lidar pattern, 24 rings
+from 40 deg down to 10 deg up and a ray every 1.5 deg all around (5760 rays, 8 m long), on the trunk 0.15 m up and
+kept level, cast against the terrain and every object of the site. Each object is a target of its own (its prim under
+`/World/sar/objects`), so its meshes are read once and serve every robot. A tree is its trunk only: its branches are
+point-instanced, and the ray caster would put the instancer's single prototype branch at the tree's foot. Trees and
+people have no colliders, so a robot can walk through them in the simulator; it sees them all the same.
 
 **Its map** (`online_map.py`). Every 0.2 s the hits within 6 m go into the planning grid: per cell the number of
 hits, the lowest, the highest and their sum. A cell with at least 2 hits is seen; it is an obstacle when its highest
@@ -430,19 +431,57 @@ along a straight edge only the position across it is corrected. `--localize odom
 for comparison. The path follower steers by the estimate, the robot's map takes the hits where the robot thinks they
 are, and a respawn restarts the estimate at the true pose (a fall in the field would not move the robot).
 
+**The object match.** The flat border around the site, where every route starts, has no relief: there the height
+match says nothing and the estimate is odometry alone. A two-robot walk to pin 39 (`--report ../gcs/runs/gifs
+--goal_pin 39 --replan --localize --num_envs 2`), whose route runs over the border north of the landing pad, skipped
+all 143 of its height matches as flat, ended 1.10 m and 2.51 m off, and, mapping by those estimates, put obstacles on
+its route and planned again 3 times. So with a report's surface map `--localize map` also matches what the range
+sensor sees standing on the ground: with every height scan, the hits of one scan that lie more than
+`--obstacle_height` above the drone's elevation map (cones, crates, people, tree trunks, the walls of raised ground)
+against the surface map's obstacle cells, the ones the planner keeps off. It is a likelihood field searched like the
+height match: a distance transform of the cells (a hit anywhere inside one is on it), every pose of the window scored
+by the mean squared distance of up to 200 hits to the nearest cell, each capped at 0.5 m so that a hit on something
+the drone did not map costs the same at every pose, the weighted mean as the match and the spread of the weights as
+its covariance. It is skipped with fewer than 20 hits within reach of an obstacle cell, and not applied when, at the
+pose it found, fewer than 60 % of them lie within 0.1 m of one (the robot sees what the drone did not map, or not
+where it mapped it); a flat direction of the scores is left to odometry, an edge of the window widens it. The drone's
+cells cover a little more than the objects (a whole cell where one reaches into it, and the camera's view of their
+sides), so a match is good to about 0.2 m, its least standard deviation; both matches are measurements of the same
+filter, and where both apply the height match (0.03 m) weighs more. `--no_object_match` keeps the height scan alone,
+and without a surface map (a survey run, `--no_surface_obstacles`, the ground truth) that is what `--localize map`
+does.
+
+On the CPU, in a dry run on that report (its map, surface map and pins, as the walk gets them; the true terrain mesh
+and the site's objects as prisms; the range sensor's pattern ray-marched; a kinematic robot under the path follower
+with the default drift; `--localize map`, seeds 0, 1 and 2):
+
+| Person | Final error [m], height scan alone | with the object match | Largest error [m], alone | with | New routes with `--replan`, alone / with |
+|---|---|---|---|---|---|
+| pin 39 (person_05; the route on the flat border) | 0.88, 0.47, 0.75 | 0.23, 0.14, 0.12 | 0.88, 0.47, 0.75 | 0.28, 0.24, 0.30 | 1 / 0 |
+| pin 34 (person_08, in the crater) | 0.03, 0.06, 0.06 | 0.05, 0.04, 0.05 | 0.47, 0.24, 0.38 | 0.19, 0.28, 0.33 | 7 / 0 |
+| pin 33 (person_04, lying) | 0.26, 0.10, 0.11 | 0.20, 0.15, 0.13 | 0.62, 0.32, 0.51 | 0.23, 0.26, 0.31 | 8 / 2 |
+
+New routes are summed over the three seeds; with the true pose the dry run plans none on any of the three. On the
+border the object match holds the estimate within 0.3 m. On the routes of pins 34 and 33, where the height match has
+relief part of the way, the final errors change by -0.06 to +0.04 m and the largest error drops in five of the six
+walks: the object match, good to 0.2 m, now and then pulls a lucky odometry a few centimetres off, and keeps an
+unlucky one from drifting.
+
 **Outputs.** With either option, `sensing.png` (robot 0: its map at the end with the cells it found blocked, the
 first plan and every new route, where it walked, and with `--localize` where it thought it walked and the error over
 time) and, per robot in `summary.json`: `replans`, `replan_events` (time, reason, where, how far ahead the route was
 blocked, the new length), `final_route_length_m`, `mapped_obstacle_cells` (cells it found blocked that the drone's map
 had open: no terrain limit, no pin, no surface obstacle), `cleared_obstacle_cells`, `map_cells_seen` and
-`localization` (mean, 95th percentile, largest and final position error, heading errors, the matches by outcome);
-the totals and settings under `sensing`. With `--localize`, `walk.csv` has the columns `est_x`, `est_y`, `est_yaw`.
+`localization` (mean, 95th percentile, largest and final position error, heading errors, the height-scan matches by
+outcome in `matches` and, with the object match, its matches in `object_matches`: `applied`, `few`, `mismatch`,
+`flat`, `edge`); the totals and settings under `sensing`. With `--localize`, `walk.csv` has the columns `est_x`,
+`est_y`, `est_yaw`.
 Every walk on the dressed site, with or without the options, also reports how close each robot came to the site's
 objects: `closest_object` and `closest_object_m` (from the robot's centre to the object's footprint; a tree counts by
 its trunk, a 0.2 m circle) and `objects_touched` (closer than 0.25 m, about half the robot's width), and in all
 `robots_touching_objects`. Trees and people have no colliders, so this is what counts walking into them.
 
-Tested on the CPU (below); no walk has used the options yet.
+Tested on the CPU (below); the object match has not walked yet (the walk to pin 39 above was before it).
 
 ## Tests
 
@@ -491,8 +530,16 @@ labels trees): the robot sees the trunk 5 m ahead and passes 0.6 m from it (need
 `tests/test_teaming_localization.py`: the drift model and the prediction, one match on bumpy ground, flat and
 unknown ground and a plane (odometry kept), a ledge (fixed across it, not along it), a match outside the window, and
 the closed loop on a 22 m curve: bounded with the map while the odometry drifts, the odometry exactly on flat ground.
+The object match (the drone's obstacle cells from a surface map of the synthetic world): one match among four boxes
+on flat ground, no objects on the ground or on the map (odometry kept), a fence (fixed across it, not along it), a map
+with two boxes moved each its own way (not applied) or all shifted beyond the window (its edge), and the closed loop
+with boxes along the curve: bounded on flat ground while the odometry drifts, and on bumpy ground both matches fused,
+the error no larger than with the height match alone and below the object match alone.
 `tests/test_teaming_onboard.py`: the per-robot bundle (restarts, the hits placed by the estimate, the schedule, the
-summaries), both options at once in closed loop (bumpy ground, a box on the route), and `plot_sensing`.
+summaries; the object match only with obstacle cells and `localize="map"`), both options at once in closed loop
+(bumpy ground, a box on the route; a corridor of crates the drone mapped on flat ground, where on the height scan
+alone the drift moves them onto the route and the robot plans again, and with the object match it does not), and
+`plot_sensing`.
 `tests/test_teaming_task.py` also checks the range sensor's config (targets, pattern, the policy's inputs untouched)
 and the path-following command on a stand-in environment (the plain followers without new routes, a new route, the
 pose source, respawns).
