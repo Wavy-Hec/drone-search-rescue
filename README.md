@@ -80,6 +80,7 @@ flowchart LR
 | Mapping | **100 %** of the site scanned; height map within 4 mm of the true terrain away from steps |
 | Flight | 428 m in about **6 minutes**, take-off to touchdown; landed **7 mm** from the pad centre |
 | Rescue finale (custom quadruped, Isaac Sim PhysX) | **32 / 32** robots reached the person on the drone's map, **0 falls**; on five sites, **160 / 160** strict successes (arrived, held without a fall, within 2.5 m of the real person) |
+| The robot's own sensing (`--replan`) | on a 70 m route past a tree no pin marks, **0 / 32** robots walk into it (32 / 32 without), all 32 reach the person |
 
 Details, more runs and how each number is measured: [sim/README.md](sim/README.md) and
 [gcs/README.md](gcs/README.md).

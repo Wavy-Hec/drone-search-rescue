@@ -224,15 +224,26 @@ retrained (fine-tuned from the 2.x policy) on terrain like this site's
 only the terrain mesh), so a tree (trees are never labelled) or an object the detector missed did not exist for the
 planner. A ground-station report now also holds a surface map from the camera's depth; where it lies more than
 `--obstacle_height` (0.2 m) above the elevation map the cell is a no-go area, like a pin's footprint
-(`--no_surface_obstacles`: the pins alone; reports without the map plan as before). On a stand-in report of the demo
-site (not a flown mission) that closes 248 cells the terrain limits and the pins left open. The results above were
-planned without it, and no walk has used it yet.
+(`--no_surface_obstacles`: the pins alone; reports without the map plan as before). On the report of a flown mission
+over the demo site it closes 1,462-1,470 cells the terrain limits and the pins left open. Walked with 32 robots, the
+default person's route is the same either way (32 / 32 strict successes both), and for the person in the crater it
+changes the route (15.7 m instead of 16.5 m, 32 / 32 both): part of what it closes is the crater's west wall, where
+the highest of the camera's depth points lies 0.25 m above the terrain map while their mean agrees to 0.01 m
+([details](src/drone_lab/teaming/README.md#results-2026-11-29-rtx-5080-strict-success)).
 
 **Several people.** `--tour [N]` plans one route from the start past the N nearest reachable people (all of them
-without N), in the cheapest order, and writes `tour_legs.sh` to walk the legs one after another. Planning only: on
-the ground truth of the demo site it visits 8 of the 11 people in 151 m (3 cannot be reached within 2.5 m), about
-216 s at the 0.7 m/s cruise command; it has not been walked. Details: [the teaming
+without N), in the cheapest order, and writes `tour_legs.sh` to walk the legs one after another. On the ground truth of
+the demo site it visits 8 of the 11 people in 209 m (3 cannot be reached within 2.5 m) and ends in the crater, the one
+stop it cannot climb out of; walked leg by leg with 32 robots, 256 / 256 strict successes. Details: [the teaming
 README](src/drone_lab/teaming/README.md#how-it-works).
+
+**The robot's own sensing.** With `--replan` the robot maps what a lidar-like range sensor of its own sees and plans
+again when the route ahead is blocked; with `--localize` it steers by a pose estimate, drifting odometry corrected by
+matching its height scan against the drone's elevation map and its range hits against the surface map's obstacles. On
+the flown mission's report, on a 70 m route past a tree no pin marks, all 32 robots walk through the trunk without
+`--replan` and none comes within 0.25 m of it with it; with `--localize map` the robots end 0.04-0.25 m from where
+they think they are, against 0.51-0.68 m on odometry alone. Without a surface map the flat border gives the estimate
+nothing to match, and it drifts. Details: [the teaming README](src/drone_lab/teaming/README.md#the-robots-own-sensing).
 
 The finale walks on the standard terrain: it cannot follow a mission flown with `sar_mission.py --terrain_seed`.
 
