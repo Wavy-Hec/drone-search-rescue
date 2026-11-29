@@ -1,9 +1,9 @@
 """A small synthetic world for the CPU tests of the robot's own sensing (numpy only).
 
 * :class:`World`: terrain given as a function ``z(x, y)``, boxes standing on it (or prisms of any outline), the
-  drone's view of it (the bare terrain on a grid, as the drone's mapping rays see it), a 3-D range sensor that
-  ray-marches the world, and the policy's height scanner (a yaw-aligned grid of points under the robot that sees the
-  terrain only, as in the simulator).
+  drone's view of it (the bare terrain on a grid, as the drone's mapping rays see it, and the top of whatever stands
+  in each cell, as its camera sees it), a 3-D range sensor that ray-marches the world, and the policy's height
+  scanner (a yaw-aligned grid of points under the robot that sees the terrain only, as in the simulator).
 * :class:`Walker`: a kinematic robot under a velocity command with a first-order lag, like a legged robot under
   its locomotion policy.
 """
@@ -64,12 +64,28 @@ class World:
 
     def drone_map(self, grid: GridSpec, supersample: int = 3) -> np.ndarray:
         """The bare terrain on ``grid``, each cell the mean of a few samples (what the drone's mapping rays give)."""
-        k = supersample
+        return self._samples(self.terrain, grid, supersample).mean(axis=(1, 3))
+
+    def drone_surface(self, grid: GridSpec, supersample: int = 3) -> np.ndarray:
+        """The top of whatever stands in each cell of ``grid``, the highest of a few samples (what the drone's camera
+        gives: the surface map of a ground-station report)."""
+        return self._samples(self.surface, grid, supersample).max(axis=(1, 3))
+
+    def drone_obstacles(self, grid: GridSpec, min_height_m: float = 0.2) -> np.ndarray:
+        """The drone's obstacle cells on ``grid``: its surface map against its terrain map, as the rescue finale
+        compares them (:func:`drone_lab.teaming.inputs.surface_obstacles`)."""
+        from drone_lab.teaming.inputs import surface_obstacles
+
+        return surface_obstacles(self.drone_map(grid), self.drone_surface(grid), min_height_m)
+
+    @staticmethod
+    def _samples(height: Callable[[np.ndarray, np.ndarray], np.ndarray], grid: GridSpec, k: int) -> np.ndarray:
+        """``height`` at ``k x k`` points spread over every cell of ``grid``: ``(ny, k, nx, k)``."""
         offs = (np.arange(k) + 0.5) / k * grid.resolution
         xs = grid.x_min + np.arange(grid.nx)[:, None] * grid.resolution + offs[None, :]
         ys = grid.y_min + np.arange(grid.ny)[:, None] * grid.resolution + offs[None, :]
         yy, xx = np.meshgrid(ys.ravel(), xs.ravel(), indexing="ij")
-        return self.terrain(xx, yy).reshape(grid.ny, k, grid.nx, k).mean(axis=(1, 3))
+        return height(xx, yy).reshape(grid.ny, k, grid.nx, k)
 
     def lidar(
         self,

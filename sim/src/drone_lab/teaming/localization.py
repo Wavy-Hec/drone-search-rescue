@@ -1,4 +1,4 @@
-"""Where is the robot? Odometry with drift, corrected by matching its height scan against the drone's map.
+"""Where is the robot? Odometry with drift, corrected by matching what the robot senses against the drone's map.
 
 The path follower steers by the robot's pose. In the simulator that pose is exact; a robot in the field only knows
 how its legs and its gyroscope say it moved (odometry), and that drifts: speeds that read a few percent off, a
@@ -6,40 +6,61 @@ gyroscope with a small bias. This module estimates the pose the way a robot with
 
 * :class:`DriftingOdometry`: the drift model. The true body velocities with a speed scale error and a yaw-rate
   bias fixed per robot, plus white noise on every sample (:class:`OdometryDriftCfg`).
-* :class:`MapLocalizer`: an extended Kalman filter over ``(x, y, yaw, yaw-rate bias)``. Odometry predicts; every
-  :meth:`~MapLocalizer.correct` matches the last few height scans (a patch of terrain around the robot, the scans
-  placed relative to each other by odometry) against the drone's elevation map. The match is a correlative
-  search: every pose of a grid of ``(dx, dy, dyaw)`` around the prediction is scored by how well the patch's
-  heights fit the map's (the mean squared difference once their mean is removed, each squared difference capped,
-  so a few cells where the map is wrong cannot pull the match). The scores weigh the poses like likelihoods, and
-  the match is their weighted mean, first on a coarse grid over a window of a few standard deviations of the
-  prediction, then on a finer one around the coarse result; the spread of the weights over the coarse grid is the
-  match's covariance, which sets how far the filter follows it. (The weighted mean, not the best pose: two poses
-  that fit equally well leave the match between them, with a wide covariance, instead of a confident jump to
-  either.)
+* :class:`MapLocalizer`: an extended Kalman filter over ``(x, y, yaw, yaw-rate bias)``. Odometry predicts; two
+  matches against the drone's map correct it, each a measurement of the pose with a covariance of its own, so either
+  one corrects the pose where it has something to say:
 
-Height matching sees shape only. On flat ground, and on a plane of any slope, every shift fits as well as any
-other (a shift along a slope changes all heights by the same amount, which the free mean takes up), so the
-localizer keeps the odometry there: before the search it measures the patch's relief once a best-fit plane is
-removed and skips the match below :attr:`LocalizerCfg.min_relief_m`, or when too much of the patch lies on cells the
-map does not know; after the search, a direction along which the weights spread like those of a flat landscape
-carries no information and is left to odometry (a straight edge fixes the pose across it, not along it). A match
-that lands on the edge of the window is not trusted either: the window grows for the next one. Edges, bumps and
-the crater's rim are what the match locks on to.
+  - the **height match** (:meth:`~MapLocalizer.correct`): the last few height scans (a patch of terrain around the
+    robot, the scans placed relative to each other by odometry) against the drone's elevation map. A pose is scored
+    by how well the patch's heights fit the map's: the mean squared difference once their mean is removed, each
+    squared difference capped, so a few cells where the map is wrong cannot pull the match.
+  - the **object match** (:meth:`~MapLocalizer.correct_objects`, given the drone's obstacle cells): one scan of the
+    range sensor against the cells where the drone's camera saw something standing on the terrain (the surface
+    map's, :func:`~drone_lab.teaming.inputs.surface_obstacles`). Only the hits on what stands on the ground count:
+    more than :attr:`ObjectMatchCfg.min_height_m` above the elevation map where the prediction puts them (a cone, a
+    crate, a person, a tree trunk, the wall of a raised block). It is a likelihood field: a pose is scored by the mean
+    squared distance of its hits to the nearest obstacle cell (a distance transform of the cells; a hit anywhere in
+    one is on it), each distance capped, so a hit on something the drone did not map costs the same at every pose.
 
-Frames: world ``(x, y)`` [m] and yaw [rad] (counter-clockwise from +x); a scan's points are given in the robot's
-yaw-aligned frame (x forward, y left, no tilt) and their heights in one fixed vertical frame (in the simulator the
-world's: over the few seconds of a patch, the robot's vertical motion is assumed known from odometry). numpy only.
+  Both are correlative searches: every pose of a grid of ``(dx, dy, dyaw)`` around the prediction is scored, the
+  scores weigh the poses like likelihoods, and the match is their weighted mean, first on a coarse grid over a window
+  of a few standard deviations of the prediction, then on a finer one around the coarse result; the spread of the
+  weights over the coarse grid is the match's covariance, which sets how far the filter follows it. (The weighted
+  mean, not the best pose: two poses that fit equally well leave the match between them, with a wide covariance,
+  instead of a confident jump to either.)
+
+A match is applied only where it has something to say. Height matching sees shape only. On flat ground, and on a
+plane of any slope, every shift fits as well as any other (a shift along a slope changes all heights by the same
+amount, which the free mean takes up), so before the search the height match measures the patch's relief once a
+best-fit plane is removed and is skipped below :attr:`LocalizerCfg.min_relief_m`, or when too much of the patch lies
+on cells the map does not know. The object match is skipped with fewer than :attr:`ObjectMatchCfg.min_points` hits
+near the drone's obstacle cells, and after the search, at the pose it found, most of the hits must lie on those cells
+(:attr:`ObjectMatchCfg.min_inlier_fraction`): where the robot sees things the drone did not map, or not where it
+mapped them, the match is not trusted. For both, a direction along which the weights spread like those of a flat
+landscape carries no information and is left to odometry (a straight edge or wall fixes the pose across it, not along
+it), and a match that lands on the edge of the window is not trusted either: the window grows for the next one.
+Edges, bumps and the crater's rim are what the height match locks on to; on the flat border around the site, where
+it has nothing, the object match locks on to the cones around the landing pad, the people and the walls of the
+raised ground. The drone's obstacle cells cover a little more than the objects, so an object match is good to about
+:attr:`ObjectMatchCfg.min_sigma_xy_m`, and where both matches apply the sharper height match weighs more.
+
+Frames: world ``(x, y)`` [m] and yaw [rad] (counter-clockwise from +x); the points of a scan are given in the
+robot's yaw-aligned frame (x forward, y left, no tilt) and their heights in one fixed vertical frame, the elevation
+map's (in the simulator the world's: over the few seconds of a patch, the robot's vertical motion is assumed known
+from odometry, and the object match also takes the robot's height over the map as known). numpy and scipy (the
+distance transform).
 """
 
 from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy import ndimage
 
 from drone_lab.mapping import GridSpec
 
@@ -48,6 +69,7 @@ __all__ = [
     "LocalizerCfg",
     "MapLocalizer",
     "MatchResult",
+    "ObjectMatchCfg",
     "OdometryDriftCfg",
     "integrate_pose",
     "wrap_angle",
@@ -127,6 +149,47 @@ class DriftingOdometry:
 
 # ---------------------------------------------------------------------------------------------- localizer
 @dataclass(frozen=True)
+class ObjectMatchCfg:
+    """Settings of the object match of :class:`MapLocalizer` (:meth:`~MapLocalizer.correct_objects`). The search
+    window and its grids are the height match's (:class:`LocalizerCfg`)."""
+
+    min_height_m: float = 0.2
+    """A hit counts when it lies more than this above the drone's elevation map where the prediction puts it [m]:
+    the obstacle test of the surface map and of the robot's own map (``--obstacle_height``)."""
+    max_range_m: float = 8.0
+    """Only hits this close to the robot, horizontally, are matched [m]."""
+    max_points: int = 200
+    """Hits kept of a scan (spread over it)."""
+    min_points: int = 20
+    """Least number of hits near the drone's obstacle cells (close enough to one that a pose of the search window can
+    bring them within :attr:`distance_cap_m` of it) for a match; with fewer the odometry is kept."""
+    distance_cap_m: float = 0.5
+    """Distances to the nearest obstacle cell are capped at this [m]."""
+    hit_noise_m: float = 0.1
+    """How far from the drone's obstacle cells a hit may lie at the true pose [m] (sets how sharply the scores single
+    out a pose)."""
+    effective_points: float = 20.0
+    """How many independent hits a scan counts as: the hits on one object share that object's error on the map, so
+    the score of a pose counts this many, not all of them."""
+    inlier_m: float = 0.1
+    """A hit within this of an obstacle cell is explained by the drone's map [m] (at the true pose nearly every hit is:
+    the cells cover the objects)."""
+    min_inlier_fraction: float = 0.6
+    """Least share of the hits the drone's map explains at the matched pose; below, the match is not trusted."""
+    min_sigma_xy_m: float = 0.2
+    """Least standard deviation of a match in x and y [m]. The drone's obstacle cells cover more than the object (a
+    whole cell where it reaches into one, and the camera's view of its sides), and the hits on the side the robot sees
+    may slide into that margin, so a match is good to about this much, however sharp its scores (the height match's
+    floor, :attr:`LocalizerCfg.min_sigma_xy_m`, is far lower: where it has relief, it weighs more)."""
+    min_sigma_yaw_rad: float = math.radians(1.0)
+    """Least standard deviation of a match in yaw [rad] (that margin seen from a few metres)."""
+
+    def to_dict(self) -> dict:
+        """Settings as plain JSON types."""
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class LocalizerCfg:
     """Settings of :class:`MapLocalizer`."""
 
@@ -176,6 +239,8 @@ class LocalizerCfg:
     """Least standard deviation of a match in x and y [m]."""
     min_sigma_yaw_rad: float = math.radians(0.5)
     """Least standard deviation of a match in yaw [rad]."""
+    objects: ObjectMatchCfg = field(default_factory=ObjectMatchCfg)
+    """The object match (used when the localizer is given the drone's obstacle cells)."""
 
     def to_dict(self) -> dict:
         """Settings as plain JSON types."""
@@ -184,25 +249,32 @@ class LocalizerCfg:
 
 @dataclass
 class MatchResult:
-    """What one :meth:`MapLocalizer.correct` did."""
+    """What one match (:meth:`MapLocalizer.correct` or :meth:`MapLocalizer.correct_objects`) did."""
 
     applied: bool
     reason: str = ""
-    """Why the odometry was kept (empty when the match was applied): ``no_scan``, ``unknown`` (too much of the
-    patch off the known map), ``flat`` (no relief, or no direction with information), ``edge`` (the match on the
-    edge of the search window)."""
+    """Why the odometry was kept (empty when the match was applied): ``no_scan`` (nothing to match), ``unknown`` (too
+    much of the patch off the known map), ``flat`` (no relief, or no direction with information), ``edge`` (the match
+    on the edge of the search window); for the object match also ``few`` (too few hits near the drone's obstacle
+    cells) and ``mismatch`` (at the matched pose too few of them on those cells)."""
     relief_m: float = math.nan
-    """RMS height of the patch on the map around its best-fit plane [m]."""
+    """RMS height of the patch on the map around its best-fit plane [m] (height match)."""
     shift: tuple[float, float, float] = (0.0, 0.0, 0.0)
     """Correction applied to the pose ``(dx [m], dy [m], dyaw [rad])``."""
     sigma_m: float = math.nan
     """Standard deviation of the match along its best-known direction in x and y [m]."""
     window_m: float = math.nan
     """Half-width of the search window in x and y [m]."""
+    hits: int = 0
+    """Hits the object match used: on what stands on the ground, near the drone's obstacle cells (at most
+    :attr:`ObjectMatchCfg.max_points`)."""
+    inlier_fraction: float = math.nan
+    """Share of those hits on the drone's obstacle cells at the matched pose (object match)."""
 
 
-class _HeightLookup:
-    """Bilinear heights of a grid map at world points of any shape; NaN where a corner is unknown or off the map."""
+class _GridLookup:
+    """Bilinear values of a grid map (heights, distances) at world points of any shape; NaN where a corner is unknown
+    or off the map."""
 
     def __init__(self, z: np.ndarray, grid: GridSpec):
         self.grid = grid
@@ -230,10 +302,12 @@ def _grid_offsets(n: int, half: float) -> np.ndarray:
 
 
 class MapLocalizer:
-    """Pose of one robot from odometry and height-scan matching (see the module docstring).
+    """Pose of one robot from odometry, height-scan matching and, given the drone's obstacle cells, object matching
+    (see the module docstring).
 
     Use: :meth:`reset` at a known pose, then every policy step :meth:`predict` with the odometry; now and then
-    :meth:`add_scan` and :meth:`correct`. :attr:`pose` is the estimate.
+    :meth:`add_scan` and :meth:`correct`, and :meth:`correct_objects` with a scan of the range sensor. :attr:`pose`
+    is the estimate.
     """
 
     def __init__(
@@ -244,6 +318,7 @@ class MapLocalizer:
         drift: OdometryDriftCfg | None = None,
         *,
         use_map: bool = True,
+        obstacles: np.ndarray | None = None,
     ):
         """
         Args:
@@ -251,12 +326,29 @@ class MapLocalizer:
             grid: Its grid.
             cfg: Settings (default: :class:`LocalizerCfg`).
             drift: What the filter assumes about the odometry's drift (default: :class:`OdometryDriftCfg`).
-            use_map: False: odometry alone (:meth:`correct` never changes the pose).
+            use_map: False: odometry alone (:meth:`correct` and :meth:`correct_objects` never change the pose).
+            obstacles: The drone's obstacle cells, a boolean mask of ``grid`` (the surface map's), for the object
+                match; None: no object match.
         """
         self.cfg = cfg or LocalizerCfg()
         self.drift = drift or OdometryDriftCfg()
         self.use_map = bool(use_map)
-        self.lookup = _HeightLookup(elevation, grid)
+        self.lookup = _GridLookup(elevation, grid)
+        self.obstacle_distance: _GridLookup | None = None
+        """Distance from each cell to the nearest obstacle cell [m] at world points (NaN everywhere without obstacle
+        cells); None: no object match."""
+        if self.use_map and obstacles is not None:
+            mask = np.asarray(obstacles)
+            if mask.dtype != bool or mask.shape != grid.shape:
+                raise ValueError(
+                    f"obstacles must be a boolean mask of the grid's shape {grid.shape}, got {mask.dtype} {mask.shape}"
+                )
+            if mask.any():
+                # from each cell centre to the nearest obstacle cell's edge: a hit anywhere in a marked cell is on it
+                distance = np.maximum(ndimage.distance_transform_edt(~mask) - 0.5, 0.0) * grid.resolution
+            else:
+                distance = np.full(grid.shape, np.nan)  # nothing is near an obstacle cell
+            self.obstacle_distance = _GridLookup(distance, grid)
         self.reset((0.0, 0.0, 0.0))
 
     # ------------------------------------------------------------------------------------------------ state
@@ -309,7 +401,7 @@ class MapLocalizer:
         q = np.diag([q_xy, q_xy, (d.yaw_rate_noise_sigma * dt) ** 2, self.cfg.bias_walk**2 * dt])
         self.covariance = jac @ self.covariance @ jac.T + q
 
-    # -------------------------------------------------------------------------------------------- matching
+    # ------------------------------------------------------------------------------------- height matching
     def add_scan(self, points_xy: ArrayLike, z: ArrayLike) -> None:
         """Keep a height scan for the next matches: points ``(K, 2)`` in the robot's yaw-aligned frame [m] and their
         heights ``(K,)`` [m] (misses as non-finite values are dropped; at most
@@ -383,45 +475,129 @@ class MapLocalizer:
         if relief < c.min_relief_m:
             return MatchResult(False, "flat", relief_m=relief)
 
-        # coarse search over a window of a few standard deviations of the prediction
+        def score(poses: np.ndarray) -> np.ndarray:
+            mean_squared, share = self._scores(points, heights, poses)
+            return np.where(share >= 1.0 - c.max_unknown_fraction, mean_squared, np.inf)
+
+        half_xy, _ = self._window()
+        floor = np.array([c.min_sigma_xy_m, c.min_sigma_xy_m, c.min_sigma_yaw_rad])
+        reason, measured, cov = self._search(score, c.effective_points, c.height_noise_m, floor)
+        if reason:
+            return MatchResult(False, reason, relief_m=relief, window_m=half_xy)
+        shift = self._update(measured, cov)
+        sigma = float(math.sqrt(max(np.linalg.eigvalsh(cov[:2, :2]).min(), 0.0)))
+        return MatchResult(True, "", relief_m=relief, shift=shift, sigma_m=sigma, window_m=half_xy)
+
+    # ------------------------------------------------------------------------------------- object matching
+    def correct_objects(self, points_xy: ArrayLike, z: ArrayLike) -> MatchResult:
+        """Match one scan of the range sensor against the drone's obstacle cells around the predicted pose and, if the
+        match says something, pull the estimate towards it (Kalman update).
+
+        Args:
+            points_xy: The hits ``(K, 2)`` in the robot's yaw-aligned frame [m]; misses (non-finite values) and hits
+                farther than :attr:`ObjectMatchCfg.max_range_m` are dropped.
+            z: Their heights ``(K,)`` [m], in the vertical frame of the elevation map.
+        """
+        c = self.cfg.objects
+        if self.obstacle_distance is None:
+            return MatchResult(False, "no_scan")
+        p = np.asarray(points_xy, dtype=float).reshape(-1, 2)
+        h = np.asarray(z, dtype=float).ravel()
+        ok = np.all(np.isfinite(p), axis=1) & np.isfinite(h) & (np.hypot(p[:, 0], p[:, 1]) <= c.max_range_m)
+        p, h = p[ok], h[ok]
+        half_xy, _ = self._window()
+        # the hits on what stands on the ground where the prediction puts them, close enough to an obstacle cell that
+        # a pose of the window can explain them (the others cost the same at every pose)
+        wx, wy = self._place(p, self.state[None, :3])
+        standing = h - self.lookup(wx[0], wy[0]) > c.min_height_m
+        points = p[standing & (self.obstacle_distance(wx[0], wy[0]) <= half_xy + c.distance_cap_m)]
+        if len(points) < c.min_points:
+            return MatchResult(False, "few", window_m=half_xy, hits=len(points))
+        if len(points) > c.max_points:
+            points = points[np.round(np.linspace(0, len(points) - 1, int(c.max_points))).astype(int)]
+        cap = c.distance_cap_m**2
+
+        def score(poses: np.ndarray) -> np.ndarray:
+            d = self.obstacle_distance(*self._place(points, poses))
+            return np.fmin(d * d, cap).mean(axis=1)  # off the map (NaN) costs the cap too
+
+        floor = np.array([c.min_sigma_xy_m, c.min_sigma_xy_m, c.min_sigma_yaw_rad])
+        reason, measured, cov = self._search(score, c.effective_points, c.hit_noise_m, floor)
+        if reason:
+            return MatchResult(False, reason, window_m=half_xy, hits=len(points))
+        # where the drone's map does not explain what the robot sees, the best pose is no measurement of it
+        inliers = float(np.mean(self.obstacle_distance(*self._place(points, measured[None, :])) <= c.inlier_m))
+        if inliers < c.min_inlier_fraction:
+            return MatchResult(False, "mismatch", window_m=half_xy, hits=len(points), inlier_fraction=inliers)
+        shift = self._update(measured, cov)
+        sigma = float(math.sqrt(max(np.linalg.eigvalsh(cov[:2, :2]).min(), 0.0)))
+        return MatchResult(
+            True, "", shift=shift, sigma_m=sigma, window_m=half_xy, hits=len(points), inlier_fraction=inliers
+        )
+
+    # --------------------------------------------------------------------------------------------- search
+    def _window(self) -> tuple[float, float]:
+        """Half-widths of the search window ``(x and y [m], yaw [rad])``: a few standard deviations of the predicted
+        pose, within the limits."""
+        c = self.cfg
         p = self.covariance
         half_xy = float(np.clip(c.window_sigmas * math.sqrt(max(p[0, 0], p[1, 1])), *c.window_xy_m))
         half_yaw = float(np.clip(c.window_sigmas * math.sqrt(p[2, 2]), *c.window_yaw_rad))
+        return half_xy, half_yaw
+
+    def _search(
+        self,
+        score: Callable[[np.ndarray], np.ndarray],
+        effective_points: float,
+        noise_m: float,
+        floor: np.ndarray,
+    ) -> tuple[str, np.ndarray | None, np.ndarray | None]:
+        """The correlative search of both matches around the predicted pose (see the module docstring).
+
+        Args:
+            score: Scores of poses ``(C, 3)`` [m, m, rad]: ``(C,)``, a mean squared error [m^2] (lower is better; inf
+                where a pose cannot be scored).
+            effective_points: How many independent points a score counts as.
+            noise_m: The error of one point [m].
+            floor: Least standard deviation of the match ``(x [m], y [m], yaw [rad])``.
+
+        Returns:
+            ``(reason, measured pose (3,), its covariance (3, 3))``: an empty reason with the match, else why there is
+            none (``unknown``: no pose could be scored; ``edge``: the match on the edge of the window, which grows for
+            the next one; ``flat``: no direction with information) and None, None.
+        """
+        c = self.cfg
+        prior = self.state[:3].copy()
+        # coarse search over a window of a few standard deviations of the prediction
+        half_xy, half_yaw = self._window()
         scale = np.array([half_xy, half_xy, half_yaw])
         steps = np.array([c.coarse_xy, c.coarse_xy, c.coarse_yaw])
         offsets = self._grid(steps, scale)
-        score, share = self._scores(points, heights, prior + offsets)
-        score = np.where(share >= 1.0 - c.max_unknown_fraction, score, np.inf)
-        if not np.isfinite(score).any():
-            return MatchResult(False, "unknown", relief_m=relief, window_m=half_xy)
-        weights = self._weights(score)
+        coarse = score(prior + offsets)
+        if not np.isfinite(coarse).any():
+            return "unknown", None, None
+        weights = self._weights(coarse, effective_points, noise_m)
         # where the scores put the pose: their weighted mean (along a flat direction that is the middle of the
         # window, and between two equally good poses it stays between them instead of picking one)
         mean = weights @ offsets
         edge = 1.0 - 0.5 / np.maximum(steps, 1)
         if np.any((steps > 0) & (np.abs(mean / scale) > edge)):
             self._widen()
-            return MatchResult(False, "edge", relief_m=relief, window_m=half_xy)
+            return "edge", None, None
         cov = self._landscape_covariance(offsets, weights, scale, steps)
         if cov is None:
-            return MatchResult(False, "flat", relief_m=relief, window_m=half_xy)
+            return "flat", None, None
 
         # finer search around it, one coarse step to each side
         coarse_step = scale / np.maximum(steps, 1)
         fine_steps = np.array([c.fine_xy, c.fine_xy, c.fine_yaw])
         fine = mean + self._grid(fine_steps, coarse_step)
-        fine_score, fine_share = self._scores(points, heights, prior + fine)
-        fine_score = np.where(fine_share >= 1.0 - c.max_unknown_fraction, fine_score, np.inf)
+        fine_score = score(prior + fine)
         if not np.isfinite(fine_score).any():
-            return MatchResult(False, "unknown", relief_m=relief, window_m=half_xy)
-        measured = prior + self._weights(fine_score) @ fine
-
+            return "unknown", None, None
+        measured = prior + self._weights(fine_score, effective_points, noise_m) @ fine
         fine_step = coarse_step / np.maximum(fine_steps, 1)
-        floor = np.array([c.min_sigma_xy_m, c.min_sigma_xy_m, c.min_sigma_yaw_rad])
-        cov = cov + np.diag(fine_step**2 / 12.0 + floor**2)
-        shift = self._update(measured, cov)
-        sigma = float(math.sqrt(max(np.linalg.eigvalsh(cov[:2, :2]).min(), 0.0)))
-        return MatchResult(True, "", relief_m=relief, shift=shift, sigma_m=sigma, window_m=half_xy)
+        return "", measured, cov + np.diag(fine_step**2 / 12.0 + floor**2)
 
     @staticmethod
     def _grid(steps: np.ndarray, half: np.ndarray) -> np.ndarray:
@@ -430,12 +606,13 @@ class MapLocalizer:
         g = np.meshgrid(*axes, indexing="ij")
         return np.column_stack([a.ravel() for a in g])
 
-    def _weights(self, score: np.ndarray) -> np.ndarray:
-        """How likely each pose of a search grid is, from its score (normalized; 0 where the score is inf)."""
-        c = self.cfg
+    @staticmethod
+    def _weights(score: np.ndarray, effective_points: float, noise_m: float) -> np.ndarray:
+        """How likely each pose of a search grid is, from its score (normalized; 0 where the score is inf): the
+        score is the mean squared error of ``effective_points`` independent points with the error ``noise_m`` [m]."""
         ok = np.isfinite(score)
         w = np.zeros_like(score)
-        w[ok] = np.exp(-(score[ok] - score[ok].min()) * c.effective_points / (2.0 * c.height_noise_m**2))
+        w[ok] = np.exp(-(score[ok] - score[ok].min()) * effective_points / (2.0 * noise_m**2))
         return w / w.sum()
 
     def _landscape_covariance(
