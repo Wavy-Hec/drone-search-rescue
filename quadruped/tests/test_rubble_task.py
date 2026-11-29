@@ -255,6 +255,7 @@ def test_rubble_rewards_use_the_real_feet() -> None:
     assert r.lin_vel_overspeed_l2.func is lin_vel_overspeed_l2 and r.lin_vel_overspeed_l2.weight == -2.0
     assert r.termination_penalty.func is base_mdp.is_terminated and r.termination_penalty.weight == -100.0
     assert r.alive.func is base_mdp.is_alive and r.alive.weight == 1.0
+    assert (r.track_lin_vel_xy_exp.weight, r.track_ang_vel_z_exp.weight) == (3.0, 1.5)
     assert r.dof_torques_l2.weight == -1.0e-4
     # every reward and termination reads a body the contact sensor covers (all links of the robot)
     assert env_cfg.scene.contact_forces.prim_path == "{ENV_REGEX_NS}/Robot/[^/]*"

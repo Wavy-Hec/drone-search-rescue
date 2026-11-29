@@ -223,7 +223,11 @@ class CustomQuadRubbleEnvCfg(CustomQuadRoughEnvCfg):
         self.events.reset_base.params["pose_range"]["z"] = (0.0, 0.2)
         self.events.push_robot = EventsCfg().push_robot
 
-        # rewards: real feet in the air, no calf or hip on the ground, softer torque penalty
+        # rewards: real feet in the air, no calf or hip on the ground, softer torque penalty, and twice the rough task's
+        # tracking weights: with those alone the new penalties were bought with tracking (0.20 m/s off on this task
+        # against the 2.x policy's 0.14), and in the rescue finale the robots drifted off their routes into objects
+        self.rewards.track_lin_vel_xy_exp.weight = 3.0
+        self.rewards.track_ang_vel_z_exp.weight = 1.5
         self.rewards.feet_air_time.weight = 0.125
         self.rewards.undesired_contacts = RewTerm(
             func=mdp.undesired_contacts,
