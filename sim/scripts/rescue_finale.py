@@ -841,6 +841,11 @@ def configure_env(env_cfg, ctx: dict, profile: RobotProfile, max_time: float) ->
         env_cfg.events.reset_base.params.update({"xy_jitter": 0.15, "yaw_jitter": 0.15})
     env_cfg.seed = args_cli.seed
     env_cfg.episode_length_s = max_time + 30.0
+    # the task ends a robot's episode a while after it arrives (a time-out that resets it onto the start of the
+    # route): that must come after the hold, or the respawn would be logged as where the robot stopped
+    goal_done = getattr(env_cfg.terminations, "goal_reached", None)
+    if goal_done is not None:
+        goal_done.params["hold_s"] = max(float(goal_done.params.get("hold_s", 0.0)), args_cli.hold + 1.0)
     if args_cli.plain_terrain:
         # one person on the terrain under the pin, across the final approach (the robot walks up to their side)
         end_dir = plan.path_xy[-1] - plan.path_xy[max(0, len(plan.path_xy) - 6)] if len(plan.path_xy) > 1 else [1, 0]
@@ -1266,8 +1271,12 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                                 failed[e] = "fell"
                                 finished[e] = True
                                 continue
-                        elif trunc_np[e] and np.isnan(reached_t[e]):
-                            failed[e] = "timeout"
+                        elif trunc_np[e]:
+                            # a time-out resets the robot, so its walk ends here: before the arrival it ran out of
+                            # time; after it, the arrival stands but the hold was cut short, and the reset pose is
+                            # not logged as where it stopped
+                            if np.isnan(reached_t[e]):
+                                failed[e] = "timeout"
                             finished[e] = True
                             continue
                         if term.goal_reached[e] and np.isnan(reached_t[e]):
