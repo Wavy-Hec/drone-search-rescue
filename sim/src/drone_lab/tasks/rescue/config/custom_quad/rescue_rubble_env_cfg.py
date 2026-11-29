@@ -1,4 +1,4 @@
-"""Rescue finale with the custom quadruped's rubble policy (``quadruped_lab``, retrained from scratch).
+"""Rescue finale with the custom quadruped's rubble policy (``quadruped_lab``, the 2.x policy fine-tuned).
 
 The base is ``quadruped_lab``'s ``CustomQuadRubbleEnvCfg`` (task ``Isaac-Velocity-Rubble-Custom-Quad-v0``): the robot
 with sphere feet (``robot_feet.usd``: the feet, not the calves, touch the ground), the same actions and policy

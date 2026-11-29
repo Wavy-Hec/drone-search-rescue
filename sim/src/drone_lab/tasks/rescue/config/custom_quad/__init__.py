@@ -1,5 +1,5 @@
 """Rescue finale with the custom quadruped (``quadruped_lab``, PhysX): the converted 2.x height-scan policy, or the
-rubble policy trained from scratch on the robot with sphere feet."""
+rubble policy, fine-tuned on the robot with sphere feet."""
 
 import gymnasium as gym
 

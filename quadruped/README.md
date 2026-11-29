@@ -46,7 +46,7 @@ differences behind these numbers and the full validation are in [PORT_NOTES.md](
 | `Isaac-Velocity-Rough-Custom-Quad-v0` | 48 proprioceptive + 187 height-scan values | rsl-rl (MLP), skrl | converted 2.x policy, validated |
 | `Isaac-Velocity-Flat-Custom-Quad-v0` | 48 proprioceptive values | rsl-rl (MLP), skrl | trains; no 2.x checkpoint |
 | `Isaac-Velocity-Rough-Depth-Custom-Quad-v0` | 48 proprioceptive values + 64x48 depth image | rsl-rl (CNN) | experimental, train from scratch |
-| `Isaac-Velocity-Rubble-Custom-Quad-v0` | 48 proprioceptive + 187 height-scan values | rsl-rl (MLP) | for the rescue finale: sphere feet, rubble terrain; train from scratch |
+| `Isaac-Velocity-Rubble-Custom-Quad-v0` | 48 proprioceptive + 187 height-scan values | rsl-rl (MLP) | for the rescue finale: sphere feet, rubble terrain; fine-tunes the 2.x policy |
 
 `isaaclab play` applies each task's play mode itself, so there are no separate `-Play` task IDs.
 
@@ -114,7 +114,7 @@ display. Training with 1024 envs needs about 4 GB of GPU memory on Isaac Sim Phy
 
 The rescue finale ([`../sim/src/drone_lab/teaming/README.md`](../sim/src/drone_lab/teaming/README.md)) walks the
 converted 2.x policy across the drone mission's disaster site. `Isaac-Velocity-Rubble-Custom-Quad-v0` trains the same
-network from scratch for that job. It keeps the rough task's 235 observations, so the finale drives the new policy as
+network for that job. It keeps the rough task's 235 observations, so the finale drives the new policy as
 it drives the old one (`--robot custom_rubble`), and changes what the 2.x policy does wrong there:
 
 | The 2.x policy | The rubble task |
@@ -125,18 +125,20 @@ it drives the old one (`--robot custom_rubble`), and changes what the 2.x policy
 | trained on Isaac Lab's rough terrain with uniform commands in every direction | terrain like the SAR site (rubble, slopes, boxes and debris up to 0.18 m, few stairs); commands like the path follower's: mostly 0.3-0.7 m/s forward, turns on the spot, standing still |
 | every reset drops it 0.27 m; the asset caps the joints at 10 rad/s | spawned 0.5-0.7 m up; joint speed bounded by the motor's 21 rad/s torque-speed curve |
 
-It runs on Isaac Sim PhysX only, the finale's backend, with the rough task's execution settings, for 4,000 iterations
-of 4,096 envs (393 M env steps). The rough task trains at 28-32 k env-steps/s with 1,024 envs on an idle RTX 5080
-and the Go2 rough task at 61 k with 4,096 envs, so a 4,096-env iteration of this task should take 1.6-3.5 s and the
-run 2-4 h; the smoke test prints the actual iteration time.
+It runs on Isaac Sim PhysX only, the finale's backend, with the rough task's execution settings. Trained from
+scratch it did not learn to walk: a robot that could not yet stand paid more in penalties per second than the tracking
+terms gave it, so falling at once paid best. Over the first 108 iterations (4,096 envs) the episodes shrank from 59 to
+13 policy steps, every one ending in a fall, and an iteration slowed from 6.4 s to 31 s under the constant resets. With
+a bonus of one point per second alive the task now fine-tunes the converted 2.x policy instead, which walks from the
+first iteration (same network, observations and actions): 1.8 s per iteration at 4,096 envs.
 
 ```bash
-# smoke test: 10 iterations (iteration time, GPU memory, and Episode_Reward/feet_air_time is no longer 0)
-isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 10 --run_name smoke
-# train, then put the last checkpoint where the finale's `--robot custom_rubble` looks for it
-isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --seed 42 --run_name scratch
+# fine-tune the 2.x policy (the iteration count goes on from the checkpoint's), then put the newest checkpoint where
+# the finale's `--robot custom_rubble` looks for it
+isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 2000 --seed 42 \
+    --run_name finetune --checkpoint "$PWD/checkpoints_2x/height_scanner_model_rslrl5.pt"
 mkdir -p checkpoints
-cp "$(ls -d logs/rsl_rl/custom_quad_rubble/*_scratch | tail -1)/model_3999.pt" checkpoints/rubble_policy.pt
+cp "$(ls -t "$(ls -d logs/rsl_rl/custom_quad_rubble/*_finetune | tail -1)"/model_*.pt | head -1)" checkpoints/rubble_policy.pt
 # measure it like section 5 of PORT_NOTES.md; the same with the 2.x checkpoint, and on the rough task, compares them
 python scripts/eval_policy.py --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 128 --episodes 2 \
     --policy checkpoint --checkpoint "$PWD/checkpoints/rubble_policy.pt" --seed 42 --out logs/eval/rubble_s42.json

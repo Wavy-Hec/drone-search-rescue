@@ -148,7 +148,7 @@ mapping rays reach, and what stands there (a tree next to the route from the lan
 | `--robot` | Policy | Physics | Planner limits |
 |---|---|---|---|
 | `custom` (default) | `quadruped_lab/checkpoints_2x/height_scanner_model_rslrl5.pt` (task `Isaac-Velocity-Rough-Custom-Quad-v0`) | Isaac Sim PhysX | slope 23 deg, climb 15 deg, step 0.15 m, roughness 0.05 m, robot radius 0.45 m, slope fit over 0.45 m, cross-slope weight 6 |
-| `custom_rubble` | `quadruped_lab/checkpoints/rubble_policy.pt` (task `Isaac-Velocity-Rubble-Custom-Quad-v0`, trained from scratch) | Isaac Sim PhysX | those of `custom` |
+| `custom_rubble` | `quadruped_lab/checkpoints/rubble_policy.pt` (task `Isaac-Velocity-Rubble-Custom-Quad-v0`, the 2.x policy fine-tuned) | Isaac Sim PhysX | those of `custom` |
 | `go2` | a `model_*.pt` of Isaac Lab's `Isaac-Velocity-Rough-UnitreeGo2`, passed with `--checkpoint` | Newton (MJWarp) | slope 22 deg, step 0.12 m, roughness 0.05 m, robot radius 0.35 m, slope fit over 0.35 m |
 
 The custom quadruped's 2.x policy trained on slopes up to 0.4 rise/run (21.8 deg), stairs up to 0.23 m, boxes up to
@@ -163,7 +163,7 @@ the person. The `--max_*`, `--robot_radius` and `--cross_slope_weight` flags ove
 `--checkpoint`, `--physics`, `--speed` and `--lookahead` override the robot's walk settings.
 
 **The rubble policy** (`custom_rubble`) is the same robot with sphere feet, so that its feet and not its calves
-touch the ground, and a policy trained from scratch on terrain like this site's (slopes and pits up to 28 deg, rubble,
+touch the ground, and the 2.x policy fine-tuned on terrain like this site's (slopes and pits up to 28 deg, rubble,
 boxes and debris up to 0.18 m) with commands like the follower's, a trunk-height target and a penalty for running
 faster than commanded (`quadruped/README.md`, "Retraining for the rescue finale"). It keeps the planner limits of
 `custom`, so a benchmark of both walks the same routes. Its rescue task respawns it 0.15 m higher than its training
@@ -474,7 +474,8 @@ and matplotlib; their CLI tests need Isaac Lab and skip without it. The plan mod
 `tests/test_teaming_climb.py`: the climb limit on synthetic ramps, two lanes and walled basins reached through a steep
 trench (down but not up, a diagonal climb refused below and allowed above its grade, the detour over the gentle lane,
 the smoothed path, the directed reachability against A*, tours that end in a dead end or strand one of two).
-`tests/test_teaming_outcome.py`: the strict success rule and the closest object. `tests/test_rescue_aggregate.py`: the benchmark table
+`tests/test_teaming_outcome.py`: the strict success rule and the closest object.
+`tests/test_rescue_aggregate.py`: the benchmark table
 against hand-computed numbers (Wilson interval, pooled counts, older summaries, single-robot summaries).
 
 The robot's own sensing, on synthetic worlds (`tests/_world.py`: terrain as a function, boxes on it, a ray-marched

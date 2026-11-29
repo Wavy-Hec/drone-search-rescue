@@ -217,7 +217,8 @@ collision mesh with material face subsets stops colliding (the robot fell throug
 move the textures to a render-only copy of the terrain mesh. The Unitree Go2 with Isaac Lab's rough-terrain policy
 is a fallback (`--robot go2 --checkpoint <its model_*.pt>`, on Newton: that policy flips within about 2 s on PhysX);
 it reached the crater person 4/4. `--robot custom_rubble` walks the custom quadruped with sphere feet and a policy
-retrained from scratch on terrain like this site's ([`../quadruped/README.md`](../quadruped/README.md)).
+retrained (fine-tuned from the 2.x policy) on terrain like this site's
+([`../quadruped/README.md`](../quadruped/README.md)).
 
 **What the detector did not pin.** The drone's elevation map is the bare terrain (in Isaac Sim the mapping rays hit
 only the terrain mesh), so a tree (trees are never labelled) or an object the detector missed did not exist for the

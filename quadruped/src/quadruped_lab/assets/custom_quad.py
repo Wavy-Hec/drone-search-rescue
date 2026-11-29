@@ -18,7 +18,7 @@ Ported from the Isaac Lab 2.3.2 task ``custom_quadruped/custom_quad.py``. Change
 New in 3.0: :data:`CUSTOM_QUAD_NEWTON_CFG`, the same robot for the Newton backend (``robot_newton.usd``, PhysX
 joint/body order). The tasks select it with ``physics=newton_mjwarp`` / ``physics=newton_kamino``.
 
-New for training from scratch: :data:`CUSTOM_QUAD_FEET_CFG`, the robot with sphere feet that touch the ground
+New for retraining: :data:`CUSTOM_QUAD_FEET_CFG`, the robot with sphere feet that touch the ground
 (``robot_feet.usd``).
 """
 
@@ -178,7 +178,7 @@ CUSTOM_QUAD_FEET_CFG = replace(
     init_state=replace(CUSTOM_QUAD_CFG.init_state, pos=(0.0, 0.0, 0.5)),
     actuators={"base_legs": replace(CUSTOM_QUAD_CFG.actuators["base_legs"], joint_velocity_limit=21.0)},
 )
-"""The custom quadruped with sphere feet (:data:`CUSTOM_QUAD_FEET_USD_PATH`), for training from scratch (Isaac Sim
+"""The custom quadruped with sphere feet (:data:`CUSTOM_QUAD_FEET_USD_PATH`), for retraining (Isaac Sim
 PhysX). Two settings that :data:`CUSTOM_QUAD_CFG` keeps for parity with the 2.x checkpoint change as well
 (PORT_NOTES.md, known issues 4 and 5):
 

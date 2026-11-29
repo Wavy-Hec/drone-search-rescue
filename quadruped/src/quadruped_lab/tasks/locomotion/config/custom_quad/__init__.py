@@ -46,7 +46,7 @@ gym.register(
     },
 )
 
-# Rubble terrain like the rescue finale's SAR site, sphere feet, path-follower-like commands; trained from scratch.
+# Rubble terrain like the rescue finale's SAR site, sphere feet, path-follower-like commands; fine-tunes the 2.x policy.
 # Only rsl_rl is registered: the rescue finale loads rsl-rl checkpoints of this runner.
 gym.register(
     id="Isaac-Velocity-Rubble-Custom-Quad-v0",

@@ -2,7 +2,7 @@
 
 * ``custom`` -- the custom quadruped (``quadruped_lab``): the converted Isaac Lab 2.x height-scan policy on Isaac
   Sim PhysX, the drone mission's backend, so the robot walks the very site the drone flew over.
-* ``custom_rubble`` -- the same robot with sphere feet and the policy trained from scratch on rubble and slopes like
+* ``custom_rubble`` -- the same robot with sphere feet and the 2.x policy fine-tuned on rubble and slopes like
   the site's (``quadruped_lab`` task ``Isaac-Velocity-Rubble-Custom-Quad-v0``), on Isaac Sim PhysX.
 * ``go2`` -- the Unitree Go2 with Isaac Lab's rough-terrain policy trained on Newton (the fallback; it flips within
   about 2 s on PhysX, so it walks on Newton).

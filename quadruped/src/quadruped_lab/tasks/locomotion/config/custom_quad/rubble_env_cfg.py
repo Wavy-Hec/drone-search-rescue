@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Hector Lugo
 # SPDX-License-Identifier: MIT
 
-"""Rubble-terrain velocity tracking for the custom quadruped: a height-scan policy for the rescue finale, trained
-from scratch.
+"""Rubble-terrain velocity tracking for the custom quadruped: a height-scan policy for the rescue finale, fine-tuned
+from the converted 2.x policy.
 
 The policy interface is the rough task's (``rough_env_cfg.py``): the same 235 observations (48 proprioceptive values
 and the 187-ray height scan from the trunk) with the same noise and clipping, joint-position actions with scale 0.25
@@ -156,7 +156,17 @@ class RubblePhysicsCfg(PresetCfg):
 
 @configclass
 class CustomQuadRubbleRewardsCfg(RewardsCfg):
-    """The velocity task's rewards plus the trunk height, an overspeed penalty and a termination penalty."""
+    """The velocity task's rewards plus the trunk height, an overspeed penalty, a termination penalty and a bonus for
+    staying up.
+
+    Without the bonus, a robot that had not learned to walk paid more in penalties per second (vertical speed, calf
+    contacts, torques) than the tracking terms gave it, so falling at once was its best option: trained from scratch,
+    the episodes shrank from 59 to 13 policy steps over the first 108 iterations, every one ending in a fall. One
+    point per second alive outweighs those penalties, so staying up always pays; the trunk-height term keeps the
+    robot from collecting it in a crouch.
+    """
+
+    alive = RewTerm(func=mdp.is_alive, weight=1.0)
 
     base_height_l2 = RewTerm(
         func=mdp.base_height_l2,

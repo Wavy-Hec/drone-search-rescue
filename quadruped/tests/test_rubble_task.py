@@ -70,7 +70,7 @@ def test_rubble_task_resolves_for_training_and_play() -> None:
     assert env_cfg.curriculum.terrain_levels is not None and env_cfg.scene.terrain.max_init_terrain_level == 5
     assert env_cfg.events.push_robot is not None and env_cfg.events.reset_base.params["pose_range"]["z"] == (0.0, 0.2)
     assert env_cfg.scene.height_scanner.update_period == 0.0 and env_cfg.observations.policy.enable_corruption
-    assert (agent_cfg.max_iterations, agent_cfg.save_interval) == (4000, 100)
+    assert (agent_cfg.max_iterations, agent_cfg.save_interval) == (2000, 100)
     assert agent_cfg.experiment_name == "custom_quad_rubble"
 
     play_cfg, _ = _resolve(RUBBLE, play_mode=True)
@@ -228,6 +228,7 @@ def test_rubble_rewards_use_the_real_feet() -> None:
     assert r.base_height_l2.params["sensor_cfg"].name == "height_scanner"
     assert r.lin_vel_overspeed_l2.func is lin_vel_overspeed_l2 and r.lin_vel_overspeed_l2.weight == -2.0
     assert r.termination_penalty.func is base_mdp.is_terminated and r.termination_penalty.weight == -100.0
+    assert r.alive.func is base_mdp.is_alive and r.alive.weight == 1.0
     assert r.dof_torques_l2.weight == -1.0e-4
     # every reward and termination reads a body the contact sensor covers (all links of the robot)
     assert env_cfg.scene.contact_forces.prim_path == "{ENV_REGEX_NS}/Robot/[^/]*"

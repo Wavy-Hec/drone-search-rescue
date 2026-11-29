@@ -11,7 +11,7 @@ Ported from the 2.3.2 ``agents/rsl_rl_ppo_cfg.py``: the deprecated ``policy=RslR
 explicit ``obs_groups``. The rough/flat hyperparameters are unchanged. The rough runner builds exactly the network
 stored in the converted checkpoint ``checkpoints_2x/height_scanner_model_rslrl5.pt``: MLP 235 -> [512, 256, 128] -> 12,
 ELU, scalar Gaussian std (init 1.0), no observation normalization. The experimental depth runner is new (CNN actor),
-and so is the rubble runner, which trains the rough network from scratch.
+and so is the rubble runner, which fine-tunes the rough network.
 """
 
 from isaaclab.utils import configclass, replace
@@ -46,7 +46,7 @@ fixed 1.5e-4 or 3e-4, or an adaptive schedule starting at 1e-4.
 
 
 RUBBLE_PPO_ALGORITHM_CFG = replace(ROUGH_PPO_ALGORITHM_CFG, value_loss_coef=1.0, entropy_coef=0.005)
-"""PPO settings of the rubble task, trained from scratch: the rough settings with the value-loss weight of Isaac Lab's
+"""PPO settings of the rubble task: the rough settings with the value-loss weight of Isaac Lab's
 velocity tasks (1.0) and twice the entropy bonus, the value of Isaac Lab's ANYmal-D rough runner (0.005), for more
 exploration on harder terrain than the 2.x run had."""
 
@@ -93,13 +93,14 @@ class CustomQuadFlatPPORunnerCfg(CustomQuadRoughPPORunnerCfg):
 
 @configclass
 class CustomQuadRubblePPORunnerCfg(CustomQuadRoughPPORunnerCfg):
-    """PPO runner of the rubble task: the rough network (MLP 235 -> [512, 256, 128] -> 12) trained from scratch.
+    """PPO runner of the rubble task: the rough network (MLP 235 -> [512, 256, 128] -> 12), fine-tuned from the 2.x
+    checkpoint (``--checkpoint``), whose iteration count it continues.
 
-    4,000 iterations of the task's 4,096 envs x 24 steps are 393 M env steps; the 2.x checkpoint is iteration 13,900
-    of a run with the 2.x training command's 1,024 envs (342 M). The last checkpoint is ``model_3999.pt``.
+    2,000 iterations of the task's 4,096 envs x 24 steps are 197 M env steps; the 2.x checkpoint is iteration 13,903
+    of a run with the 2.x training command's 1,024 envs (342 M).
     """
 
-    max_iterations = 4000
+    max_iterations = 2000
     save_interval = 100
     experiment_name = "custom_quad_rubble"
     algorithm = RUBBLE_PPO_ALGORITHM_CFG

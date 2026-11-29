@@ -16,7 +16,7 @@
    them one after another) and stops there too.
 3. **Walk (GPU):** ``--robot custom`` (default): the custom quadruped (``quadruped_lab``, converted 2.x height-scan
    policy) on Isaac Sim PhysX, the drone mission's backend; ``--robot custom_rubble``: the same robot with sphere feet
-   and the rubble policy trained from scratch, also on PhysX; ``--robot go2``: the Unitree Go2 with Isaac Lab's
+   and the rubble policy (the 2.x policy fine-tuned), also on PhysX; ``--robot go2``: the Unitree Go2 with Isaac Lab's
    rough-terrain policy on Newton (the fallback). The rescue task puts the robot on the same seeded terrain and SAR
    site and replaces its velocity command with pure pursuit on the route. After a fall the robot respawns where it
    fell (up to ``--retries`` times).
