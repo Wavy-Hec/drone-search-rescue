@@ -9,4 +9,5 @@ skips this package (``import_packages`` in :mod:`quadruped_lab.tasks` blacklists
 """
 
 from .commands_cfg import MixedVelocityCommandCfg, VelocityModeCfg
+from .curriculums import terrain_levels_tracking
 from .rewards import lin_vel_overspeed_l2

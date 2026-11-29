@@ -40,6 +40,7 @@ pushes, a 5 x 5 terrain grid without curriculum and random spawn levels.
 import math
 
 from isaaclab.envs.mdp.commands.commands_cfg import UniformVelocityCommandCfg
+from isaaclab.managers import CurriculumTermCfg as CurrTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.terrains import TerrainGeneratorCfg
@@ -63,7 +64,12 @@ from isaaclab_tasks.core.velocity.velocity_env_cfg import EventsCfg, RewardsCfg
 from isaaclab_tasks.utils import PresetCfg
 
 from quadruped_lab.assets.custom_quad import CUSTOM_QUAD_FEET_CFG
-from quadruped_lab.tasks.locomotion.mdp import MixedVelocityCommandCfg, VelocityModeCfg, lin_vel_overspeed_l2
+from quadruped_lab.tasks.locomotion.mdp import (
+    MixedVelocityCommandCfg,
+    VelocityModeCfg,
+    lin_vel_overspeed_l2,
+    terrain_levels_tracking,
+)
 
 from .rough_env_cfg import CustomQuadRoughEnvCfg
 
@@ -196,6 +202,9 @@ class CustomQuadRubbleEnvCfg(CustomQuadRoughEnvCfg):
         # scene: sphere feet; terrain like the SAR site; height scan refreshed on every read (once per policy step)
         self.scene.robot = replace(CUSTOM_QUAD_FEET_CFG, prim_path="{ENV_REGEX_NS}/Robot")
         self.scene.terrain.terrain_generator = replace(RUBBLE_TERRAINS_CFG, curriculum=True)
+        # the terrain level follows how the episode went (a time-out while tracking: up; a fall: down), not how far
+        # the robot got from its start, which commands that turn and stand on the spot do not reward
+        self.curriculum.terrain_levels = CurrTerm(func=terrain_levels_tracking)
         self.scene.height_scanner.update_period = 0.0
 
         # commands like the path follower's; the command box (the policy's command ranges) stays the rough task's

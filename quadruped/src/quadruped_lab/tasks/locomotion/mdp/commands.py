@@ -120,6 +120,15 @@ class MixedVelocityCommand(UniformVelocityCommand):
             msg += f"\tMode {name:<10s}: {m.weight / total:5.1%}, vx {m.lin_vel_x}, vy {m.lin_vel_y}, yaw rate {yaw}\n"
         return msg.rstrip("\n")
 
+    def episode_tracking_errors(self, env_ids: Sequence[int] | slice) -> tuple[torch.Tensor, torch.Tensor]:
+        """Mean planar [m/s] and yaw-rate [rad/s] tracking errors of the running episodes of ``env_ids``.
+
+        :class:`UniformVelocityCommand` keeps the running sums and averages them into :attr:`metrics` only when it
+        resets, which in a reset comes after the curriculum: a curriculum reads the episode that just ended here.
+        """
+        steps = self._step_count[env_ids].clamp_min(1.0)
+        return self._error_xy_sum[env_ids] / steps, self._error_yaw_sum[env_ids] / steps
+
     def _resample_command(self, env_ids: Sequence[int] | slice):
         num = len(range(self.num_envs)[env_ids]) if isinstance(env_ids, slice) else len(env_ids)
         command, mode = sample_mixed_commands(self._weights, self._low, self._high, self._either_way, num)

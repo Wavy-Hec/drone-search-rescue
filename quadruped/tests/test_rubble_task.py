@@ -47,6 +47,31 @@ def _stub_env(num_envs: int, lin_vel_b: torch.Tensor | None = None, command: tor
     )
 
 
+def test_terrain_curriculum_follows_the_episode() -> None:
+    """A time-out while tracking moves up, a fall moves down, a time-out with poor tracking stays."""
+    from quadruped_lab.tasks.locomotion.mdp import terrain_levels_tracking
+
+    moves = {}
+
+    def update_env_origins(env_ids: list[int], move_up: torch.Tensor, move_down: torch.Tensor) -> None:
+        moves.update(ids=list(env_ids), up=move_up.tolist(), down=move_down.tolist())
+
+    errors = (torch.tensor([0.1, 0.1, 0.6, 0.1]), torch.tensor([0.1, 0.1, 0.1, 0.9]))
+    command = SimpleNamespace(episode_tracking_errors=lambda env_ids: errors)
+    env = SimpleNamespace(
+        scene=SimpleNamespace(
+            terrain=SimpleNamespace(update_env_origins=update_env_origins, terrain_levels=torch.tensor([2, 3, 4, 5]))
+        ),
+        command_manager=SimpleNamespace(get_term=lambda name: command),
+        termination_manager=SimpleNamespace(
+            time_outs=torch.tensor([True, False, True, True]), terminated=torch.tensor([False, True, False, False])
+        ),
+    )
+    level = terrain_levels_tracking(env, [0, 1, 2, 3])
+    assert moves == {"ids": [0, 1, 2, 3], "up": [True, False, False, False], "down": [False, True, False, False]}
+    assert float(level) == 3.5
+
+
 def test_rubble_task_resolves_for_training_and_play() -> None:
     """Isaac Sim PhysX only, sphere-feet robot, curriculum terrain in training; the velocity base's play mode."""
     from quadruped_lab.assets.custom_quad import CUSTOM_QUAD_FEET_USD_PATH
@@ -67,7 +92,8 @@ def test_rubble_task_resolves_for_training_and_play() -> None:
     assert env_cfg.scene.num_envs == 4096 and env_cfg.episode_length_s == 20.0
     generator = env_cfg.scene.terrain.terrain_generator
     assert generator.curriculum and (generator.num_rows, generator.num_cols) == (10, 20)
-    assert env_cfg.curriculum.terrain_levels is not None and env_cfg.scene.terrain.max_init_terrain_level == 5
+    assert env_cfg.curriculum.terrain_levels.func.__name__ == "terrain_levels_tracking"
+    assert env_cfg.scene.terrain.max_init_terrain_level == 5
     assert env_cfg.events.push_robot is not None and env_cfg.events.reset_base.params["pose_range"]["z"] == (0.0, 0.2)
     assert env_cfg.scene.height_scanner.update_period == 0.0 and env_cfg.observations.policy.enable_corruption
     assert (agent_cfg.max_iterations, agent_cfg.save_interval) == (2000, 100)
