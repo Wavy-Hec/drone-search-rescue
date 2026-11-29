@@ -209,6 +209,14 @@ walk_g.add_argument(
 walk_g.add_argument("--max_time", type=float, default=None, help="Give up after this much sim time [s].")
 walk_g.add_argument("--hold", type=float, default=2.0, help="Keep recording this long after arriving [s].")
 walk_g.add_argument(
+    "--success_radius",
+    type=float,
+    default=2.5,
+    metavar="R",
+    help="A strict success ends within this distance of the nearest real person's centre [m] (and arrived, held "
+    "for --hold and did not fall after arriving).",
+)
+walk_g.add_argument(
     "--num_envs",
     type=int,
     default=1,
@@ -256,6 +264,7 @@ from drone_lab.teaming.inputs import (
     surface_obstacles,
     survey_site_bounds,
 )
+from drone_lab.teaming.outcome import falls_after, strict_success
 from drone_lab.teaming.planner import PlanResult, plan_path
 from drone_lab.teaming.tour import TourResult, plan_tour
 from drone_lab.teaming.traversability import Footprint, TraversabilityCfg, TraversabilityMap, compute_traversability
@@ -1193,6 +1202,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
         falls: list[list[tuple[float, float, float]]] = [[] for _ in range(n)]
         fall_causes: list[list[str]] = [[] for _ in range(n)]
         reached_t = np.full(n, np.nan)
+        held = np.zeros(n, dtype=bool)  # stood at the goal for the whole --hold
         failed = np.array([""] * n, dtype=object)
         finished = np.zeros(n, dtype=bool)
         best_progress = np.zeros(n)
@@ -1259,6 +1269,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                             )
                         )  # fmt: skip
                         if not np.isnan(reached_t[e]) and t - reached_t[e] >= args_cli.hold:
+                            held[e] = True
                             finished[e] = True
                     prev_pos = pos.copy()
                     if not np.isnan(reached_t[0]):
@@ -1323,6 +1334,8 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             fh.write(",".join(cols) + "\n")
             for r in rows:
                 fh.write(",".join(f"{v:.4f}" if isinstance(v, float | np.floating) else str(v) for v in r) + "\n")
+        # the people the simulator spawned: the site's, or on the plain terrain the one placed at the goal
+        real_people = ctx["true_people"] or ([goal] if args_cli.plain_terrain else [])
         envs = []
         for e in range(n):
             er = [r for r in rows if r[1] == e]
@@ -1332,15 +1345,30 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             ct = np.abs(np.array([r[13] for r in er])) if er else np.zeros(0)
             spd = np.array([math.hypot(r[6], r[7]) for r in er]) if er else np.zeros(0)
             clear = tmap.sample(tmap.clearance, xy) if len(xy) else np.zeros(0)
-            ok = not np.isnan(reached_t[e])
-            outcome = "reached" if ok else (failed[e] or ("interrupted" if interrupted else "timeout"))
+            arrived = not np.isnan(reached_t[e])
+            outcome = "reached" if arrived else (failed[e] or ("interrupted" if interrupted else "timeout"))
             true_person = nearest_true_person(ctx["true_people"], xy[-1]) if len(xy) else None
+            rescued = nearest_true_person(real_people, xy[-1]) if len(xy) else None
+            fall_times = [f[0] for f in falls[e]]
+            strict, strict_reason = strict_success(
+                float(reached_t[e]),
+                fall_times,
+                bool(held[e]),
+                None if rescued is None else rescued[1],
+                args_cli.success_radius,
+            )
             envs.append(
                 {
                     "env": e,
-                    "success": bool(ok),
+                    "success": bool(arrived),  # = arrived; kept under this name so older results compare
+                    "arrived": bool(arrived),
+                    "strict_success": strict,
+                    "strict_failure": strict_reason or None,
+                    "hold_completed": bool(held[e]),
+                    "falls_after_arrival": falls_after(float(reached_t[e]), fall_times),
+                    "success_distance_m": None if rescued is None else round(rescued[1], 3),
                     "outcome": outcome,
-                    "time_s": round(float(reached_t[e]), 2) if ok else round(sim_time, 2),
+                    "time_s": round(float(reached_t[e]), 2) if arrived else round(sim_time, 2),
                     "walked_length_m": round(walked, 2),
                     "falls": len(falls[e]),
                     "fall_events": [
@@ -1365,6 +1393,12 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             "planned_length_m": round(plan.length_m, 2),
             "robots": n,
             "success_rate": round(len(reached) / n, 3),
+            "strict_success_rate": round(sum(e["strict_success"] for e in envs) / n, 3),
+            "strict_successes": int(sum(e["strict_success"] for e in envs)),
+            "arrivals": len(reached),
+            "success_radius_m": args_cli.success_radius,
+            "hold_s": args_cli.hold,
+            "sar_seed": None if args_cli.plain_terrain else args_cli.sar_seed,
             "falls_total": int(sum(e["falls"] for e in envs)),
             "time_s_reached": [e["time_s"] for e in reached] if n > 1 else None,
             "envs": envs if n > 1 else None,
@@ -1458,9 +1492,15 @@ def format_summary(s: dict) -> str:
         stopped = f"{s['final_distance_to_person_m']} m from the person"
         if s.get("goal_check") and s.get("final_distance_to_true_person_m") is not None:
             stopped += f" ({s['final_distance_to_true_person_m']} m from the real person's centre)"
+    radius = s.get("success_radius_m")
+    if s.get("strict_success"):
+        strict = f"yes (held {s.get('hold_s')} s without a fall, within {radius} m of a real person)"
+    else:
+        strict = f"no ({s.get('strict_failure')}; radius {radius} m, hold {s.get('hold_s')} s)"
     lines = [
         f"Rescue finale ({s['robot']})",
-        f"  outcome          : {s['outcome']}{' (success)' if s['success'] else ''}",
+        f"  outcome          : {s['outcome']}{' (arrived)' if s['success'] else ''}",
+        f"  strict success   : {strict}",
         f"  time             : {s['time_s']:.1f} s" + ("" if s["success"] else " (not arrived)"),
         f"  path length      : planned {s['planned_length_m']:.1f} m, walked {s['walked_length_m']:.1f} m",
         f"  falls            : {falls}",
@@ -1477,10 +1517,18 @@ def format_summary(s: dict) -> str:
     if s.get("robots", 1) > 1:
         times = s.get("time_s_reached") or []
         span = f", {min(times):.1f}-{max(times):.1f} s" if times else ""
+        arrivals = s.get("arrivals", round(s["success_rate"] * s["robots"]))
         lines.append(
-            f"  robots           : {s['robots']}, success rate {100 * s['success_rate']:.0f} % "
-            f"({round(s['success_rate'] * s['robots'])}/{s['robots']}{span}), {s['falls_total']} fall(s) in total"
+            f"  robots           : {s['robots']}, arrived {100 * s['success_rate']:.0f} % "
+            f"({arrivals}/{s['robots']}{span}), {s['falls_total']} fall(s) in total"
         )
+        if "strict_success_rate" in s:
+            reasons = [e["strict_failure"] for e in s.get("envs") or [] if e.get("strict_failure")]
+            why = ", ".join(f"{reasons.count(r)} {r}" for r in sorted(set(reasons)))
+            lines.append(
+                f"  strict successes : {100 * s['strict_success_rate']:.0f} % "
+                f"({s['strict_successes']}/{s['robots']})" + (f"; not: {why}" if why else "")
+            )
     if s.get("interrupted"):
         lines.append(f"  interrupted      : {s['interrupted']}")
     return "\n".join(lines)

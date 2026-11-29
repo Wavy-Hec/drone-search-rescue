@@ -7,6 +7,8 @@ Newton) gets the drone's elevation map and the pins of what it found, and walks 
   footprints, obstacle cells, inflation by the robot radius -> a cost map.
 * :mod:`.planner` -- cost-weighted 8-connected A* with start/goal snapping and path smoothing.
 * :mod:`.tour` -- one route past several people: the cheapest visiting order and the route of every leg.
+* :mod:`.outcome` -- the strict success rule of a walk (arrived, held, no fall after arriving, near the real
+  person).
 * :mod:`.follower` -- pure pursuit -> body-frame ``(vx, vy, yaw_rate)`` clipped to the locomotion policy's
   command ranges.
 * :mod:`.inputs` -- drone maps (drone_lab / drone_gcs runs), pins, terrain ground truth, and the obstacles the
