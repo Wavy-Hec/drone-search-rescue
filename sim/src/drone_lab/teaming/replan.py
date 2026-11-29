@@ -4,8 +4,9 @@ The robot's own map (:mod:`.online_map`) changes while it walks, and the cost ma
 (:class:`~drone_lab.teaming.traversability.IncrementalTraversability`). :class:`Replanner` checks the stretch of
 the route the robot is about to walk, :attr:`ReplanCfg.horizon_m` ahead of its progress:
 
-* **blocked**: a point of the stretch now lies on a no-go cell. The route was planned on free cells, so the map
-  changed there: an obstacle the drone's map did not have, or ground that turned out steeper than the drone saw.
+* **blocked**: a point of the stretch now lies on a no-go cell, or (with a climb limit) a step of it now rises more
+  steeply than the limit. The route was planned on free cells, so the map changed there: an obstacle the drone's
+  map did not have, or ground that turned out steeper than the drone saw.
 * **costlier**: the stretch costs more than :attr:`ReplanCfg.cost_increase` above what it cost when the route was
   planned (:func:`route_cost_profile`, the planner's own cost along the route).
 
@@ -108,7 +109,8 @@ def route_cost_profile(tmap: TraversabilityMap, xy: ArrayLike) -> tuple[np.ndarr
 
     Returns:
         ``(cumulative cost (N,) at the points, blocked (N,))``: ``blocked`` marks the points on a no-go cell or off
-        the grid; the cumulative cost counts those steps as free.
+        the grid, and, with a climb limit, the end of every step that now rises more steeply than the limit; the
+        cumulative cost counts those steps as free.
     """
     xy = np.asarray(xy, dtype=float).reshape(-1, 2)
     cost = tmap.sample(tmap.cost, xy, outside=np.inf)
@@ -118,12 +120,15 @@ def route_cost_profile(tmap: TraversabilityMap, xy: ArrayLike) -> tuple[np.ndarr
     c = np.where(blocked, 0.0, cost)
     d = np.diff(xy, axis=0)
     length = np.linalg.norm(d, axis=1)
+    u = np.zeros_like(d)
+    ok = length > 1e-12
+    u[ok] = d[ok] / length[ok, None]
     step = 0.5 * length * (c[:-1] + c[1:])
     if tmap.cfg.w_cross_slope > 0.0:
-        u = np.zeros_like(d)
-        ok = length > 1e-12
-        u[ok] = d[ok] / length[ok, None]
         step += 0.5 * length * (tmap.cross_slope_cost_at(xy[:-1], u) + tmap.cross_slope_cost_at(xy[1:], u))
+    if tmap.climb_limited:
+        # the rule of the planner's moves: what the robot has seen may have made a stretch too steep to climb
+        blocked[1:] |= ok & (tmap.no_climb_at(xy[:-1], u) | tmap.no_climb_at(xy[1:], u))
     return np.concatenate([[0.0], np.cumsum(step)]), blocked
 
 

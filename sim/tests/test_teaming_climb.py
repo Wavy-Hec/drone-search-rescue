@@ -172,6 +172,18 @@ def test_reachability_matches_astar():
                 assert (len(path) > 0) == bool(reach[goal]), (s, goal)
 
 
+def test_route_watch_sees_a_climb_as_blocked():
+    from drone_lab.teaming.replan import route_cost_profile
+
+    up = np.column_stack([np.linspace(4.0, 16.0, 49), np.full(49, 4.0)])
+    _, blocked_up = route_cost_profile(_ramp_map(), up)
+    _, blocked_down = route_cost_profile(_ramp_map(), up[::-1])
+    _, blocked_free = route_cost_profile(_ramp_map(max_climb_deg=None), up)
+    on_ramp = (up[:, 0] > 8.5) & (up[:, 0] < 11.5)
+    assert blocked_up[on_ramp].all() and not blocked_up[~on_ramp & (up[:, 0] < 7.5)].any()
+    assert not blocked_down.any() and not blocked_free.any()
+
+
 def test_astar_checks_the_mask_shape():
     from drone_lab.teaming.planner import astar
 
