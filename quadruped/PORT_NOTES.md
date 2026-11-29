@@ -297,6 +297,25 @@ So `feet_air_time` was dead weight in 2.x training as well (weight 0.01 rough, 0
 For new training, point the term at `.*_calf`, or shrink the calf collider in a copy of the asset so the foot sphere
 protrudes; both break parity with the 2.x checkpoint.
 
+**The fix, in a copy of the asset.** The calf's tip is a wheel, 7.3 cm across in the leg's plane and 4.2 cm wide,
+centred on the foot centre. `scripts/make_feet_asset.py` writes `robot_feet.usd` and
+`configuration/robot_physics_feet.usd`, two text layers over the untouched `robot.usd` (like the Newton asset): each
+foot's mesh collider is deactivated and replaced by a sphere collider of 4.0 cm around the foot centre. The foot
+bodies keep their 15 g, and the calves keep their collision meshes. `--check` measures it the way this section
+measured the problem (`pxr` and `scipy`, no simulator):
+
+| Check | Result |
+|---|---|
+| composition | 310 composed prims identical to `robot.usd`; the 4 foot meshes are replaced by 4 sphere colliders |
+| old foot mesh vs the calf's convex hull | 27,072 of 27,072 vertices inside, at least 6.1 mm deep; the hull reaches at least 21.1 mm from the foot centre |
+| new sphere vs the calf's convex hull | within 85° of the calf's axis the calf reaches at most 37.1 mm from the foot centre, so the sphere sticks out by at least 2.9 mm (by more than 0 up to 88.4°); 81 % of its surface lies outside the hull |
+| default pose, level on flat ground | the feet are the four lowest collision points, the rest of each leg at least 3.2 mm higher; trunk origin 0.455 m up (0.452 m on the calf tips) |
+| joint sweep (hip, thigh, calf over their limits, 5° steps) | the foot is its leg's lowest collision point in all 17,844 leg poses with the calf within 85° of vertical; of the 4,656 flatter ones, the steepest where another part is lower has the calf 94.1° from vertical |
+
+The convex hull contains the convex decomposition PhysX builds from the calf mesh, so on Isaac Sim PhysX the
+sphere sticks out at least as far. The 2.x tasks keep `robot.usd`; `CUSTOM_QUAD_FEET_CFG` is the robot on
+`robot_feet.usd` for new training. Newton cannot import it as it is (the other colliders keep `robot.usd`'s layout).
+
 ## 7. Newton backend
 
 **The asset.** `robot.usd` puts `PhysicsCollisionAPI` and `PhysicsMeshCollisionAPI` on the `node_STL_BINARY_` Xform
@@ -519,8 +538,8 @@ isaaclab train --task Isaac-Velocity-Rough-Depth-Custom-Quad-v0 --num_envs 1024 
 1. **Native actuator path on Isaac Sim PhysX** (Isaac Lab 3.0): stale joint positions in the DC-motor PD
    ([5.3](#53-the-native-actuator-path-reads-stale-joint-positions)). The project avoids it by default; return to the
    3.0 default once the joint-state refresh is fixed upstream.
-2. **Feet contact** ([section 6](#6-the-feet-never-touch-the-ground)): `feet_air_time` pays nothing. For new
-   training, point it at `.*_calf` or fix the foot collider in a copy of the asset.
+2. **Feet contact** ([section 6](#6-the-feet-never-touch-the-ground)): `feet_air_time` pays nothing. Fixed for new
+   training in a copy of the asset, `robot_feet.usd` (`CUSTOM_QUAD_FEET_CFG`).
 3. **Falls in play mode**: about 19 % of play-mode episodes end in a fall, the same as the 2.x replay. Fine-tuning
    or retraining with a base-height reward (as in Isaac Lab 3.0's Go2 task) should reduce the tall-stance thigh
    contacts.

@@ -17,6 +17,9 @@ Ported from the Isaac Lab 2.3.2 task ``custom_quadruped/custom_quad.py``. Change
 
 New in 3.0: :data:`CUSTOM_QUAD_NEWTON_CFG`, the same robot for the Newton backend (``robot_newton.usd``, PhysX
 joint/body order). The tasks select it with ``physics=newton_mjwarp`` / ``physics=newton_kamino``.
+
+New for training from scratch: :data:`CUSTOM_QUAD_FEET_CFG`, the robot with sphere feet that touch the ground
+(``robot_feet.usd``).
 """
 
 from math import pi
@@ -50,6 +53,17 @@ Isaac Sim PhysX accepts that layout; Newton's USD importer only builds shapes fr
 the scene does not build (the contact sensor finds no shapes). ``robot_newton.usd`` sublayers ``robot.usd`` and
 selects a ``Physics = "Newton"`` variant whose payload moves the two APIs onto the Mesh prims. Bodies, masses,
 joints, drives, limits and collision meshes are composed from the original layers, which stay untouched."""
+
+CUSTOM_QUAD_FEET_USD_PATH = CUSTOM_QUAD_USD_DIR / "robot_feet.usd"
+"""Sphere-feet variant of :data:`CUSTOM_QUAD_USD_PATH`, written by ``scripts/make_feet_asset.py`` (Isaac Sim PhysX).
+
+In ``robot.usd`` each foot collider, a 1.5 cm sphere mesh, lies inside the wheel-shaped tip of its calf's collision
+mesh, so the calves carry the robot and the feet never touch the ground (PORT_NOTES.md, section 6). ``robot_feet.usd``
+sublayers ``robot.usd`` and selects a ``Physics = "SphereFeet"`` variant whose payload replaces each foot mesh by a
+4 cm sphere collider around the foot centre. Within 85 deg of the calf's axis the sphere sticks out of the calf's tip
+by at least 2.9 mm, so the foot is the lowest collision point of its leg unless the calf lies nearly flat. Bodies,
+masses, joints, drives and the other colliders are composed from the original layers. The other links keep the
+collision layout of ``robot.usd``, which Newton cannot import."""
 
 CUSTOM_QUAD_PHYSX_JOINT_ORDER = (
     "FL_hip_joint",
@@ -157,3 +171,21 @@ CUSTOM_QUAD_NEWTON_CFG = replace(
 bodies presented in the Isaac Sim PhysX order. Observations and actions then use the same layout on both backends: the
 converted 2.x checkpoint replays on Newton, and a policy trained on either backend has the layout the other expects.
 Everything else equals :data:`CUSTOM_QUAD_CFG`."""
+
+CUSTOM_QUAD_FEET_CFG = replace(
+    CUSTOM_QUAD_CFG,
+    spawn=replace(CUSTOM_QUAD_CFG.spawn, usd_path=str(CUSTOM_QUAD_FEET_USD_PATH)),
+    init_state=replace(CUSTOM_QUAD_CFG.init_state, pos=(0.0, 0.0, 0.5)),
+    actuators={"base_legs": replace(CUSTOM_QUAD_CFG.actuators["base_legs"], joint_velocity_limit=21.0)},
+)
+"""The custom quadruped with sphere feet (:data:`CUSTOM_QUAD_FEET_USD_PATH`), for training from scratch (Isaac Sim
+PhysX). Two settings that :data:`CUSTOM_QUAD_CFG` keeps for parity with the 2.x checkpoint change as well
+(PORT_NOTES.md, known issues 4 and 5):
+
+* spawn height 0.5 m, 4.5 cm above the trunk's height in the default pose on the sphere feet (0.455 m;
+  ``scripts/make_feet_asset.py --check``): the 2.x height of 0.719 m is the straight-leg height and drops the robot
+  0.27 m at every reset;
+* solver joint velocity limit 21 rad/s, the speed at which the DC motor's torque-speed curve reaches zero torque.
+  The asset authors 10 rad/s, which otherwise caps the joint speed before the motor does.
+
+Default pose, DC-motor gains and limits, masses and joints equal :data:`CUSTOM_QUAD_CFG`."""

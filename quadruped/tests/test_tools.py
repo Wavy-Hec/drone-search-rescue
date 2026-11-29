@@ -1,8 +1,8 @@
 # Copyright (c) 2026 Hector Lugo
 # SPDX-License-Identifier: MIT
 
-"""The project's tools in ``scripts/``: joint-order check, depth-camera study, evaluation summary, Newton asset and
-the 2.x parity check.
+"""The project's tools in ``scripts/``: joint-order check, depth-camera study, evaluation summary, Newton asset,
+sphere-feet asset and the 2.x parity check.
 
 The log parser, the camera geometry and the evaluation summary need only numpy; the rest skips without ``pxr``,
 Newton, Isaac Lab or the original 2.x sources.
@@ -198,6 +198,43 @@ def test_newton_asset_matches_canonical_asset(
     assert out.returncode == 0, out.stdout + out.stderr
     assert "robot.usd: 0 collision shapes" in out.stdout
     assert "robot_newton.usd: 17 collision shapes on 17 bodies" in out.stdout
+
+
+def test_feet_asset_puts_the_feet_on_the_ground(
+    load_script: Callable[[str], ModuleType], require_file: Callable[[Path], Path], tmp_path: Path
+) -> None:
+    """robot_feet.usd only swaps the foot colliders for spheres, which stick out of the calf tips (CPU, no Kit)."""
+    pytest.importorskip("pxr", reason="needs USD (pxr)")
+    pytest.importorskip("scipy", reason="needs scipy (convex hulls)")
+    asset = load_script("make_feet_asset")
+    check = load_script("check_joint_order")
+    for path in (asset.ROBOT_USD, asset.FEET_USD, asset.FEET_PHYSICS_LAYER):
+        require_file(path)
+    # the committed layers are what the script writes
+    written = asset.write_layers(out_dir=tmp_path)
+    assert [p.read_text() for p in written] == [asset.FEET_PHYSICS_LAYER.read_text(), asset.FEET_USD.read_text()]
+    problems, identical = asset.composition_problems()
+    assert problems == [] and identical == 310
+    m = asset.measure()
+    for leg in asset.LEGS:
+        assert m["old_foot_colliders"][leg] == (1, 0) and m["new_foot_colliders"][leg] == (0, 1)
+        h = m["hull"][leg]
+        # PORT_NOTES.md, section 6: every vertex of the old foot mesh lies inside the calf hull, 6.1 mm deep or more
+        assert h["old_foot_inside"] == h["old_foot_vertices"] == 27072
+        assert h["old_foot_min_depth_m"] == pytest.approx(0.0061, abs=5e-5)
+        assert h["hull_min_reach_m"] == pytest.approx(0.0211, abs=5e-5)
+        # the 40 mm sphere reaches past the calf's 37.1 mm tip within 85 deg of the calf's axis
+        assert h["radius_m"] == asset.DEFAULT_RADIUS == 0.04
+        assert h["cone_max_reach_m"] == pytest.approx(0.0371, abs=5e-5) and h["cone_min_margin_m"] >= 0.0028
+        assert h["margin_positive_up_to_deg"] > asset.CONE_DEG
+    poses = m["poses"]
+    assert poses["default_feet_lowest"] and min(poses["default_leg_clearance_m"].values()) >= asset.MIN_MARGIN
+    assert poses["standing_height_m"] == pytest.approx(0.455, abs=5e-4)
+    assert poses["standing_height_old_m"] == pytest.approx(0.452, abs=5e-4)  # the depth study's value on robot.usd
+    assert poses["sweep_within_ok"] == poses["sweep_within"] > 15000 and poses["sweep_worst_margin_m"] > 0.0028
+    assert asset.check() == 0
+    # bodies and joints are unchanged, so Isaac Sim PhysX orders the joints as the policies expect
+    assert check.expected_joint_order(asset.FEET_USD) == BREADTH_FIRST
 
 
 def test_parity_with_2x_sources(load_script: Callable[[str], ModuleType], project_dir: Path) -> None:

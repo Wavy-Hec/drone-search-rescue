@@ -113,7 +113,8 @@ display. Training with 1024 envs needs about 4 GB of GPU memory on Isaac Sim Phy
 ```
 src/quadruped_lab/
   assets/custom_quad.py                    robot config: DC motors, PhysX and Newton variants
-  assets/data/robots/custom_quad/          robot.usd (+ configuration/), robot_newton.usd (generated), robot_feb23.usd
+  assets/data/robots/custom_quad/          robot.usd (+ configuration/), robot_feb23.usd; generated: robot_newton.usd,
+                                           robot_feet.usd
   tasks/locomotion/config/custom_quad/
     __init__.py                            task registration
     rough_env_cfg.py, flat_env_cfg.py      height-scan rough task and flat task; robot and actuator presets per backend
@@ -125,6 +126,7 @@ scripts/
   check_obs_parity.py                      2.x vs 3.0 configuration parity, read statically from the 2.x sources
   check_joint_order.py                     joint order of a run log vs the order the 2.x policy expects
   make_newton_asset.py                     writes and checks robot_newton.usd
+  make_feet_asset.py                       writes and checks robot_feet.usd (sphere feet that touch the ground)
   depth_camera_study.py                    depth-camera self-occlusion and ground coverage (CPU ray cast)
   list_envs.py                             the template's wrapper for isaaclab list_envs
 checkpoints_2x/                            the 2.x policy and the converted one (release assets)
@@ -160,7 +162,8 @@ pre-commit run --all-files    # ruff check + format, codespell, file hygiene
 ```
 
 Other checks that run on the CPU: `python scripts/check_obs_parity.py` (needs the 2.x sources),
-`python scripts/make_newton_asset.py --check --newton` and `python scripts/depth_camera_study.py --markdown`.
+`python scripts/make_newton_asset.py --check --newton`, `python scripts/make_feet_asset.py --check` and
+`python scripts/depth_camera_study.py --markdown`.
 
 ## Acknowledgements
 
