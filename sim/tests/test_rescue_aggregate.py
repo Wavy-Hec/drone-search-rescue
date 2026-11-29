@@ -41,7 +41,7 @@ def _robot(env, arrived=True, strict=True, reason=None, t=24.0, stop=1.5, falls=
     }
 
 
-def _write(root: Path, name: str, robots: list[dict], *, seed=0, goal="person_08", legacy=False) -> Path:
+def _write(root: Path, name: str, robots: list[dict], *, seed=0, goal="person_08", legacy=False, stopped=None) -> Path:
     if legacy:  # a summary from before the strict rule
         new_keys = ("arrived", "strict_success", "strict_failure")
         robots = [{k: v for k, v in r.items() if k not in new_keys} for r in robots]
@@ -54,7 +54,7 @@ def _write(root: Path, name: str, robots: list[dict], *, seed=0, goal="person_08
         "sar_seed": seed,
         "goal_pin": {"id": goal, "pose": "lying"},
         "planned_length_m": 16.5,
-        "interrupted": None,
+        "interrupted": stopped,
     }
     (run / "summary.json").write_text(json.dumps(summary))
     return run
@@ -118,6 +118,31 @@ def test_rows_and_aggregate():
             assert len(list(csv.DictReader(fh))) == 3
         md = (out / "benchmark.md").read_text()
         assert "3 / 5 (60.0 %" in md and "Without a summary (left out): r_missing." in md
+    finally:
+        shutil.rmtree(root)
+
+
+def test_interrupted_walk_is_listed_but_not_counted():
+    agg = _load()
+    root = Path(tempfile.mkdtemp())
+    try:
+        done = _write(root, "done", [_robot(0), _robot(1)])
+        cut = _write(
+            root,
+            "cut",
+            [_robot(0), _robot(1, arrived=False, strict=False, reason="not_arrived", stop=None)],
+            stopped="stopped with Ctrl+C",
+        )
+        out = root / "bench"
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert agg.main([str(done), str(cut), "--out", str(out)]) == 0
+        data = json.loads((out / "benchmark.json").read_text())
+        g = data["aggregate"]
+        assert g["walks"] == 1 and g["interrupted_walks"] == ["cut"]
+        assert (g["arrived"]["k"], g["arrived"]["n"]) == (2, 2) and (g["strict"]["k"], g["strict"]["n"]) == (2, 2)
+        assert len(data["runs"]) == 2  # still in the table, marked
+        md = (out / "benchmark.md").read_text()
+        assert "interrupted, left out: cut" in md and "| cut (interrupted) |" in md
     finally:
         shutil.rmtree(root)
 

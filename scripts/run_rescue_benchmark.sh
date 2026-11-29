@@ -64,6 +64,8 @@ expand_list() {
 }
 
 [[ -n $SEEDS ]] || { echo "--seeds is required" >&2; usage >&2; exit 2; }
+# a run folder name, not a path: rescue_finale.py would treat a name with '/' as a path of its own
+[[ $NAME =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "--name takes letters, digits, '.', '_' and '-' only" >&2; exit 2; }
 [[ $NUM_ENVS =~ ^[1-9][0-9]*$ ]] || { echo "--num-envs must be a positive number" >&2; exit 2; }
 list=$(expand_list "$SEEDS") || exit 2
 read -ra seeds <<<"$list"
@@ -73,6 +75,8 @@ if [[ -n $PINS ]]; then
   for p in "${pins[@]}"; do
     [[ $p =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "bad pin id '$p'" >&2; exit 2; }
   done
+  twice=$(printf '%s\n' "${pins[@]}" | sort | uniq -d)
+  [[ -z $twice ]] || { echo "pin listed twice: ${twice//$'\n'/ }" >&2; exit 2; }
   goals+=("${pins[@]}")
 fi
 
@@ -102,6 +106,11 @@ fi
 # A fresh bash that activates the conda env and runs the command in sim/: bash -c "$IN_ENV" _ CONDA_SH ENV DIR CMD...
 IN_ENV='source "$1" && conda activate "$2" && cd "$3" && shift 3 && exec "$@"'
 
+# Ctrl+C reaches every process of the walk: rescue_finale.py saves what it walked so far, the console copy (tee)
+# ignores the signal so that it can still write it, and the benchmark stops after that walk
+interrupted=0
+trap 'interrupted=1' INT
+
 echo "== rescue benchmark '$NAME': ${#names[@]} walks of $NUM_ENVS robots (site seeds ${seeds[*]}; goals: default${PINS:+ $PINS})"
 failed=()
 for k in "${!names[@]}"; do
@@ -117,12 +126,17 @@ for k in "${!names[@]}"; do
   fi
   mkdir -p "$ROOT/sim/runs/$name"
   rc=0
-  bash -c "$IN_ENV" _ "$CONDA_SH" "$SIM_ENV" "$ROOT/sim" "${cmd[@]}" 2>&1 | tee "$ROOT/sim/runs/$name/console.log" || rc=$?
+  bash -c "$IN_ENV" _ "$CONDA_SH" "$SIM_ENV" "$ROOT/sim" "${cmd[@]}" 2>&1 |
+    (trap '' INT && exec tee "$ROOT/sim/runs/$name/console.log") || rc=$?
   if [[ ! -f $ROOT/sim/runs/$name/summary.json ]]; then
     echo "== $name FAILED (exit $rc, no summary.json; see sim/runs/$name/console.log)"
     failed+=("$name")
   elif ((rc)); then
     echo "== $name: exit $rc, but it wrote its summary.json (see console.log)"
+  fi
+  if ((interrupted)); then
+    echo "== interrupted (Ctrl+C) during $name: no further walks"
+    break
   fi
 done
 

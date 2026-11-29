@@ -127,7 +127,7 @@ def read_run(run_dir: Path) -> tuple[dict, list[dict]] | None:
         "strict_failures": "; ".join(f"{c} {k}" for k, c in sorted(reasons.items())) or None,
         "falls": int(sum(int(r.get("falls") or 0) for r in robots)),
         "robots_with_falls": sum(bool(r.get("falls")) for r in robots),
-        "falls_after_arrival": sum(int(r["falls_after_arrival"]) for r in robots) if has_strict else None,
+        "falls_after_arrival": sum(int(r.get("falls_after_arrival") or 0) for r in robots) if has_strict else None,
         "time_mean_s": None if t is None else t["mean"],
         "time_min_s": None if t is None else t["min"],
         "time_max_s": None if t is None else t["max"],
@@ -147,7 +147,12 @@ def pooled(k: int, n: int) -> dict | None:
 
 
 def aggregate(rows: list[dict], robots: list[list[dict]]) -> dict:
-    """The benchmark's numbers over all walks; walks without the strict rule are left out of its counts."""
+    """The benchmark's numbers over the walks that ran to the end; walks without the strict rule are left out of its
+    counts. An interrupted walk (Ctrl+C, an error) is listed but not counted: its robots did not get the chance."""
+    stopped = [row["run"] for row in rows if row.get("interrupted")]
+    kept = [(row, rs) for row, rs in zip(rows, robots, strict=True) if not row.get("interrupted")]
+    rows = [row for row, _ in kept]
+    robots = [rs for _, rs in kept]
     every = [r for rs in robots for r in rs]
     arrived = [r for r in every if r["arrived"]]
     strict_rows = [row for row in rows if row["strict"] is not None]
@@ -155,6 +160,7 @@ def aggregate(rows: list[dict], robots: list[list[dict]]) -> dict:
     reasons = Counter(r.get("strict_failure") for r in strict_robots if r.get("strict_failure"))
     return {
         "walks": len(rows),
+        "interrupted_walks": stopped,
         "robots": len(every),
         "arrived": pooled(len(arrived), len(every)),
         "strict": pooled(sum(bool(r["strict_success"]) for r in strict_robots), len(strict_robots)),
@@ -197,7 +203,11 @@ def markdown(rows: list[dict], agg: dict, failed: list[str]) -> str:
     per_walk = agg["strict_per_walk"]
     reasons = ", ".join(f"{c} {k}" for k, c in agg["strict_failures"].items()) or "none"
     summary = [
-        ("Walks", f"{agg['walks']} ({agg['robots']} robots)"),
+        (
+            "Walks",
+            f"{agg['walks']} ({agg['robots']} robots)"
+            + (f"; interrupted, left out: {', '.join(agg['interrupted_walks'])}" if agg["interrupted_walks"] else ""),
+        ),
         ("Arrived", _rate(agg["arrived"])),
         ("Strict successes", _rate(agg["strict"])),
         ("Walks with every robot a strict success", f"{agg['strict_walks_all']} / {agg['strict_walks']}"),
@@ -236,8 +246,9 @@ def markdown(rows: list[dict], agg: dict, failed: list[str]) -> str:
         person = _cell(r["goal"]) + (f" ({r['goal_pose']})" if r["goal_pose"] else "")
         time_cell = "-" if r["time_mean_s"] is None else f"{r['time_min_s']:.1f}-{r['time_max_s']:.1f}"
         stop_cell = "-" if r["stop_mean_m"] is None else f"{r['stop_min_m']:.2f}-{r['stop_max_m']:.2f}"
+        run = r["run"] + (" (interrupted)" if r.get("interrupted") else "")
         lines.append(
-            f"| {r['run']} | {_cell(r['sar_seed'])} | {person} | {_cell(r['planned_length_m'], 1)} | "
+            f"| {run} | {_cell(r['sar_seed'])} | {person} | {_cell(r['planned_length_m'], 1)} | "
             f"{r['arrived']} / {r['robots']} | {strict} | {r['falls']} ({_cell(r['falls_after_arrival'])}) | "
             f"{time_cell} | {stop_cell} | {_cell(r['strict_failures'])} |"
         )
