@@ -43,6 +43,7 @@ MODULES = (
     "test_teaming_follower",
     "test_teaming_online_map",
     "test_teaming_replan",
+    "test_teaming_localization",
     "test_teaming_outcome",
     "test_rescue_aggregate",
     "test_teaming_inputs",
