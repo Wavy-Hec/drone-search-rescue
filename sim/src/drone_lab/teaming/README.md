@@ -53,7 +53,7 @@ python scripts/rescue_finale.py --max_slope 22 --video --out rim                
 python scripts/rescue_finale.py --max_climb 90 --out no_climb_limit                # up as steep as down (23 deg)
 python scripts/rescue_finale.py --sar_seed 3 --video --out site3
 
-# the custom quadruped with sphere feet and its rubble policy, once trained (quadruped/README.md)
+# the custom quadruped with sphere feet and its rubble policy (quadruped/README.md; quadruped/checkpoints/)
 python scripts/rescue_finale.py --robot custom_rubble --num_envs 8 --out finale_rubble_x8
 
 # the Go2 fallback (Newton, the backend its policy was trained on), with your own Go2 rough-terrain checkpoint
@@ -170,7 +170,11 @@ touch the ground, and the 2.x policy fine-tuned on terrain like this site's (slo
 boxes and debris up to 0.18 m) with commands like the follower's, a trunk-height target and a penalty for running
 faster than commanded (`quadruped/README.md`, "Retraining for the rescue finale"). It keeps the planner limits of
 `custom`, so a benchmark of both walks the same routes. Its rescue task respawns it 0.15 m higher than its training
-spawn height (0.65 m above the route), which keeps the hind feet clear of a 23 deg slope.
+spawn height (0.65 m above the route), which keeps the hind feet clear of a 23 deg slope. On the benchmark (sites
+0-4, 32 robots each) it gives 160 / 160 strict successes and no fall, like the 2.x policy (one fall). It also climbs
+what the 2.x policy cannot: without the climb limit (`--max_climb 90`) 160 / 160 and no fall (the 2.x policy:
+135 / 160), and the tour of the demo site whose fourth leg climbs out of the crater at 21.7 deg 256 / 256 and no fall
+(the 2.x policy: 226 / 256, 5 of 32 on that leg).
 
 **Steep ground along the fall line.** Turning on a steep descent is what makes this policy run away downhill. In the
 walk logs on this site (about 8,700 policy steps on ground of 17 deg and steeper), yaw-rate commands below 0.4 rad/s

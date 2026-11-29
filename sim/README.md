@@ -218,7 +218,9 @@ move the textures to a render-only copy of the terrain mesh. The Unitree Go2 wit
 is a fallback (`--robot go2 --checkpoint <its model_*.pt>`, on Newton: that policy flips within about 2 s on PhysX);
 it reached the crater person 4/4. `--robot custom_rubble` walks the custom quadruped with sphere feet and a policy
 retrained (fine-tuned from the 2.x policy) on terrain like this site's
-([`../quadruped/README.md`](../quadruped/README.md)).
+([`../quadruped/README.md`](../quadruped/README.md)): it walks on its feet, falls in 0.5 % of its training task's
+evaluation episodes against 6.2 % for the 2.x policy, and gives 160 / 160 on the benchmark with no fall, also without
+the climb limit, where the 2.x policy gets 135 / 160.
 
 **What the detector did not pin.** The drone's elevation map is the bare terrain (in Isaac Sim the mapping rays hit
 only the terrain mesh), so a tree (trees are never labelled) or an object the detector missed did not exist for the

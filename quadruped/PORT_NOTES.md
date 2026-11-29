@@ -539,10 +539,12 @@ isaaclab train --task Isaac-Velocity-Rough-Depth-Custom-Quad-v0 --num_envs 1024 
    ([5.3](#53-the-native-actuator-path-reads-stale-joint-positions)). The project avoids it by default; return to the
    3.0 default once the joint-state refresh is fixed upstream.
 2. **Feet contact** ([section 6](#6-the-feet-never-touch-the-ground)): `feet_air_time` pays nothing. Fixed in a copy
-   of the asset, `robot_feet.usd`, which the rubble task trains with.
-3. **Falls in play mode**: about 19 % of play-mode episodes end in a fall, the same as the 2.x replay. Fine-tuning
-   or retraining with a base-height reward (as in Isaac Lab 3.0's Go2 task) should reduce the tall-stance thigh
-   contacts. The rubble task retrains with one (trunk 0.55 m above the terrain).
+   of the asset, `robot_feet.usd`, which the rubble task trains with: its policy has a foot on the ground in 0.43 of
+   the steps and a calf in 0.12 (the 2.x policy on that asset: 0.21 and 0.42).
+3. **Falls in play mode**: about 19 % of play-mode episodes end in a fall, the same as the 2.x replay. The rubble
+   policy (README, "Retraining for the rescue finale") falls in 0.5 % of the rubble task's evaluation episodes,
+   against 6.2 % for the 2.x policy there; its base-height reward (0.55 m) did not lower the trunk, which stays at
+   0.68 m.
 4. **Soft default stance**: with zero actions the robot sits down within 0.6 s (kp 60 / kd 1.5 do not hold the
    default crouch), and every reset drops it 0.27 m. A 0.47 m spawn height, a taller default pose or stiffer gains
    would help new training and break parity. The rubble task spawns the robot 0.5-0.7 m up.

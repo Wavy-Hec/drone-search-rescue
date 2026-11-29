@@ -127,15 +127,23 @@ it drives the old one (`--robot custom_rubble`), and changes what the 2.x policy
 
 It runs on Isaac Sim PhysX only, the finale's backend, with the rough task's execution settings. Trained from
 scratch it did not learn to walk: a robot that could not yet stand paid more in penalties per second than the tracking
-terms gave it, so falling at once paid best. Over the first 108 iterations (4,096 envs) the episodes shrank from 59 to
-13 policy steps, every one ending in a fall, and an iteration slowed from 6.4 s to 31 s under the constant resets. With
-a bonus of one point per second alive the task now fine-tunes the converted 2.x policy instead, which walks from the
-first iteration (same network, observations and actions): 1.8 s per iteration at 4,096 envs.
+terms gave it, so falling at once paid best (over the first 108 iterations of 4,096 envs the episodes shrank from 59
+to 13 policy steps, every one ending in a fall). So the task pays one point per second alive and fine-tunes the
+converted 2.x policy, which walks from the first iteration (same network, observations and actions), at 1.8 s per
+iteration with 4,096 envs. `checkpoints/rubble_policy.pt` came from three such runs, 3,700 iterations in all:
+
+1. 700 iterations with Isaac Lab's terrain curriculum, which promotes a robot by how far it ends from its start. Under
+   commands that turn and stand on the spot the robots' mean terrain level fell from 3.5 to 3.1, so the task now
+   moves a robot up when it lasts its episode while tracking the command and down when it falls.
+2. 1,500 iterations with that curriculum: level 6.1 of 9, falls in 2.0 % of the evaluation episodes (below), but the
+   tracking error rose to 0.20 m/s and in the rescue finale the robots drifted off their routes into objects on 4 of
+   the 5 sites (32 / 160 strict successes).
+3. 1,500 iterations with the tracking weights doubled (the task as committed).
 
 ```bash
-# fine-tune the 2.x policy (the iteration count goes on from the checkpoint's), then put the newest checkpoint where
-# the finale's `--robot custom_rubble` looks for it
-isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 2000 --seed 42 \
+# the task as committed, fine-tuned from the 2.x policy (the iteration count goes on from the checkpoint's); then put
+# the newest checkpoint where the finale's `--robot custom_rubble` looks for it
+isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 3700 --seed 42 \
     --run_name finetune --checkpoint "$PWD/checkpoints_2x/height_scanner_model_rslrl5.pt"
 mkdir -p checkpoints
 cp "$(ls -t "$(ls -d logs/rsl_rl/custom_quad_rubble/*_finetune | tail -1)"/model_*.pt | head -1)" checkpoints/rubble_policy.pt
@@ -143,6 +151,23 @@ cp "$(ls -t "$(ls -d logs/rsl_rl/custom_quad_rubble/*_finetune | tail -1)"/model
 python scripts/eval_policy.py --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 128 --episodes 2 \
     --policy checkpoint --checkpoint "$PWD/checkpoints/rubble_policy.pt" --seed 42 --out logs/eval/rubble_s42.json
 ```
+
+**Results** (2026-11-29, RTX 5080; play mode, the protocol of PORT_NOTES.md section 5: 128 envs x 2 episodes, seeds
+42-44, 768 episodes per row):
+
+| Task | Policy | Falls | Tracking error lin / yaw | Foot / calf contact | Trunk height |
+|---|---|---|---|---|---|
+| rubble | 2.x | 48 (6.2 %) | 0.144 m/s / 0.098 rad/s | 0.21 / 0.42 | 0.70 m |
+| rubble | rubble policy | **4 (0.5 %)** | **0.110 m/s** / 0.113 rad/s | **0.43 / 0.12** | 0.68 m |
+| rough (`robot.usd`) | 2.x | 145 (18.9 %) | 0.195 m/s / 0.102 rad/s | 0.00 / 0.54 | 0.69 m |
+| rough (`robot.usd`) | rubble policy | 170 (22.1 %) | 0.210 m/s / 0.136 rad/s | 0.00 / 0.47 | 0.66 m |
+
+On its own task it falls a twelfth as often, tracks the commands more closely and walks on its feet. On the rough task
+it walks `robot.usd`, whose feet cannot touch the ground, under uniform commands it trained little on, and falls a
+little more often than the 2.x policy. The trunk stays tall: the 0.55 m target did not take. In the rescue finale, 32
+robots on each of five sites: 160 / 160 strict successes and no fall (the 2.x policy: 160 / 160, one fall); without
+the planner's climb limit, which keeps the 2.x policy off the crater's 21 deg walls, also 160 / 160 and no fall (the
+2.x policy: 135 / 160).
 
 ## Project structure
 
