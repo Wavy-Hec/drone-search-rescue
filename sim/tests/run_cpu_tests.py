@@ -41,6 +41,7 @@ MODULES = (
     "test_teaming_tour",
     "test_teaming_follower",
     "test_teaming_outcome",
+    "test_rescue_aggregate",
     "test_teaming_inputs",
     "test_teaming_obstacles",
     "test_teaming_task",
