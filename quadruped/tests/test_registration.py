@@ -35,6 +35,12 @@ def test_task_registrations() -> None:
             "skrl_cfg_entry_point": f"{_AGENTS}:skrl_rough_ppo_cfg.yaml",
             "default_agent": "rsl_rl",
         },
+        "Isaac-Velocity-Rubble-Custom-Quad-v0": {
+            "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
+            "env_cfg_entry_point": f"{_CFG}.rubble_env_cfg:CustomQuadRubbleEnvCfg",
+            "rsl_rl_cfg_entry_point": f"{_AGENTS}.rsl_rl_ppo_cfg:CustomQuadRubblePPORunnerCfg",
+            "default_agent": "rsl_rl",
+        },
         "Isaac-Velocity-Rough-Depth-Custom-Quad-v0": {
             "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
             "env_cfg_entry_point": f"{_CFG}.rough_env_depth_cfg:CustomQuadRoughDepthEnvCfg",
@@ -57,5 +63,6 @@ def test_task_registrations() -> None:
         for key, value in expected_values.items():
             if key != "entry_point":
                 assert spec.kwargs[key] == value, (task_id, key)
-    # the depth task has no skrl config (the MLP yaml cannot consume the image group)
-    assert "skrl_cfg_entry_point" not in gym.spec("Isaac-Velocity-Rough-Depth-Custom-Quad-v0").kwargs
+    # the depth task has no skrl config (the MLP yaml cannot consume the image group), nor has the rubble task
+    for task_id in ("Isaac-Velocity-Rough-Depth-Custom-Quad-v0", "Isaac-Velocity-Rubble-Custom-Quad-v0"):
+        assert "skrl_cfg_entry_point" not in gym.spec(task_id).kwargs

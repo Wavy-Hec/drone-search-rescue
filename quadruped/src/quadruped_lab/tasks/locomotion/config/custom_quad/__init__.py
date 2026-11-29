@@ -46,6 +46,19 @@ gym.register(
     },
 )
 
+# Rubble terrain like the rescue finale's SAR site, sphere feet, path-follower-like commands; trained from scratch.
+# Only rsl_rl is registered: the rescue finale loads rsl-rl checkpoints of this runner.
+gym.register(
+    id="Isaac-Velocity-Rubble-Custom-Quad-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.rubble_env_cfg:CustomQuadRubbleEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:CustomQuadRubblePPORunnerCfg",
+        "default_agent": "rsl_rl",
+    },
+)
+
 # EXPERIMENTAL: depth-camera redesign. Only rsl_rl is registered: the 2.x skrl yaml describes an MLP on a flat
 # observation vector and cannot consume the (N, 1, H, W) depth group.
 gym.register(

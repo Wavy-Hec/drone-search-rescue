@@ -313,8 +313,8 @@ measured the problem (`pxr` and `scipy`, no simulator):
 | joint sweep (hip, thigh, calf over their limits, 5° steps) | the foot is its leg's lowest collision point in all 17,844 leg poses with the calf within 85° of vertical; of the 4,656 flatter ones, the steepest where another part is lower has the calf 94.1° from vertical |
 
 The convex hull contains the convex decomposition PhysX builds from the calf mesh, so on Isaac Sim PhysX the
-sphere sticks out at least as far. The 2.x tasks keep `robot.usd`; `CUSTOM_QUAD_FEET_CFG` is the robot on
-`robot_feet.usd` for new training. Newton cannot import it as it is (the other colliders keep `robot.usd`'s layout).
+sphere sticks out at least as far. The 2.x tasks keep `robot.usd`; the rubble task trains with `robot_feet.usd`
+(`CUSTOM_QUAD_FEET_CFG`). Newton cannot import it as it is (the other colliders keep `robot.usd`'s layout).
 
 ## 7. Newton backend
 
@@ -538,19 +538,19 @@ isaaclab train --task Isaac-Velocity-Rough-Depth-Custom-Quad-v0 --num_envs 1024 
 1. **Native actuator path on Isaac Sim PhysX** (Isaac Lab 3.0): stale joint positions in the DC-motor PD
    ([5.3](#53-the-native-actuator-path-reads-stale-joint-positions)). The project avoids it by default; return to the
    3.0 default once the joint-state refresh is fixed upstream.
-2. **Feet contact** ([section 6](#6-the-feet-never-touch-the-ground)): `feet_air_time` pays nothing. Fixed for new
-   training in a copy of the asset, `robot_feet.usd` (`CUSTOM_QUAD_FEET_CFG`).
+2. **Feet contact** ([section 6](#6-the-feet-never-touch-the-ground)): `feet_air_time` pays nothing. Fixed in a copy
+   of the asset, `robot_feet.usd`, which the rubble task trains with.
 3. **Falls in play mode**: about 19 % of play-mode episodes end in a fall, the same as the 2.x replay. Fine-tuning
    or retraining with a base-height reward (as in Isaac Lab 3.0's Go2 task) should reduce the tall-stance thigh
-   contacts.
+   contacts. The rubble task retrains with one (trunk 0.55 m above the terrain).
 4. **Soft default stance**: with zero actions the robot sits down within 0.6 s (kp 60 / kd 1.5 do not hold the
    default crouch), and every reset drops it 0.27 m. A 0.47 m spawn height, a taller default pose or stiffer gains
-   would help new training and break parity.
+   would help new training and break parity. The rubble task spawns the robot 0.5-0.7 m up.
 5. **Joint speed**: the asset's solver velocity limit of 10 rad/s, not the motor's 21 rad/s torque-speed curve, bounds
-   the joint speed; `joint_velocity_limit=21.0` on the actuator lifts it for new training.
+   the joint speed; `joint_velocity_limit=21.0` on the actuator lifts it for new training (the rubble task does).
 6. **Height-scan refresh** (Isaac Lab, 2.x and 3.0 alike): with `update_period=0.02` and float32 sensor timestamps,
    the scanner skips every other refresh after about 16 s of an episode. Kept for parity; `update_period=0.0` costs
-   no extra ray casts with lazy sensor updates.
+   no extra ray casts with lazy sensor updates (the rubble task uses it).
 7. **Newton**: the 2.x policy tracks worse on Newton (reward 1.285 vs 1.491), Newton training is not
    bit-reproducible, and kit-less runs print no `INFO` records.
 8. **skrl yamls** still use skrl 1.x keys, which skrl 2.x renames with a warning on every run (`lambda` →

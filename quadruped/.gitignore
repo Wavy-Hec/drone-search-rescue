@@ -18,3 +18,4 @@ pyrightconfig.json
 
 # `isaaclab play` writes exported/policy.pt + policy.onnx (and videos/) next to the loaded checkpoint
 checkpoints_2x/exported/
+checkpoints/exported/

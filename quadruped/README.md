@@ -13,8 +13,9 @@ stairs (follow-cam on one of 32 robots).</em></p>
 
 ## Highlights
 
-* **Three tasks** on the Isaac Lab 3.0 velocity base: rough terrain with a 187-ray height scan, flat ground, and an
-  experimental depth-camera task with a CNN actor.
+* **Four tasks** on the Isaac Lab 3.0 velocity base: rough terrain with a 187-ray height scan, flat ground, an
+  experimental depth-camera task with a CNN actor, and a rubble task that retrains the height-scan policy for the
+  rescue finale, on a copy of the robot whose feet touch the ground.
 * **The 2.x policy, converted** from rsl-rl 3.x to the rsl-rl 5.5 checkpoint format with bit-identical actions,
   values and TorchScript export.
 * **Walking parity, measured.** Two execution changes in Isaac Lab 3.0 cost the converted policy a quarter of its
@@ -45,6 +46,7 @@ differences behind these numbers and the full validation are in [PORT_NOTES.md](
 | `Isaac-Velocity-Rough-Custom-Quad-v0` | 48 proprioceptive + 187 height-scan values | rsl-rl (MLP), skrl | converted 2.x policy, validated |
 | `Isaac-Velocity-Flat-Custom-Quad-v0` | 48 proprioceptive values | rsl-rl (MLP), skrl | trains; no 2.x checkpoint |
 | `Isaac-Velocity-Rough-Depth-Custom-Quad-v0` | 48 proprioceptive values + 64x48 depth image | rsl-rl (CNN) | experimental, train from scratch |
+| `Isaac-Velocity-Rubble-Custom-Quad-v0` | 48 proprioceptive + 187 height-scan values | rsl-rl (MLP) | for the rescue finale: sphere feet, rubble terrain; train from scratch |
 
 `isaaclab play` applies each task's play mode itself, so there are no separate `-Play` task IDs.
 
@@ -56,7 +58,7 @@ Run everything from this folder.
 ```bash
 git lfs pull                            # the robot USD files are Git LFS objects
 python -m pip install --no-deps -e .    # registers the tasks with the isaaclab CLI (Isaac Lab is already installed)
-isaaclab list_envs                      # the three Custom-Quad tasks
+isaaclab list_envs                      # the four Custom-Quad tasks
 ```
 
 The policies are release assets: `../scripts/download_assets.sh` puts them in `checkpoints_2x/` (see
@@ -108,6 +110,38 @@ display. Training with 1024 envs needs about 4 GB of GPU memory on Isaac Sim Phy
   layout on both backends.
 * `physics=physx` is aliased to Isaac Sim PhysX, so headless training and windowed play never switch backends.
 
+## Retraining for the rescue finale
+
+The rescue finale ([`../sim/src/drone_lab/teaming/README.md`](../sim/src/drone_lab/teaming/README.md)) walks the
+converted 2.x policy across the drone mission's disaster site. `Isaac-Velocity-Rubble-Custom-Quad-v0` trains the same
+network from scratch for that job. It keeps the rough task's 235 observations, so the finale can drive the new policy
+as it drives the old one, and changes what the 2.x policy does wrong there:
+
+| The 2.x policy | The rubble task |
+|---|---|
+| walks on its calves: the feet never touch the ground ([PORT_NOTES.md](PORT_NOTES.md), section 6) | `robot_feet.usd`: 4 cm sphere feet that stick out of the calf tips; feet air time on them; calf and hip contacts penalized |
+| walks tall on nearly straight legs (trunk 0.69 m up), and 94 % of its falls are thigh contacts | trunk height target of 0.55 m above the terrain; half the torque penalty |
+| runs away downhill when it turns on descents of 17° and steeper | slopes and pits up to 28° with turns on them; a penalty for running faster than commanded |
+| trained on Isaac Lab's rough terrain with uniform commands in every direction | terrain like the SAR site (rubble, slopes, boxes and debris up to 0.18 m, few stairs); commands like the path follower's: mostly 0.3-0.7 m/s forward, turns on the spot, standing still |
+| every reset drops it 0.27 m; the asset caps the joints at 10 rad/s | spawned 0.5-0.7 m up; joint speed bounded by the motor's 21 rad/s torque-speed curve |
+
+It runs on Isaac Sim PhysX only, the finale's backend, with the rough task's execution settings, for 4,000 iterations
+of 4,096 envs (393 M env steps). The rough task trains at 28-32 k env-steps/s with 1,024 envs on an idle RTX 5080
+and the Go2 rough task at 61 k with 4,096 envs, so a 4,096-env iteration of this task should take 1.6-3.5 s and the
+run 2-4 h; the smoke test prints the actual iteration time.
+
+```bash
+# smoke test: 10 iterations (iteration time, GPU memory, and Episode_Reward/feet_air_time is no longer 0)
+isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 10 --run_name smoke
+# train, then keep the last checkpoint as checkpoints/rubble_policy.pt
+isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --seed 42 --run_name scratch
+mkdir -p checkpoints
+cp "$(ls -d logs/rsl_rl/custom_quad_rubble/*_scratch | tail -1)/model_3999.pt" checkpoints/rubble_policy.pt
+# measure it like section 5 of PORT_NOTES.md; the same with the 2.x checkpoint, and on the rough task, compares them
+python scripts/eval_policy.py --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 128 --episodes 2 \
+    --policy checkpoint --checkpoint "$PWD/checkpoints/rubble_policy.pt" --seed 42 --out logs/eval/rubble_s42.json
+```
+
 ## Project structure
 
 ```
@@ -115,10 +149,12 @@ src/quadruped_lab/
   assets/custom_quad.py                    robot config: DC motors, PhysX and Newton variants
   assets/data/robots/custom_quad/          robot.usd (+ configuration/), robot_feb23.usd; generated: robot_newton.usd,
                                            robot_feet.usd
+  tasks/locomotion/mdp/                    mixed velocity command (modes like the path follower's), overspeed penalty
   tasks/locomotion/config/custom_quad/
     __init__.py                            task registration
     rough_env_cfg.py, flat_env_cfg.py      height-scan rough task and flat task; robot and actuator presets per backend
     rough_env_depth_cfg.py                 experimental depth-camera task
+    rubble_env_cfg.py                      rubble task for the rescue finale: sphere feet, terrain like the SAR site
     agents/                                rsl-rl 5.5 runners (MLP; CNN for depth) and skrl configs
 scripts/
   eval_policy.py                           play-mode metrics for a policy (GPU)
@@ -130,6 +166,7 @@ scripts/
   depth_camera_study.py                    depth-camera self-occlusion and ground coverage (CPU ray cast)
   list_envs.py                             the template's wrapper for isaaclab list_envs
 checkpoints_2x/                            the 2.x policy and the converted one (release assets)
+checkpoints/                               the rubble policy, once trained (rubble_policy.pt)
 docs/media/                                README media
 tests/                                     CPU tests (no Isaac Sim launch)
   data/                                    excerpt of an --info run log for the joint-order check test
@@ -142,6 +179,7 @@ PORT_NOTES.md                              engineering notes: port, measurements
 |---|---|
 | `checkpoints_2x/height_scanner_model_rslrl5.pt` | the rough-terrain policy in rsl-rl 5.5 format (use this one) |
 | `checkpoints_2x/height_scanner_model.pt` | the original Isaac Lab 2.x checkpoint (rsl-rl 3.x, iteration 13,900) |
+| `checkpoints/rubble_policy.pt` | the rubble task's policy (rsl-rl 5.5), written by the commands of [Retraining for the rescue finale](#retraining-for-the-rescue-finale); not published yet |
 
 `../scripts/download_assets.sh` downloads both from the repository's releases. The 2.x depth checkpoint is not
 published: its input matches no recorded camera config (see PORT_NOTES.md).
