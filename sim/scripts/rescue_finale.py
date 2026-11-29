@@ -159,6 +159,13 @@ plan_g.add_argument(
     help="Pose of a person whose pin has none (sets the footprint radius; on the plain terrain also the pose).",
 )
 plan_g.add_argument("--max_slope", type=float, default=None, help="Steepest walkable slope [deg] (robot default).")
+plan_g.add_argument(
+    "--max_climb",
+    type=float,
+    default=None,
+    help="Steepest slope the robot may walk up [deg]; steeper ground only down or across (robot default; at or "
+    "above --max_slope: the same limit both ways).",
+)
 plan_g.add_argument("--max_step", type=float, default=None, help="Highest walkable step [m] (robot default).")
 plan_g.add_argument("--max_roughness", type=float, default=None, help="Roughest ground [m RMS] (robot default).")
 plan_g.add_argument("--robot_radius", type=float, default=None, help="Clearance of the robot centre [m].")
@@ -294,6 +301,7 @@ LEG_OPTIONS = {
     "--max_goal_snap": "max_goal_snap",
     "--person_pose": "person_pose",
     "--max_slope": "max_slope",
+    "--max_climb": "max_climb",
     "--max_step": "max_step",
     "--max_roughness": "max_roughness",
     "--robot_radius": "robot_radius",
@@ -378,6 +386,7 @@ def traversability_cfg(profile: RobotProfile) -> TraversabilityCfg:
     a = args_cli
     overrides = {
         "max_slope_deg": a.max_slope,
+        "max_climb_deg": a.max_climb,
         "max_step_m": a.max_step,
         "max_roughness_m": a.max_roughness,
         "robot_radius_m": a.robot_radius,
@@ -720,10 +729,21 @@ def build_tour(run_dir: Path, profile: RobotProfile) -> int:
         return 2
     chosen = reachable[: a.tour] if a.tour else reachable
     tour = plan_tour(tmap, start, [p.xy for p in chosen], max_goal_snap_m=a.max_goal_snap)
+    if not tour.success:
+        log(f"no tour: {tour.message}")
+        return 2
     visited = [chosen[i] for i in tour.order]
+    stranded = [chosen[i] for i in tour.stranded]
+    for person in stranded:
+        log(
+            f"left out {person.label} {person.id} at {person.xy.round(2).tolist()}: no visiting order takes them in "
+            "with the others (the robot could not walk back out of where one of them has it stop)"
+        )
     speed = profile.cruise_speed
     log(
-        f"tour ({time.time() - t0:.2f} s): {len(visited)} of {len(people)} people ({len(unreachable)} not reachable), "
+        f"tour ({time.time() - t0:.2f} s): {len(visited)} of {len(people)} people ({len(unreachable)} not reachable"
+        + (f", {len(stranded)} left out" if stranded else "")
+        + "), "
         f"order {tour.method}: {tour.length_m:.1f} m, cost {tour.cost:.1f}, about {tour.length_m / speed:.0f} s of "
         f"walking at {speed:g} m/s"
     )
@@ -756,6 +776,8 @@ def build_tour(run_dir: Path, profile: RobotProfile) -> int:
     src_label = site["src_label"]
     if unreachable:
         src_label += f"  |  {len(unreachable)} of the {len(people)} people not reachable"
+    if stranded:
+        src_label += f"  |  {len(stranded)} left out (no way back up)"
     plot_tour(tmap, tour, run_dir / "tour.png", pins=pins, source=src_label, theme=a.theme, robot=profile.name)
     tour_json = {
         "created": datetime.now().isoformat(timespec="seconds"),
@@ -774,6 +796,7 @@ def build_tour(run_dir: Path, profile: RobotProfile) -> int:
         "max_people": a.tour or None,
         "order": [p.id for p in visited],
         "unreachable": [p.id for p in unreachable],
+        "stranded": [p.id for p in stranded],
         "method": tour.method,
         "length_m": round(tour.length_m, 3),
         "cost": round(tour.cost, 3),

@@ -4,7 +4,10 @@
   cost of the two cells, plus the mean cross-slope cost of the two cells in the move's direction when the map has
   one (``TraversabilityCfg.w_cross_slope``); diagonal moves may not cut the corner of a lethal cell. Without
   corner cutting, two free cells are connected exactly when they are 4-connected, which is what
-  :func:`reachable_mask` uses.
+  :func:`reachable_mask` uses. With a climb limit (``TraversabilityCfg.max_climb_deg``) the graph is directed: a
+  move may not rise more steeply than the limit along its direction in any cell it touches (both cells, and for a
+  diagonal the two cells it squeezes past), so a slope may be walked down but not straight up;
+  :func:`reachable_cells` then follows the moves one by one.
 * **A*:** octile-distance heuristic scaled by the cheapest cell cost, which is admissible and consistent, so the
   returned path is optimal on the graph (the tests check it against Dijkstra).
 * **Snapping:** a start or goal on a lethal cell (inside an inflated obstacle, e.g. the person the robot is sent
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import heapq
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -124,6 +128,43 @@ class PlanResult:
 
 
 # ------------------------------------------------------------------------------------------------------ A*
+MOVE_DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1))
+"""The 8 moves of the grid graph as ``(dx, dy)`` in cells, in the order of the ``no_climb`` masks of :func:`astar`."""
+
+
+def no_climb_masks(tmap: TraversabilityMap) -> np.ndarray | None:
+    """The ``(8, ny, nx)`` masks of the moves (:data:`MOVE_DIRECTIONS`) a cell does not allow because they would
+    rise more steeply than the climb limit; None when the map has no climb limit."""
+    if not tmap.climb_limited:
+        return None
+    return np.stack([tmap.no_climb(*(np.array(d, dtype=float) / math.hypot(*d))) for d in MOVE_DIRECTIONS])
+
+
+def _padded_moves(w: int) -> tuple[tuple, tuple]:
+    """The moves on the padded flat grid of row width ``w``: axis moves ``(offset, direction-cost axis, move)``
+    and diagonal moves ``(offset, squeezed offset 1, squeezed offset 2, direction-cost axis, move)``, where
+    ``move`` indexes :data:`MOVE_DIRECTIONS` (the order of :func:`no_climb_masks`)."""
+    axis = ((1, 0, 0), (-1, 0, 1), (w, 1, 2), (-w, 1, 3))
+    diag = ((w + 1, w, 1, 2, 4), (w - 1, w, -1, 3, 5), (-w + 1, -w, 1, 3, 6), (-w - 1, -w, -1, 2, 7))
+    return axis, diag
+
+
+def _padded_no_climb(no_climb: np.ndarray | None, shape: tuple[int, int], w: int) -> list[list[bool]] | None:
+    """``no_climb`` (8, ny, nx) as 8 flat lists over the padded grid (the padding ring allows every move)."""
+    if no_climb is None:
+        return None
+    ny, nx = shape
+    no_climb = np.asarray(no_climb, dtype=bool)
+    if no_climb.shape != (8, ny, nx):
+        raise ValueError(f"no_climb must have shape (8, {ny}, {nx}), not {no_climb.shape}")
+    out = []
+    for layer in no_climb:
+        pad = np.zeros((ny + 2, w), dtype=bool)
+        pad[1:-1, 1:-1] = layer
+        out.append(pad.ravel().tolist())
+    return out
+
+
 def astar(
     cost: np.ndarray,
     start: tuple[int, int],
@@ -132,6 +173,7 @@ def astar(
     resolution: float = 1.0,
     heuristic_weight: float = 1.0,
     direction_cost: np.ndarray | None = None,
+    no_climb: np.ndarray | None = None,
 ) -> tuple[np.ndarray, float, int]:
     """Cost-weighted 8-connected A* from ``start`` to ``goal`` (cells ``(iy, ix)``).
 
@@ -145,6 +187,9 @@ def astar(
             axis, the y axis, the (1, 1) diagonal and the (1, -1) diagonal, either way (e.g.
             :meth:`~drone_lab.teaming.traversability.TraversabilityMap.cross_slope_cost`); a move adds
             ``length * (extra[u] + extra[v]) / 2`` for its direction. The heuristic stays admissible.
+        no_climb: Optional ``(8, ny, nx)`` masks, one per move of :data:`MOVE_DIRECTIONS`
+            (:func:`no_climb_masks`): a move is not allowed when any cell it touches (both cells, and for a diagonal
+            the two cells it squeezes past) has it masked. This makes the graph directed.
 
     Returns:
         ``(path (K, 2) int cells from start to goal, path cost, nodes expanded)``; an empty path and ``inf`` when
@@ -188,12 +233,10 @@ def astar(
             pad[1:-1, 1:-1] = np.nan_to_num(layer, nan=0.0, posinf=0.0)
             extra.append(pad.ravel().tolist())
 
+    nc = _padded_no_climb(no_climb, (ny, nx), w)
     half_axis = 0.5 * resolution
     half_diag = 0.5 * SQRT2 * resolution
-    # (offset, axis of direction_cost)
-    axis_moves = ((1, 0), (-1, 0), (w, 1), (-w, 1))
-    # diagonal move, the two axis neighbours it squeezes past, axis of direction_cost
-    diag_moves = ((w + 1, w, 1, 2), (w - 1, w, -1, 3), (-w + 1, -w, 1, 3), (-w - 1, -w, -1, 2))
+    axis_moves, diag_moves = _padded_moves(w)
     gr, gc = divmod(g, w)
     k_diag = SQRT2 - 2.0
 
@@ -221,9 +264,11 @@ def astar(
         if u == g:
             break
         cu = c[u]
-        for d, k in axis_moves:
+        for d, k, m in axis_moves:
             v = u + d
             if not free[v] or closed[v]:
+                continue
+            if nc is not None and (nc[m][u] or nc[m][v]):
                 continue
             e = extra[k]
             ng = gs + half_axis * (cu + c[v] + e[u] + e[v])
@@ -231,10 +276,14 @@ def astar(
                 g_score[v] = ng
                 parent[v] = u
                 push(heap, (ng + h(v), ng, v))
-        for d, a1, a2, k in diag_moves:
+        for d, a1, a2, k, m in diag_moves:
             v = u + d
             if not free[v] or closed[v] or not free[u + a1] or not free[u + a2]:
                 continue
+            if nc is not None:
+                blocked = nc[m]
+                if blocked[u] or blocked[v] or blocked[u + a1] or blocked[u + a2]:
+                    continue
             e = extra[k]
             ng = gs + half_diag * (cu + c[v] + e[u] + e[v])
             if ng < g_score[v]:
@@ -261,6 +310,50 @@ def reachable_mask(cost: np.ndarray, start: tuple[int, int]) -> np.ndarray:
         return np.zeros_like(free)
     labels, _ = ndimage.label(free, structure=np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]]))
     return labels == labels[int(start[0]), int(start[1])]
+
+
+def reachable_cells(cost: np.ndarray, start: tuple[int, int], no_climb: np.ndarray | None = None) -> np.ndarray:
+    """Free cells reachable from ``start`` with the moves of :func:`astar`.
+
+    Without ``no_climb`` every move works both ways and this is :func:`reachable_mask`. With it (the masks of
+    :func:`no_climb_masks`) a cell may be reachable down a slope with no way back up, so the moves are followed one
+    by one (breadth-first), with exactly the rules of :func:`astar`.
+    """
+    if no_climb is None:
+        return reachable_mask(cost, start)
+    cost = np.asarray(cost, dtype=float)
+    ny, nx = cost.shape
+    sy, sx = int(start[0]), int(start[1])
+    if not np.isfinite(cost[sy, sx]):
+        return np.zeros((ny, nx), dtype=bool)
+    w = nx + 2
+    padded = np.zeros((ny + 2, w), dtype=bool)
+    padded[1:-1, 1:-1] = np.isfinite(cost)
+    free = padded.ravel().tolist()
+    nc = _padded_no_climb(no_climb, (ny, nx), w)
+    axis_moves, diag_moves = _padded_moves(w)
+    seen = bytearray(len(free))
+    s = (sy + 1) * w + (sx + 1)
+    seen[s] = 1
+    queue = deque([s])
+    while queue:
+        u = queue.popleft()
+        for d, _, m in axis_moves:
+            v = u + d
+            if free[v] and not seen[v] and not (nc[m][u] or nc[m][v]):
+                seen[v] = 1
+                queue.append(v)
+        for d, a1, a2, _, m in diag_moves:
+            v = u + d
+            if not free[v] or seen[v] or not free[u + a1] or not free[u + a2]:
+                continue
+            blocked = nc[m]
+            if blocked[u] or blocked[v] or blocked[u + a1] or blocked[u + a2]:
+                continue
+            seen[v] = 1
+            queue.append(v)
+    out = np.frombuffer(bytes(seen), dtype=np.uint8).reshape(ny + 2, w)[1:-1, 1:-1]
+    return out.astype(bool)
 
 
 def snap_to_free(allowed: np.ndarray, cell: tuple[int, int]) -> tuple[tuple[int, int] | None, float]:
@@ -320,7 +413,7 @@ def _densify(xy: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
 
 def path_cost(tmap: TraversabilityMap, xy: np.ndarray) -> float:
     """Cost integrated along a polyline (nearest-cell cost x length, plus the cross-slope cost in the direction of
-    each step); ``inf`` if it touches a lethal cell or leaves the grid."""
+    each step); ``inf`` if it touches a lethal cell, leaves the grid or rises more steeply than the climb limit."""
     p, wts = _densify(xy, 0.25 * tmap.grid.resolution)
     if len(p) == 0:
         return math.inf
@@ -328,6 +421,14 @@ def path_cost(tmap: TraversabilityMap, xy: np.ndarray) -> float:
     if not np.all(np.isfinite(c)):
         return math.inf
     total = float(np.sum(c * wts))
+    if tmap.climb_limited and len(p) > 1:
+        # the rule of the graph's moves, applied to each piece of the polyline at both of its ends
+        d = np.diff(p, axis=0)
+        length = np.linalg.norm(d, axis=1)
+        ok = length > 1e-12
+        u = d[ok] / length[ok, None]
+        if np.any(tmap.no_climb_at(p[:-1][ok], u)) or np.any(tmap.no_climb_at(p[1:][ok], u)):
+            return math.inf
     if tmap.cfg.w_cross_slope > 0.0 and len(p) > 1:
         d = np.diff(p, axis=0)
         length = np.linalg.norm(d, axis=1)
@@ -472,7 +573,8 @@ def plan_path(
         )
         res.failure = "start_blocked"
         return res
-    reach = reachable_mask(tmap.cost, start_cell)
+    no_climb = no_climb_masks(tmap)
+    reach = reachable_cells(tmap.cost, start_cell, no_climb)
     goal_cell, d_goal = snap_to_free(reach, (iy[1], ix[1]))
     sx, sy = tmap.cell_to_world(start_cell[0], start_cell[1])
     res.start_snapped_xy = np.array([float(sx), float(sy)])
@@ -503,6 +605,7 @@ def plan_path(
         resolution=grid.resolution,
         heuristic_weight=heuristic_weight,
         direction_cost=direction_cost,
+        no_climb=no_climb,
     )
     res.expanded = expanded
     if len(cells) == 0:  # cannot happen when the goal is in the start's component; kept as a guard

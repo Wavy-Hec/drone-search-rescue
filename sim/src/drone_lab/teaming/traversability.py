@@ -28,7 +28,9 @@ so flat open ground costs 1 per metre and the planner pays extra for every degre
 of step it takes. Lethal cells cost ``inf``. With ``w_cross_slope`` the cost also depends on the direction of
 travel: a move pays ``w_cross_slope (cross_slope/max_slope)^2`` per metre for the slope *across* its direction
 (:meth:`TraversabilityMap.cross_slope_cost`), so the planner prefers to go straight up or down steep ground and
-to turn where it is flat.
+to turn where it is flat. With ``max_climb_deg`` below ``max_slope_deg`` the robot may walk down ground it cannot
+walk up: a move that rises more steeply than ``max_climb_deg`` along its direction is not allowed
+(:meth:`TraversabilityMap.no_climb`).
 
 Arrays are ``(ny, nx)`` with row ``iy`` = y index (the :class:`drone_lab.mapping.GridSpec` convention).
 """
@@ -67,6 +69,13 @@ class TraversabilityCfg:
     max_slope_deg: float = 22.0
     """Steepest plane slope the robot may walk on [deg] (the Go2 rough-terrain curriculum tops out at 0.4 rise/run,
     i.e. 21.8 deg; today's policy got about half-way up the curriculum)."""
+
+    max_climb_deg: float | None = None
+    """Steepest climb along the direction of travel [deg] (None: no separate limit, :attr:`max_slope_deg` both
+    ways). Below :attr:`max_slope_deg` it makes the map direction-dependent: a move may not rise more steeply than
+    this (the plane-fit gradient along the move), while it may go down or across steeper ground, or up it at an
+    angle at a gentler grade (where the cross-slope cost makes it pay). A robot that can go down what it cannot
+    climb may reach places it cannot leave, so the planner checks reachability move by move."""
 
     max_step_m: float = 0.12
     """Highest ledge the robot may step on or off [m] (the Go2 stairs curriculum tops out at 0.12 m)."""
@@ -193,6 +202,35 @@ class TraversabilityMap:
         gx = self.sample(self.gradient[0], xy)
         gy = self.sample(self.gradient[1], xy)
         return self._cross_term(gx, gy, u[:, 0], u[:, 1])
+
+    # ----------------------------------------------------------------------------------------------- climbing
+    @property
+    def climb_limited(self) -> bool:
+        """True when :attr:`TraversabilityCfg.max_climb_deg` limits climbing below the slope limit."""
+        c = self.cfg
+        return c.max_climb_deg is not None and c.max_climb_deg < c.max_slope_deg and self.gradient is not None
+
+    def no_climb(self, ux: float, uy: float) -> np.ndarray:
+        """Cells where a move in the direction ``(ux, uy)`` (unit vector) is not allowed because it would rise more
+        steeply than :attr:`TraversabilityCfg.max_climb_deg`; all False without a climb limit. Unknown gradients
+        count as level here (unknown cells are lethal or costed elsewhere)."""
+        if not self.climb_limited:
+            return np.zeros(self.grid.shape, dtype=bool)
+        return self._no_climb(self.gradient[0], self.gradient[1], float(ux), float(uy))
+
+    def no_climb_at(self, xy: np.ndarray, directions: np.ndarray) -> np.ndarray:
+        """:meth:`no_climb` at world points ``xy`` (N, 2) (nearest cell) for unit ``directions`` (N, 2)."""
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        if not self.climb_limited:
+            return np.zeros(len(xy), dtype=bool)
+        u = np.asarray(directions, dtype=float).reshape(-1, 2)
+        gx = self.sample(self.gradient[0], xy)
+        gy = self.sample(self.gradient[1], xy)
+        return self._no_climb(gx, gy, u[:, 0], u[:, 1])
+
+    def _no_climb(self, gx, gy, ux, uy) -> np.ndarray:
+        rise = np.nan_to_num(gx, nan=0.0) * ux + np.nan_to_num(gy, nan=0.0) * uy
+        return rise > math.tan(math.radians(self.cfg.max_climb_deg))
 
     # ---------------------------------------------------------------------------------------------- queries
     def world_to_cell(self, x: ArrayLike, y: ArrayLike) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

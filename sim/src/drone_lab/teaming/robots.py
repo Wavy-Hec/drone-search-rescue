@@ -68,9 +68,14 @@ CUSTOM_QUAD = RobotProfile(
     # 23 deg: the crater walls of the demo site fitted over half the body length; steeper walls are left out, since
     # the policy drifts downhill when it walks across them slowly. Turning on a steep descent makes it run away
     # downhill (yaw-rate commands of 0.4 rad/s or more on 17 deg and steeper: speed above 1.2 m/s in 5-74 % of the
-    # cases, under 0.4 rad/s almost never), so the cross-slope term keeps routes on the fall line there
+    # cases, under 0.4 rad/s almost never), so the cross-slope term keeps routes on the fall line there.
+    # Climbing is weaker than descending: routes that rose at 21.2 and 21.7 deg along the route (plane fit) out of
+    # the crater got 12 of their 64 robots out, the others stalling on the wall; up its walls at an angle (17.5
+    # and 18 deg) 49 of 64; while every robot arrived on the routes that rose at most 14.1 deg, and robots went
+    # down the crater walls at 22 deg. 15 deg: just above what every robot climbed
     traversability=TraversabilityCfg(
         max_slope_deg=23.0,
+        max_climb_deg=15.0,
         max_step_m=0.15,
         max_roughness_m=0.05,
         footprint_radius_m=0.45,

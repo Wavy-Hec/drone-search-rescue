@@ -8,6 +8,8 @@
 * **Order:** the open route that begins at the start, visits every stop once and does not return, with the smallest
   total cost. Up to :data:`HELD_KARP_MAX_GOALS` goals the order is exact (dynamic programming over the sets of
   visited stops, Held-Karp); above that it is a nearest-neighbour order improved by 2-opt (not always the best).
+  With a climb limit some stops may be places the robot can walk into but not out of; when no order visits them
+  all, the tour takes the cheapest order over the largest set of stops it can finish, and the rest are *stranded*.
 * **Legs:** the ``plan_path`` route from each stop to the next goal.
 
 World points are ``(x, y)`` [m]. numpy + scipy only.
@@ -52,7 +54,10 @@ class TourResult:
     order: list[int] = field(default_factory=list)
     """Indices into :attr:`goals_xy` of the reachable goals, in visiting order."""
     unreachable: list[int] = field(default_factory=list)
-    """Indices into :attr:`goals_xy` of the goals that are left out."""
+    """Indices into :attr:`goals_xy` of the goals that are left out because the start cannot reach them."""
+    stranded: list[int] = field(default_factory=list)
+    """Indices into :attr:`goals_xy` of goals the start can reach but no visiting order can take in together with
+    the others (only with a climb limit: the robot cannot leave the place where one of them would have it stop)."""
     legs: list[PlanResult] = field(default_factory=list)
     """``legs[k]`` leads from the previous stop (the start for ``k = 0``) to the goal ``order[k]``."""
     method: str = ""
@@ -85,7 +90,7 @@ class TourResult:
             return [round(float(v), 4) for v in np.asarray(a).ravel()[:2]]
 
         legs = []
-        for goal, leg in zip(self.order, self.legs, strict=True):
+        for goal, leg in zip(self.order, self.legs, strict=False):  # a failed tour stops at the leg without a route
             legs.append(
                 {
                     "goal": int(goal),
@@ -104,6 +109,7 @@ class TourResult:
             "start_xy": pt(self.start_xy),
             "order": [int(i) for i in self.order],
             "unreachable": [int(i) for i in self.unreachable],
+            "stranded": [int(i) for i in self.stranded],
             "length_m": round(self.length_m, 3),
             "cost": round(self.cost, 3),
             "legs": legs,
@@ -124,11 +130,14 @@ def held_karp_order(cost: np.ndarray) -> list[int]:
     a shorter one (the set without ``j``, ending at some ``i``) plus the step ``i -> j``, so the sets are filled in
     from small to large.
 
+    When no route through every node has a finite cost (a node the route cannot leave, ``inf`` onwards, is only
+    allowed last), it returns the cheapest route over the largest set of nodes that has one.
+
     Args:
         cost: ``(n + 1, n + 1)`` costs between the nodes; node 0 is the start.
 
     Returns:
-        The nodes ``1 .. n`` in visiting order.
+        The nodes in visiting order: all of ``1 .. n``, or the largest set with a finite route.
     """
     n = len(cost) - 1
     if n == 0:
@@ -151,8 +160,11 @@ def held_karp_order(cost: np.ndarray) -> list[int]:
                 if so_far + c[i][j] < best[visited | bit][j]:
                     best[visited | bit][j] = so_far + c[i][j]
                     previous[visited | bit][j] = i
-    visited = (1 << n) - 1
-    last = min(range(1, n + 1), key=lambda j: best[visited][j])
+    visited, last = (1 << n) - 1, min(range(1, n + 1), key=lambda j: best[(1 << n) - 1][j])
+    if not math.isfinite(best[visited][last]):
+        # the largest sets first, the cheapest route among them
+        ends = [(bin(m).count("1"), -best[m][j], m, j) for m in range(1, 1 << n) for j in range(1, n + 1)]
+        size, neg_cost, visited, last = max(e for e in ends if math.isfinite(e[1]))
     order = []
     while last != 0:
         order.append(last)
@@ -162,12 +174,16 @@ def held_karp_order(cost: np.ndarray) -> list[int]:
 
 
 def nearest_neighbour_order(cost: np.ndarray) -> list[int]:
-    """From node 0, always go on to the cheapest node not visited yet. Returns the nodes ``1 .. n`` in that order."""
+    """From node 0, always go on to the cheapest node not visited yet. Returns the nodes ``1 .. n`` in that order,
+    or the nodes up to the first one from which no node left has a finite cost."""
     left = list(range(1, len(cost)))
     order = []
     here = 0
     while left:
-        here = min(left, key=lambda j: cost[here, j])
+        nxt = min(left, key=lambda j: cost[here, j])
+        if not math.isfinite(cost[here, nxt]):
+            break
+        here = nxt
         left.remove(here)
         order.append(here)
     return order
@@ -224,15 +240,23 @@ def plan_tour(
         return tour
 
     # costs between the stops; node 0 is the start, node k + 1 the stop of the goal reachable[k]. A move costs the
-    # same in both directions, so each pair is planned once
+    # same in both directions, so each pair is planned once, unless the map limits climbing: then a stop may be
+    # reachable downhill without the way back (inf), and each direction is planned on its own
     stops = [first[i].goal_snapped_xy for i in reachable]
     n = len(stops)
+    at_stop = 0.5 * tmap.grid.resolution  # a stop is a cell centre: a route between stops must end on it
     cost = np.zeros((n + 1, n + 1))
     for k, i in enumerate(reachable):
         cost[0, k + 1] = cost[k + 1, 0] = first[i].graph_cost
     for a in range(n):
         for b in range(a + 1, n):
-            cost[a + 1, b + 1] = cost[b + 1, a + 1] = plan_path(tmap, stops[a], stops[b], smooth=False).graph_cost
+            ab = plan_path(tmap, stops[a], stops[b], max_goal_snap_m=at_stop, smooth=False)
+            cost[a + 1, b + 1] = ab.graph_cost if ab.success else math.inf
+            if tmap.climb_limited:
+                ba = plan_path(tmap, stops[b], stops[a], max_goal_snap_m=at_stop, smooth=False)
+                cost[b + 1, a + 1] = ba.graph_cost if ba.success else math.inf
+            else:
+                cost[b + 1, a + 1] = cost[a + 1, b + 1]
 
     if n <= HELD_KARP_MAX_GOALS:
         nodes = held_karp_order(cost)
@@ -240,18 +264,34 @@ def plan_tour(
     else:
         nodes = two_opt(cost, nearest_neighbour_order(cost))
         tour.method = "nearest_neighbour_2opt"
+    if not nodes or not math.isfinite(route_cost(cost, [0, *nodes])):
+        tour.message = "no visiting order has a route"  # cannot happen: every stop is reachable from the start
+        return tour
     tour.order = [reachable[node - 1] for node in nodes]
+    tour.stranded = [reachable[node - 1] for node in range(1, n + 1) if node not in nodes]
 
-    # the legs: from each stop to the next goal, which snaps to the same stop as from the start (the free cells
-    # reachable from a stop are those reachable from the start)
+    # the legs: from each stop to the next goal's stop, the one the costs were planned to. Without a climb limit it
+    # is also where the goal would snap to from the previous stop (the free cells reachable from a stop are those
+    # reachable from the start); with one, the cells reachable from a stop may differ, and snapping again could end
+    # the leg somewhere the next leg cannot leave. Each leg is reported against its goal.
     here = start_xy
-    for i in tour.order:
-        leg = plan_path(tmap, here, goals_xy[i], max_goal_snap_m=max_goal_snap_m, spacing=spacing)
+    for node, i in zip(nodes, tour.order, strict=True):
+        leg = plan_path(tmap, here, stops[node - 1], max_goal_snap_m=at_stop, spacing=spacing)
+        leg.goal_xy = goals_xy[i].copy()
+        if leg.success:
+            leg.goal_snap_m = float(np.linalg.norm(leg.goal_snapped_xy - goals_xy[i]))
         tour.legs.append(leg)
+        if not leg.success:
+            break
         here = leg.goal_snapped_xy
-    tour.success = all(leg.success for leg in tour.legs)
-    tour.message = (
-        f"tour past {n} of {len(goals_xy)} goals ({tour.method}): {tour.length_m:.1f} m, cost {tour.cost:.1f}"
-        + (f"; {len(tour.unreachable)} unreachable" if tour.unreachable else "")
-    )
+    tour.success = len(tour.legs) == len(tour.order) and all(leg.success for leg in tour.legs)
+    if tour.success:
+        tour.message = (
+            f"tour past {len(tour.order)} of {len(goals_xy)} goals ({tour.method}): {tour.length_m:.1f} m, cost "
+            f"{tour.cost:.1f}"
+            + (f"; {len(tour.unreachable)} unreachable" if tour.unreachable else "")
+            + (f"; {len(tour.stranded)} stranded (no way back out after one of them)" if tour.stranded else "")
+        )
+    else:
+        tour.message = f"leg {len(tour.legs)} has no route: {tour.legs[-1].message}"
     return tour
