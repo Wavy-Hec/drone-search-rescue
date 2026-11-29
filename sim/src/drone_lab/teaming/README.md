@@ -18,6 +18,10 @@ pins (people, props) ┴─► slope / step / roughness ─► cost-weighted 8-c
                          = cost map (inf = no-go)
 ```
 
+While it walks, the robot can also sense for itself (`--replan`, `--localize`, both off by default): a range sensor
+of its own and a map of what it sees, a new route when the one ahead is blocked, and a pose estimate from drifting
+odometry matched against the drone's map. See [The robot's own sensing](#the-robots-own-sensing).
+
 ## Run it
 
 From the project folder, in the conda env `env_isaaclab`:
@@ -62,6 +66,11 @@ CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --tour --out tour
 CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --tour 4 --out tour4
 CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --report ../gcs/runs/<mission> --tour --out tour_drone
 bash runs/tour/tour_legs.sh --video     # walk the legs one after another; options go to every leg (runs/tour_leg<k>/)
+
+# the robot's own sensing: map what it sees and plan again when the route is blocked; steer by a pose estimate
+python scripts/rescue_finale.py --report ../gcs/runs/<mission> --no_surface_obstacles --replan --num_envs 32 --out own_map
+python scripts/rescue_finale.py --report ../gcs/runs/<mission> --goal_pin <id> --localize --num_envs 32 --out own_pose
+python scripts/rescue_finale.py --report ../gcs/runs/<mission> --localize odometry --num_envs 32 --out dead_reckoning
 ```
 
 Outputs in `runs/<out>/`: `plan.png` (elevation + traversability cost with the route), `plan.json` (route, pins,
@@ -349,6 +358,78 @@ height scan) are those of the training task, so the checkpoints drive the robots
 
 After a fall the robot respawns where it fell, a little behind (`--retries`, default 2); falls are counted.
 
+## The robot's own sensing
+
+The plan above uses the drone's map alone, and in the simulator the robot steers by its exact pose. Two options of
+`rescue_finale.py` make it sense for itself. Both are off by default, and without them the walk runs exactly as
+before.
+
+**What the robot sees.** The policy's height scanner (187 rays over 1.6 m x 1.0 m under the trunk, cast down from
+20 m above it, turning with the robot's heading) ray-casts `/World/ground` only, and Isaac Lab's ray caster reads one
+mesh, the first under that prim: the terrain. It never sees a crate, the forklift, a barrel, a person or a tree, so it
+cannot find what the drone's map missed. `--replan` gives the robot a second sensor
+(`tasks/rescue/rescue_env_cfg.py`, `add_mapping_sensor`) and leaves the policy and its height scanner as they are:
+Isaac Lab 3.0's multi-mesh ray caster with a lidar pattern, 24 rings from 40 deg down to 10 deg up and a ray every
+1.5 deg all around (5760 rays, 8 m long), on the trunk 0.15 m up and kept level, cast against the terrain and every
+object of the site. Each object is a target of its own (its prim under `/World/sar/objects`), so its meshes are read
+once and serve every robot. A tree is its trunk only: its branches are point-instanced, and the ray caster would put
+the instancer's single prototype branch at the tree's foot. Trees and people have no colliders, so a robot can walk
+through them in the simulator; it sees them all the same.
+
+**Its map** (`online_map.py`). Every 0.2 s the hits within 6 m go into the planning grid: per cell the number of
+hits, the lowest, the highest and their sum. A cell with at least 2 hits is seen; it is an obstacle when its highest
+hit stands more than `--obstacle_height` (0.2 m) above the drone's elevation, which is the bare terrain (where the
+drone map knows nothing, above the cell's own lowest hit): the surface map's test, with the robot's hits as the
+surface. Where the robot has seen a cell, its view wins. An obstacle cell of the surface map that it saw open is open
+again, and a seen open cell takes the mean of the robot's hits as its height where the drone map knows nothing or the
+two differ by more than 0.1 m. Closer than that the drone's height stays: it averages the whole cell, while a few
+hits sample one side of it, and on the crater wall, where routes run within a degree of the 23 deg limit, that is
+enough to tip the fitted slope over it. Pins stay. The cost map follows without a full recomputation:
+`IncrementalTraversability` (`traversability.py`) recomputes the terrain features in a window around the changed
+cells (a change reaches `terrain_reach_cells` cells, 4 for the custom quadruped: two hole-filling iterations and the
+plane fit over 2 cells; the window is the changed cells grown by twice that, its inner part is kept), then the
+clearance (a distance transform of the whole grid) and the cost where anything changed. It gives the same map as
+`compute_traversability` on the new inputs (a test compares every layer after random changes).
+
+**A new route** (`replan.py`). After every map update the robot checks the next 6 m of its route: a point on a no-go
+cell (an obstacle it found, or ground steeper than the drone saw), or a stretch that costs 50 % more than when it was
+planned. After two such checks in a row (one odd update does not throw a route away), at least 2 s after its last
+plan and not over the last metre, it plans again with A* from where it thinks it is to the person, with the first
+plan's snapping (start up to 2 m, goal up to `--max_goal_snap`). A route that got cheaper is kept, and so is the old
+route when the new plan fails. The path follower takes the new route from its start (`PathFollowCommand.set_route`),
+and a fall respawns the robot on the route it was following.
+
+**Where it is** (`localization.py`, `--localize`). The robot's odometry is its true velocity (horizontal, in its
+yaw-aligned frame) with a drift of its own: speeds about 3 % off and a gyroscope bias of about 0.003 rad/s (0.2 deg/s;
+both standard deviations over robots), plus noise on every sample (0.05 m/s, 0.02 rad/s). `--odometry_drift F` scales
+all of it. An extended Kalman filter over (x, y, yaw, gyroscope bias) integrates it and, every 0.4 s, matches the last
+5 height scans (40 points each of the policy's own scan, placed relative to each other by odometry) against the
+drone's elevation map: a correlative search over (dx, dy, dyaw) within three standard deviations of the prediction
+(0.3-1.5 m, 1.5-6 deg), coarse (9 x 9 x 5 poses) then fine, every pose scored by the mean squared height difference
+once the mean is removed (each difference capped at 0.2 m). The scores weigh the poses like likelihoods; the match is
+their weighted mean and its covariance their spread, which sets how far the filter follows it. Over the few seconds of
+a patch the heights of the scans are taken relative to each other from the simulator (what vertical odometry would
+give); the absolute height is never used. Height matching sees shape only: on the flat border, and on any plane, it
+says nothing, and the filter keeps the odometry. A match is skipped below 2 cm of relief around the patch's best-fit
+plane, with more than 30 % of the patch off the map, or when it lands on the edge of the window (which then grows);
+along a straight edge only the position across it is corrected. `--localize odometry` steers by the odometry alone,
+for comparison. The path follower steers by the estimate, the robot's map takes the hits where the robot thinks they
+are, and a respawn restarts the estimate at the true pose (a fall in the field would not move the robot).
+
+**Outputs.** With either option, `sensing.png` (robot 0: its map at the end with the cells it found blocked, the
+first plan and every new route, where it walked, and with `--localize` where it thought it walked and the error over
+time) and, per robot in `summary.json`: `replans`, `replan_events` (time, reason, where, how far ahead the route was
+blocked, the new length), `final_route_length_m`, `mapped_obstacle_cells` (cells it found blocked that the drone's map
+had open: no terrain limit, no pin, no surface obstacle), `cleared_obstacle_cells`, `map_cells_seen` and
+`localization` (mean, 95th percentile, largest and final position error, heading errors, the matches by outcome);
+the totals and settings under `sensing`. With `--localize`, `walk.csv` has the columns `est_x`, `est_y`, `est_yaw`.
+Every walk on the dressed site, with or without the options, also reports how close each robot came to the site's
+objects: `closest_object` and `closest_object_m` (from the robot's centre to the object's footprint; a tree counts by
+its trunk, a 0.2 m circle) and `objects_touched` (closer than 0.25 m, about half the robot's width), and in all
+`robots_touching_objects`. Trees and people have no colliders, so this is what counts walking into them.
+
+Tested on the CPU (below); no walk has used the options yet.
+
 ## Tests
 
 ```bash
@@ -379,5 +460,24 @@ and matplotlib; their CLI tests need Isaac Lab and skip without it. The plan mod
 `tests/test_teaming_climb.py`: the climb limit on synthetic ramps, two lanes and walled basins reached through a steep
 trench (down but not up, a diagonal climb refused below and allowed above its grade, the detour over the gentle lane,
 the smoothed path, the directed reachability against A*, tours that end in a dead end or strand one of two).
-`tests/test_teaming_outcome.py`: the strict success rule. `tests/test_rescue_aggregate.py`: the benchmark table
+`tests/test_teaming_outcome.py`: the strict success rule and the closest object. `tests/test_rescue_aggregate.py`: the benchmark table
 against hand-computed numbers (Wilson interval, pooled counts, older summaries, single-robot summaries).
+
+The robot's own sensing, on synthetic worlds (`tests/_world.py`: terrain as a function, boxes on it, a ray-marched
+range sensor, the height scanner, a kinematic robot with a velocity lag):
+`tests/test_teaming_traversability.py` also checks the windowed update against a full computation (planes, ledges,
+noise, holes, footprints and obstacles; random changes, the grid's edges included; three robot settings).
+`tests/test_teaming_online_map.py`: the statistics of a cell, the obstacle test, the robot's view against the drone's.
+`tests/test_teaming_replan.py`: the cost along a route, the triggers (the horizon, the cost threshold, checks in a
+row, the least time between plans, the final approach, a failed plan), and a robot that maps with its range sensor
+and goes around a box the drone's map does not have (through it without `--replan`); the same on the demo site's
+real terrain and objects, where the route to person_01 brushes the trunk of a tree no pin marks (the detector never
+labels trees): the robot sees the trunk 5 m ahead and passes 0.6 m from it (needs Isaac Lab's terrain generator).
+`tests/test_teaming_localization.py`: the drift model and the prediction, one match on bumpy ground, flat and
+unknown ground and a plane (odometry kept), a ledge (fixed across it, not along it), a match outside the window, and
+the closed loop on a 22 m curve: bounded with the map while the odometry drifts, the odometry exactly on flat ground.
+`tests/test_teaming_onboard.py`: the per-robot bundle (restarts, the hits placed by the estimate, the schedule, the
+summaries), both options at once in closed loop (bumpy ground, a box on the route), and `plot_sensing`.
+`tests/test_teaming_task.py` also checks the range sensor's config (targets, pattern, the policy's inputs untouched)
+and the path-following command on a stand-in environment (the plain followers without new routes, a new route, the
+pose source, respawns).

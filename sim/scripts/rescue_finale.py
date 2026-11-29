@@ -19,10 +19,16 @@
    rough-terrain policy on Newton (the fallback). The rescue task puts the robot on the same seeded terrain and SAR
    site and replaces its velocity command with pure pursuit on the route. After a fall the robot respawns where it
    fell (up to ``--retries`` times).
-4. **Outputs** (``runs/<out>/``): ``plan.png``, ``plan.json``, ``walk.csv``, ``walk.png``, ``summary.json`` /
-   ``summary.txt`` (success, time, path lengths, falls, ...), and with ``--video`` ``rescue.mp4``: a title card
-   with the plan, the follow-cam walk with a minimap and a HUD, and an end card with the result; plus
-   ``rescue_share.mp4``, a ~5x smaller copy for sharing.
+4. **The robot's own sensing** (off unless asked for): ``--replan`` gives the robot a range sensor of its own (the
+   policy's height scanner sees only the terrain) and a map of what it sees, fused with the drone's; when the route
+   ahead gets blocked, it plans again from where it is. ``--localize`` makes the follower (and the map) use a pose
+   estimate instead of the simulator's true pose: odometry with drift, corrected by matching the height scan
+   against the drone's elevation map (``--localize odometry``: odometry alone). See ``drone_lab.teaming.onboard``.
+5. **Outputs** (``runs/<out>/``): ``plan.png``, ``plan.json``, ``walk.csv``, ``walk.png``, ``summary.json`` /
+   ``summary.txt`` (success, time, path lengths, falls, the closest object, ...), and with ``--video``
+   ``rescue.mp4``: a title card with the plan, the follow-cam walk with a minimap and a HUD, and an end card with
+   the result; plus ``rescue_share.mp4``, a ~5x smaller copy for sharing. With ``--replan`` / ``--localize`` also
+   ``sensing.png`` (robot 0's own map, its new routes, its pose error) and their results in the summary.
 
 Examples (env_isaaclab, from the project root)::
 
@@ -32,6 +38,7 @@ Examples (env_isaaclab, from the project root)::
     python scripts/rescue_finale.py --num_envs 8 --out finale_x8                # 8 robots at once: success rate
     python scripts/rescue_finale.py --report <drone_gcs report dir> --video     # plan on the drone's map + pins
     python scripts/rescue_finale.py --robot go2 --video --out finale_go2       # the Go2 fallback (Newton)
+    python scripts/rescue_finale.py --report <report> --replan --localize       # its own map, route and pose
 
 Trailing ``key=value`` tokens are Hydra overrides of the task config, e.g.
 ``env.commands.base_velocity.lookahead_m=1.0``.
@@ -230,6 +237,30 @@ walk_g.add_argument(
     help="Robots walking the same route at once (small spawn jitter; the video follows robot 0).",
 )
 walk_g.add_argument("--seed", type=int, default=0, help="Environment seed.")
+sense_g = parser.add_argument_group("the robot's own sensing (walk only; off by default)")
+sense_g.add_argument(
+    "--replan",
+    action="store_true",
+    help="Map with the robot's own range sensor (a sensor of its own on the trunk; the policy is unchanged) and plan "
+    "again from where it is when what it sees blocks the route ahead.",
+)
+sense_g.add_argument(
+    "--localize",
+    nargs="?",
+    const="map",
+    default=None,
+    choices=("map", "odometry"),
+    help="Steer (and map) by a pose estimate instead of the true pose: odometry with drift, corrected by matching the "
+    "height scan against the drone's elevation map ('map', the default), or odometry alone ('odometry').",
+)
+sense_g.add_argument(
+    "--odometry_drift",
+    type=float,
+    default=1.0,
+    metavar="F",
+    help="Scale of the odometry's drift with --localize (1: speeds about 3 %% off and a gyroscope bias of about "
+    "0.2 deg/s per robot, plus noise; 0: perfect odometry).",
+)
 vid_g = parser.add_argument_group("video")
 vid_g.add_argument("--video", dest="record_video", action="store_true", help="Record runs/<out>/rescue.mp4.")
 vid_g.add_argument("--camera", choices=("follow", "overview"), default="follow", help="Video camera.")
@@ -271,7 +302,14 @@ from drone_lab.teaming.inputs import (
     surface_obstacles,
     survey_site_bounds,
 )
-from drone_lab.teaming.outcome import falls_after, strict_success
+from drone_lab.teaming.outcome import (
+    CONTACT_DISTANCE_M,
+    closest_approach,
+    contacts,
+    falls_after,
+    object_outlines,
+    strict_success,
+)
 from drone_lab.teaming.planner import PlanResult, plan_path
 from drone_lab.teaming.tour import TourResult, plan_tour
 from drone_lab.teaming.traversability import Footprint, TraversabilityCfg, TraversabilityMap, compute_traversability
@@ -337,6 +375,24 @@ def robot_profile() -> RobotProfile:
         physics=args_cli.physics_backend or base.physics,
         cruise_speed=args_cli.speed if args_cli.speed is not None else base.cruise_speed,
         lookahead_m=args_cli.lookahead if args_cli.lookahead is not None else base.lookahead_m,
+    )
+
+
+def onboard_cfg():
+    """What the robots sense for themselves in the walk, from the command line (``--replan``, ``--localize``)."""
+    from drone_lab.teaming.localization import OdometryDriftCfg
+    from drone_lab.teaming.onboard import OnboardCfg
+    from drone_lab.teaming.online_map import RobotMapCfg
+    from drone_lab.teaming.replan import ReplanCfg
+
+    a = args_cli
+    return OnboardCfg(
+        replan=a.replan,
+        localize=a.localize,
+        map=RobotMapCfg(obstacle_height_m=a.obstacle_height),
+        replanning=ReplanCfg(max_goal_snap_m=a.max_goal_snap),
+        drift=OdometryDriftCfg().scaled(a.odometry_drift),
+        seed=a.seed,
     )
 
 
@@ -423,9 +479,11 @@ def load_map_and_pins() -> dict:
 
     # the dressed site: what the simulator spawns, the robot's start and the truth to check the drone's pins against
     site_pins: list[Pin] = []
+    site_objects: list[dict] = []
     home = None
     if not a.plain_terrain:
         gt = site_ground_truth(a.sar_seed)
+        site_objects = list(gt["objects"])
         site_pins = pins_from_data(gt["objects"], source=f"SAR site seed {a.sar_seed}")
         home = np.array([gt["home"]["x"], gt["home"]["y"]], dtype=float)
         counts = {k: v for k, v in gt["counts"].items() if v}
@@ -503,6 +561,7 @@ def load_map_and_pins() -> dict:
         "obstacles": obstacles,
         "apron_cells": apron_cells,
         "site_pins": site_pins,
+        "site_objects": site_objects,
         "pins": pins,
         "pins_source": pins_source,
         "drone_pins": drone_pins,
@@ -560,7 +619,8 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
     people = [p for p in pins if p.label == "person"]  # a tour gives all of them a goal's footprint
     for goal_pin in candidates:
         sized = people if a.tour_footprints else [goal_pin]
-        tmap = compute_traversability(z, grid, tcfg, footprints=goal_footprints(pins, sized), obstacles=obstacles)
+        footprints = goal_footprints(pins, sized)
+        tmap = compute_traversability(z, grid, tcfg, footprints=footprints, obstacles=obstacles)
         plan: PlanResult = plan_path(tmap, start, goal_pin.xy, max_goal_snap_m=a.max_goal_snap)
         if plan.success:
             break
@@ -635,9 +695,15 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
         "goal_pin": goal_pin,
         "goal_check": goal_check,
         "true_people": true_people,
+        "site_objects": site["site_objects"],
         "start": start,
         "mode": mode,
         "source": src_label,
+        # what the plan was made from: a robot that maps on its own starts from the same map
+        "elevation": z,
+        "obstacles": obstacles,
+        "footprints": footprints,
+        "traversability_cfg": tcfg,
     }
 
 
@@ -857,6 +923,11 @@ def configure_env(env_cfg, ctx: dict, profile: RobotProfile, max_time: float) ->
         env_cfg.scene.sar_site.spawn.seed = args_cli.sar_seed
     else:
         add_sar_site(env_cfg, args_cli.sar_seed)
+    if args_cli.replan:
+        from drone_lab.tasks.rescue.rescue_env_cfg import add_mapping_sensor
+
+        # the terrain and every object the simulator spawns (no object on the plain terrain)
+        add_mapping_sensor(env_cfg, ctx["site_objects"])
     if args_cli.record_video:
         from isaaclab_visualizers.kit import KitVisualizerCfg
 
@@ -1157,6 +1228,147 @@ def nearest_true_person(true_people: list[Pin], xy: np.ndarray) -> tuple[str, fl
     return p.id, float(np.linalg.norm(p.xy - xy))
 
 
+# ------------------------------------------------------------------------------------------ own sensing
+def start_sensing(ctx: dict, base, term, robot):
+    """The robots' own sensing for the walk (``--replan`` / ``--localize``): the onboard state of every robot, the
+    range sensor (with ``--replan``), the height scanner (with ``--localize map``); with a pose estimate, the path
+    followers steer by it from the first step on.
+
+    Returns:
+        ``(OnboardSensing, range sensor or None, height scanner or None)``.
+    """
+    from drone_lab.tasks.rescue.rescue_env_cfg import MAPPING_SENSOR
+    from drone_lab.teaming.onboard import OnboardSensing
+
+    plan: PlanResult = ctx["plan"]
+    sensing = OnboardSensing(
+        onboard_cfg(),
+        grid=ctx["tmap"].grid,
+        elevation=ctx["elevation"],
+        traversability_cfg=ctx["traversability_cfg"],
+        footprints=ctx["footprints"],
+        obstacles=ctx["obstacles"],
+        route_xy=plan.path_xy,
+        goal_xy=ctx["goal_pin"].xy,
+        num_robots=base.num_envs,
+        step_dt=base.step_dt,
+    )
+    mapper = base.scene[MAPPING_SENSOR] if args_cli.replan else None
+    scanner = base.scene["height_scanner"] if args_cli.localize == "map" else None
+    if sensing.localizing:
+
+        def follower_pose(xy: np.ndarray, yaw: np.ndarray, restarted: np.ndarray):
+            # called by the command term every step, after the physics: the velocities of that same moment
+            velocity = robot.data.root_lin_vel_w.torch[:, :2].detach().cpu().numpy()
+            yaw_rate = robot.data.root_ang_vel_w.torch[:, 2].detach().cpu().numpy()
+            return sensing.follower_pose(xy, yaw, restarted, velocity, yaw_rate)
+
+        term.pose_source = follower_pose
+    c = sensing.cfg
+    parts = []
+    if c.replan:
+        targets = len(mapper.cfg.mesh_prim_paths)
+        parts.append(
+            f"range sensor of {mapper.num_rays} rays against {targets} meshes (the terrain and {targets - 1} objects), "
+            f"mapped every {c.map_period_s:g} s within {c.map.max_range_m:g} m, obstacles above "
+            f"{c.map.obstacle_height_m:g} m, a new route when the next {c.replanning.horizon_m:g} m are blocked"
+        )
+    if c.localize:
+        parts.append(
+            f"pose from odometry (drift x{args_cli.odometry_drift:g})"
+            + (f", matched against the drone's map every {c.scan_period_s:g} s" if c.localize == "map" else " alone")
+        )
+    log("own sensing: " + "; ".join(parts))
+    return sensing, mapper, scanner
+
+
+def log_first_scan(sensing, hits: np.ndarray) -> None:
+    """What robot 0's range sensor saw first (a check that the sensor sees the ground and the objects)."""
+    r = sensing.robots[0]
+    hit = np.all(np.isfinite(hits[0]), axis=1)
+    log(
+        f"first scan of robot 0: {int(hit.sum())} of {hit.size} rays hit within the sensor's range; its map: "
+        f"{int(r.map.seen.sum())} cells seen, {int(r.map.robot_obstacles().sum())} with something standing on them"
+    )
+
+
+def feed_sensing(sensing, step: int, t: float, pos, yaw, term, mapper, scanner, finished) -> list[int]:
+    """Hand this step's sensor data to the robots' onboard sensing and give the new routes to the command term.
+    Returns the envs that got a new route."""
+    hits = scan = None
+    if mapper is not None and sensing.due_map(step):
+        hits = mapper.data.ray_hits_w.torch.detach().cpu().numpy()
+    if scanner is not None and sensing.due_scan(step):
+        scan = scanner.data.ray_hits_w.torch.detach().cpu().numpy()
+    if hits is None and scan is None:
+        return []
+    new_routes = sensing.observe(
+        t, pos[:, :2], yaw, progress=term.progress_s.copy(), active=~finished, map_hits=hits, height_scan=scan
+    )
+    for e, route in new_routes.items():
+        term.set_route(e, route)
+        event = sensing.robots[e].replanner.events[-1]
+        ahead = f" {event.blocked_at_m:.1f} m ahead" if event.blocked_at_m is not None else ""
+        log(
+            f"robot {e} planned again at t={t:.1f} s at ({event.xy[0]:.1f}, {event.xy[1]:.1f}): route {event.reason}"
+            f"{ahead}; new route {event.length_m:.1f} m"
+        )
+    if step == 0 and hits is not None:
+        log_first_scan(sensing, hits)
+    return list(new_routes)
+
+
+def sensor_description(mapper, scanner, sensing) -> dict:
+    """The robots' own sensors, for the summary."""
+    out = {}
+    if mapper is not None:
+        out["range_sensor"] = {
+            "rays": int(mapper.num_rays),
+            "targets": len(mapper.cfg.mesh_prim_paths),
+            "max_distance_m": float(mapper.cfg.max_distance),
+            "map_every_steps": sensing.map_every,
+        }
+    if scanner is not None:
+        out["height_scanner"] = {"rays": int(scanner.num_rays), "match_every_steps": sensing.scan_every}
+    return out
+
+
+def plot_robot_sensing(ctx: dict, run_dir: Path, sensing, rows0: list, summary: dict, profile: RobotProfile) -> None:
+    """``sensing.png``: robot 0's own map at the end, its new routes, where it walked (and thought it walked)."""
+    from drone_lab.teaming.plots import plot_sensing
+
+    r = sensing.robots[0]
+    walked = np.array([[row[2], row[3]] for row in rows0]).reshape(-1, 2)
+    estimated = errors = None
+    if sensing.localizing:
+        estimated = np.array([[row[18], row[19]] for row in rows0]).reshape(-1, 2)
+        last = rows0[-1][0] if rows0 else 0.0
+        errors = np.array([e for e in r.errors if e[0] <= last + 1e-9]).reshape(-1, 3)
+    found = r.map.found_cells(sensing.open_cells) if r.map is not None else None
+    bits = []
+    if r.replanner is not None:
+        bits.append(f"{r.replanner.replans} new route(s), {int(found.sum())} cells found blocked")
+    if sensing.localizing:
+        loc = summary.get("localization") or {}
+        bits.append(f"pose error {loc.get('error_mean_m')} m on average, {loc.get('error_max_m')} m at most")
+    plot_sensing(
+        sensing.traversability(0) or ctx["tmap"],
+        ctx["plan"],
+        run_dir / "sensing.png",
+        walked_xy=walked,
+        routes=r.routes,
+        found=found,
+        estimated_xy=estimated,
+        errors=errors,
+        pins=ctx["pins"],
+        goal_pin=ctx["goal_pin"],
+        title=f"{profile.name}, robot 0: " + "; ".join(bits),
+        subtitle=f"{ctx['source']}  |  outcome: {summary.get('outcome')}"
+        + ("" if summary.get("strict_success") is None else f", strict success {summary['strict_success']}"),
+        theme=args_cli.theme,
+    )
+
+
 def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
     import gymnasium as gym
     import torch
@@ -1197,6 +1409,10 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
         n = base.num_envs
         step_dt = base.step_dt
         print(str(term), flush=True)
+        sensing = mapper = scanner = None
+        if args_cli.replan or args_cli.localize:
+            sensing, mapper, scanner = start_sensing(ctx, base, term, robot)
+        localizing = sensing is not None and sensing.localizing
 
         writer = viz = cam = overlay = None
         fps = args_cli.video_fps
@@ -1264,7 +1480,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                             out_of_retries = len(falls[e]) > args_cli.retries
                             log(
                                 f"robot {e} fell at t={t:.1f} s at ({prev_pos[e, 0]:.1f}, {prev_pos[e, 1]:.1f}), "
-                                f"progress {best_progress[e]:.1f} / {term.path_length:.1f} m, cause {causes}"
+                                f"progress {best_progress[e]:.1f} / {term.routes[e].length:.1f} m, cause {causes}"
                                 + (" -> out of retries" if out_of_retries else " -> respawn")
                             )
                             if out_of_retries:
@@ -1300,10 +1516,19 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                                 float(np.linalg.norm(pos[e, :2] - term.person_xy)), len(falls[e]), term.modes[e],
                             )
                         )  # fmt: skip
+                        if localizing:  # where the robot thought it was
+                            rows[-1] += (
+                                float(term.follow_xy[e, 0]),
+                                float(term.follow_xy[e, 1]),
+                                float(term.follow_yaw[e]),
+                            )
                         if not np.isnan(reached_t[e]) and t - reached_t[e] >= args_cli.hold:
                             held[e] = True
                             finished[e] = True
                     prev_pos = pos.copy()
+                    if sensing is not None:
+                        for e in feed_sensing(sensing, step, t, pos, yaw, term, mapper, scanner, finished):
+                            best_progress[e], best_progress_t[e] = 0.0, t  # progress counts on the new route
                     if not np.isnan(reached_t[0]):
                         status_text = f"Reached the person in {reached_t[0]:.1f} s"
                     elif failed[0]:
@@ -1335,10 +1560,15 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                             writer = None
                     if step % 250 == 0:
                         log(
-                            f"t={t:6.1f} s  progress {term.progress_s[0]:5.1f}/{term.path_length:.1f} m  "
+                            f"t={t:6.1f} s  progress {term.progress_s[0]:5.1f}/{term.routes[0].length:.1f} m  "
                             f"to go {term.distance_to_goal[0]:5.1f} m  cmd ({cmd[0, 0]:+.2f}, {cmd[0, 1]:+.2f}, "
                             f"{cmd[0, 2]:+.2f})  mode {term.modes[0]}  falls {len(falls[0])}  "
-                            f"wall {time.time() - t_wall:.0f} s"
+                            + (
+                                f"pose error {np.hypot(*(term.follow_xy[0] - pos[0, :2])):.2f} m  "
+                                if localizing
+                                else ""
+                            )
+                            + f"wall {time.time() - t_wall:.0f} s"
                         )
                     if finished.all():
                         break
@@ -1362,12 +1592,15 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             "t", "env", "x", "y", "z", "yaw", "vx_b", "vy_b", "wz_b", "cmd_vx", "cmd_vy", "cmd_wz", "progress_m",
             "cross_track_m", "dist_goal_m", "dist_person_m", "falls", "mode",
         ]  # fmt: skip
+        if localizing:
+            cols += ["est_x", "est_y", "est_yaw"]
         with open(run_dir / "walk.csv", "w") as fh:
             fh.write(",".join(cols) + "\n")
             for r in rows:
                 fh.write(",".join(f"{v:.4f}" if isinstance(v, float | np.floating) else str(v) for v in r) + "\n")
         # the people the simulator spawned: the site's, or on the plain terrain the one placed at the goal
         real_people = ctx["true_people"] or ([goal] if args_cli.plain_terrain else [])
+        outlines = object_outlines(ctx["site_objects"])  # what a robot can run into (none on the plain terrain)
         envs = []
         for e in range(n):
             er = [r for r in rows if r[1] == e]
@@ -1382,6 +1615,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             true_person = nearest_true_person(ctx["true_people"], xy[-1]) if len(xy) else None
             rescued = nearest_true_person(real_people, xy[-1]) if len(xy) else None
             fall_times = [f[0] for f in falls[e]]
+            closest, closest_m = closest_approach(xy, outlines)
             strict, strict_reason = strict_success(
                 float(reached_t[e]),
                 fall_times,
@@ -1415,8 +1649,13 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                     "cross_track_max_m": round(float(np.max(ct)), 3) if len(ct) else None,
                     "mean_speed_mps": round(float(np.mean(spd)), 3) if len(spd) else None,
                     "min_clearance_m": round(float(np.nanmin(clear)), 3) if len(clear) else None,
+                    "closest_object": closest,
+                    "closest_object_m": round(closest_m, 3) if closest is not None else None,
+                    "objects_touched": contacts(xy, outlines, CONTACT_DISTANCE_M),
                 }
             )
+            if sensing is not None:  # what the robot sensed, up to its last step in the walk
+                envs[-1].update(sensing.robot_summary(e, until_t=er[-1][0] if er else None))
         e0 = envs[0]
         reached = [e for e in envs if e["success"]]
         summary = {
@@ -1432,6 +1671,8 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             "hold_s": args_cli.hold,
             "sar_seed": None if args_cli.plain_terrain else args_cli.sar_seed,
             "falls_total": int(sum(e["falls"] for e in envs)),
+            "contact_distance_m": CONTACT_DISTANCE_M if outlines else None,
+            "robots_touching_objects": int(sum(bool(e["objects_touched"]) for e in envs)),
             "time_s_reached": [e["time_s"] for e in reached] if n > 1 else None,
             "envs": envs if n > 1 else None,
             "person_xy": [round(goal.x, 3), round(goal.y, 3)],
@@ -1454,6 +1695,9 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             "created": datetime.now().isoformat(timespec="seconds"),
             "command": " ".join(sys.argv),
         }
+        if sensing is not None:
+            until = [next((r[0] for r in reversed(rows) if r[1] == e), None) for e in range(n)]
+            summary["sensing"] = {**sensing.summary(until), "sensor": sensor_description(mapper, scanner, sensing)}
         if args_cli.record_video:
             summary["video"] = {
                 "file": "rescue.mp4",
@@ -1494,6 +1738,12 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             log(f"wrote {run_dir / 'walk.png'}")
         except Exception as exc:
             log(f"WARNING: walk figure failed ({exc})")
+        if sensing is not None:
+            try:
+                plot_robot_sensing(ctx, run_dir, sensing, [r for r in rows if r[1] == 0], summary, profile)
+                log(f"wrote {run_dir / 'sensing.png'}")
+            except Exception as exc:  # a figure must not cost the walk's results
+                log(f"WARNING: sensing figure failed ({exc})")
         if writer is not None:
             try:
                 if not args_cli.no_cards and (run_dir / "walk.png").is_file():
@@ -1546,6 +1796,24 @@ def format_summary(s: dict) -> str:
     if s.get("goal_check"):
         g = s["goal_check"]
         lines.append(f"  drone's pin      : {g['true_person']} ({g['pose']}), {g['pin_error_m']} m from their centre")
+    if s.get("closest_object") is not None:
+        touched = s.get("objects_touched") or []
+        lines.append(
+            f"  closest object   : {s['closest_object']}, {s['closest_object_m']} m from the robot's centre"
+            + (f"; touched {', '.join(touched)}" if touched else "")
+        )
+    sensing = s.get("sensing") or {}
+    if sensing.get("replan"):
+        lines.append(
+            f"  own map          : {s.get('replans', 0)} new route(s), {s.get('mapped_obstacle_cells')} cells found "
+            f"blocked, {s.get('cleared_obstacle_cells')} of the drone's obstacle cells seen open"
+        )
+    if sensing.get("localize"):
+        loc = s.get("localization") or {}
+        lines.append(
+            f"  pose estimate    : {sensing['localize']}: error {loc.get('error_mean_m')} m on average, "
+            f"{loc.get('error_max_m')} m at most, {loc.get('error_final_m')} m at the end; matches {loc.get('matches')}"
+        )
     if s.get("robots", 1) > 1:
         times = s.get("time_s_reached") or []
         span = f", {min(times):.1f}-{max(times):.1f} s" if times else ""
@@ -1561,6 +1829,22 @@ def format_summary(s: dict) -> str:
                 f"  strict successes : {100 * s['strict_success_rate']:.0f} % "
                 f"({s['strict_successes']}/{s['robots']})" + (f"; not: {why}" if why else "")
             )
+        if s.get("contact_distance_m") is not None:
+            lines.append(
+                f"  touching objects : {s['robots_touching_objects']} of {s['robots']} robots came within "
+                f"{s['contact_distance_m']} m of an object"
+            )
+        if sensing.get("replan"):
+            lines.append(
+                f"  new routes       : {sensing['replans_total']} in total, {sensing['robots_replanned']} robot(s) "
+                f"planned again; {sensing['mapped_obstacle_cells_mean']} cells found blocked per robot on average"
+            )
+        if sensing.get("localization_error_mean_m") is not None:
+            lines.append(
+                f"  pose estimates   : error {sensing['localization_error_mean_m']} m on average, "
+                f"{sensing['localization_error_final_mean_m']} m at the end on average, "
+                f"{sensing['localization_error_max_m']} m at most"
+            )
     if s.get("interrupted"):
         lines.append(f"  interrupted      : {s['interrupted']}")
     return "\n".join(lines)
@@ -1572,6 +1856,8 @@ def main() -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     log(f"run directory: {run_dir}")
     log(f"robot: {profile.name} ({profile.task}, {profile.physics})")
+    if (args_cli.replan or args_cli.localize) and (args_cli.plan_only or args_cli.tour is not None):
+        log("--replan / --localize act while the robot walks: the plan alone does not use them")
     if args_cli.tour is not None:
         return build_tour(run_dir, profile)
     ctx = build_plan(run_dir, profile)
