@@ -73,7 +73,13 @@ class PathFollowCommandCfg(CommandTermCfg):
     """Terrain height under each waypoint [m] (markers, respawn height). None: read from the stage terrain."""
 
     path_file: str | None = None
-    """JSON file with ``path_xy`` (and optionally ``path_z``, ``person_xy``), e.g. ``plan.json`` of a finale run."""
+    """JSON file with ``path_xy`` (and optionally ``path_z``, ``person_xy``, and the ``approach`` the route ends in,
+    there or under ``plan``), e.g. ``plan.json`` of a finale run."""
+
+    final_leg_m: float = 0.0
+    """Length of the straight leg the route ends in [m] (0: none). From :attr:`lookahead_m` up, the robot stops at
+    the line across the leg's end, facing along it, instead of within :attr:`goal_tolerance_m` of the route's end. A
+    route file's ``approach.leg_m`` takes its place; a route planned at start-up has no final leg."""
 
     start_xy: tuple[float, float] = (-23.0, -18.0)
     """Start of the route planned at start-up when no route is given [m] (on the flat border, next to the base)."""
@@ -110,7 +116,7 @@ class PathFollowCommandCfg(CommandTermCfg):
     """Yaw rate used to slow down on tight arcs [rad/s]."""
 
     goal_tolerance_m: float = 0.35
-    """The robot stops this close to the end of the route [m]."""
+    """The robot stops this close to the end of a route without a final leg [m]."""
 
     # ----------------------------------------------------------------------------------------- respawn
     respawn_on_fall: bool = True

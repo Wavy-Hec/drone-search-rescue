@@ -9,7 +9,8 @@
   every object of the site, one target per object (a tree's trunk), the policy's inputs untouched;
 * the path-following command on a stand-in environment: without new routes it commands what plain followers on the
   planned route would; a new route per env, a pose source for the followers, respawns on the env's own route and
-  new episodes on the planned one;
+  new episodes on the planned one; final legs: the robot stops at the line across the leg's end, a new route keeps
+  its leg through a fall, a route file gives the leg of its approach;
 * the robot profiles; the default plan; the script's CPU plan mode on the ground truth, a drone_lab survey map and a
   drone_gcs mission report.
 
@@ -418,15 +419,20 @@ class _StandInEnv:
         self.robot.data.heading_w.torch[:] = torch.as_tensor(np.asarray(yaw, dtype=np.float32))
 
 
-def _command(n: int):
+def _command(n: int, path: np.ndarray | None = None, **cfg_fields):
+    """The path-following command on a stand-in env of ``n`` robots: on ``path`` (default: a gentle 10 m curve on
+    flat ground), or on the route the other config fields give it (``path_file``)."""
     require("isaaclab")
     require("torch")
     from drone_lab.tasks.rescue.mdp.commands import PathFollowCommand
     from drone_lab.tasks.rescue.mdp.commands_cfg import PathFollowCommandCfg
 
     env = _StandInEnv(n)
-    path = np.column_stack([np.linspace(0.0, 10.0, 101), 0.5 * np.sin(np.linspace(0.0, 3.0, 101))])
-    cfg = PathFollowCommandCfg(asset_name="robot", path_xy=path.tolist(), path_z=[0.0] * 101, debug_vis=False)
+    if path is None and "path_file" not in cfg_fields:
+        path = np.column_stack([np.linspace(0.0, 10.0, 101), 0.5 * np.sin(np.linspace(0.0, 3.0, 101))])
+    if path is not None:
+        cfg_fields = {"path_xy": path.tolist(), "path_z": [0.0] * len(path), **cfg_fields}
+    cfg = PathFollowCommandCfg(asset_name="robot", debug_vis=False, **cfg_fields)
     env.term = PathFollowCommand(cfg, env)
     return env, env.term, path
 
@@ -536,6 +542,94 @@ def test_a_fall_right_after_a_new_route_respawns_on_it():
     reset_root_on_route(env, torch.tensor([1]))
     assert term.routes[1] is not term.planned_route and term.respawn_s[1] == 0.0
     assert np.allclose(env.robot.written[1][:2], detour[0], atol=1e-6)  # the start of its own route, not the pad
+
+
+def _walk_stand_in(env, term, xs, ys) -> None:
+    """Put the robots down at ``(xs[:, k], ys)`` for one step ``k`` after another (``xs``: robots x steps), facing
+    +x, and step the command at each."""
+    for x in np.asarray(xs, dtype=float).T:
+        env.place(np.column_stack([x, ys]), np.zeros(len(ys)))
+        term.compute(0.02)
+
+
+def test_path_follow_command_stops_at_the_line_across_a_final_leg():
+    straight = np.column_stack([np.linspace(0.0, 6.0, 61), np.zeros(61)])
+    env, term, _ = _command(2, straight, final_leg_m=2.0)  # skips without Isaac Lab or torch
+    plain_env, plain, _ = _command(2, straight)
+    assert term.planned_route.final_leg_m == 2.0 and term.final_leg_m.tolist() == [2.0, 2.0]
+    assert all(f.stops_at_line for f in term.followers) and not any(f.stops_at_line for f in plain.followers)
+    assert plain.final_leg_m.tolist() == [0.0, 0.0]
+    # robot 0 walks 0.4 m beside the leg up to 3 cm short of its end, robot 1 on it up to 0.2 m short
+    xs = np.array([[0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 5.97], [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 5.8]])
+    for e, t in ((env, term), (plain_env, plain)):
+        _walk_stand_in(e, t, xs, np.array([0.4, 0.0]))
+    # the line stops robot 0 (outside the circle around the end) and lets robot 1 walk on to it (inside the circle)
+    assert term.goal_reached.tolist() == [True, False] and plain.goal_reached.tolist() == [False, True]
+    assert np.all(term.command[0].numpy() == 0.0) and term.command[1, 0] > 0.0
+    # a new episode after a route of its own without a leg: back to the planned route and its final leg
+    import torch
+
+    from drone_lab.tasks.rescue.mdp import reset_root_on_route
+
+    term.set_route(0, straight[10:] + [0.0, 1.0], np.zeros(51))
+    assert term.final_leg_m.tolist() == [0.0, 2.0] and not term.followers[0].stops_at_line
+    env.termination_manager.terminated = torch.tensor([False, False])
+    reset_root_on_route(env, torch.tensor([0]))
+    assert term.routes[0] is term.planned_route and term.followers[0].stops_at_line
+
+
+def test_a_new_route_keeps_its_final_leg_through_a_fall_and_a_new_episode_restores_the_planned_one():
+    env, term, path = _command(2)  # the planned route has no final leg; skips without Isaac Lab or torch
+    import torch
+
+    from drone_lab.tasks.rescue.mdp import reset_root_on_route
+
+    detour = np.column_stack([np.linspace(2.0, 10.0, 81), np.full(81, 1.0)])
+    term.set_route(1, detour, np.zeros(81), final_leg_m=2.0)
+    assert term.final_leg_m.tolist() == [0.0, 2.0] and term.routes[1].final_leg_m == 2.0
+    assert term.followers[1].stops_at_line and not term.followers[0].stops_at_line
+    # robot 1 walks onto the leg and falls 1 m before its end: it respawns on the leg facing along it, behind where it
+    # fell, on its own route and with that route's final leg
+    _walk_stand_in(env, term, np.tile(np.arange(3.0, 9.01, 1.0), (2, 1)), np.array([0.0, 1.0]))
+    assert abs(term.progress_s[1] - 7.0) < 0.05
+    env.termination_manager.terminated = torch.tensor([False, True])
+    reset_root_on_route(env, torch.tensor([1]))
+    term._resample_command([1])
+    pose = env.robot.written[1]  # x, y, z and the orientation (x, y, z, w)
+    assert abs(pose[0] - (9.0 - term.cfg.respawn_backoff_m)) < 0.06 and abs(pose[1] - 1.0) < 1e-6
+    assert abs(2.0 * np.arctan2(pose[5], pose[6])) < 1e-6  # facing along the leg (+x)
+    assert term.routes[1] is not term.planned_route and term.final_leg_m[1] == 2.0
+    # it walks on to the line: 0.2 m short of the end on the leg it keeps going (the circle around the end would
+    # stop it there), 3 cm short it stops
+    _walk_stand_in(env, term, [[9.0], [9.8]], np.array([0.0, 1.0]))
+    assert not term.goal_reached[1] and term.command[1, 0] > 0.0
+    _walk_stand_in(env, term, [[9.0], [9.97]], np.array([0.0, 1.0]))
+    assert term.goal_reached[1] and np.all(term.command[1].numpy() == 0.0)
+    # a time-out (a new episode): the planned route again, without a final leg
+    env.termination_manager.terminated = torch.tensor([False, False])
+    reset_root_on_route(env, torch.tensor([1]))
+    assert term.routes[1] is term.planned_route and term.final_leg_m.tolist() == [0.0, 0.0]
+    assert not term.followers[1].stops_at_line
+
+
+def test_a_route_file_gives_the_final_leg_of_its_approach():
+    straight = np.column_stack([np.linspace(0.0, 6.0, 61), np.zeros(61)])
+    route = {"path_xy": straight.tolist(), "path_z": [0.0] * 61, "person_xy": [7.3, 0.0]}
+    files = {
+        "plan.json": ({**route, "plan": {"success": True, "approach": {"leg_m": 2.0}}}, 2.0),  # a finale's plan
+        "own.json": ({**route, "approach": {"leg_m": 2.5}}, 2.5),  # a route file's own approach
+        "fallback.json": ({**route, "plan": {"success": True, "approach": None}}, 0.0),  # no approach was found
+        "older.json": (route, 0.0),  # written before approaches
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, (data, leg) in files.items():
+            (Path(tmp) / name).write_text(json.dumps(data))
+            _, term, _ = _command(1, path_file=str(Path(tmp) / name))  # skips without Isaac Lab or torch
+            assert term.planned_route.final_leg_m == leg and term.followers[0].stops_at_line == (leg > 0.0), name
+            assert term.person_xy.tolist() == [7.3, 0.0] and abs(term.path_length - 6.0) < 1e-9
+        # without an approach in the file the configured final leg stays
+        _, term, _ = _command(1, path_file=str(Path(tmp) / "older.json"), final_leg_m=1.5)
+        assert term.planned_route.final_leg_m == 1.5
 
 
 def test_robot_profiles():

@@ -33,7 +33,7 @@ marks the envs put down at a new pose since the last call (the first step, a res
 
 @dataclass
 class Route:
-    """One route of the command: points, arclength and terrain height under them (numpy)."""
+    """One route of the command: points, arclength and terrain height under them (numpy), and its final leg."""
 
     xy: np.ndarray
     """Points ``(K, 2)`` [m, world]."""
@@ -41,12 +41,15 @@ class Route:
     """Arclength at each point ``(K,)`` [m]."""
     z: np.ndarray
     """Terrain height under each point ``(K,)`` [m]."""
+    final_leg_m: float = 0.0
+    """Length of the straight leg the route ends in [m] (0: none; see
+    :class:`~drone_lab.teaming.follower.PurePursuitFollower`)."""
 
     @classmethod
-    def from_points(cls, xy: np.ndarray, z: np.ndarray) -> Route:
+    def from_points(cls, xy: np.ndarray, z: np.ndarray, final_leg_m: float = 0.0) -> Route:
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
         s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
-        return cls(xy, s, np.asarray(z, dtype=float).ravel())
+        return cls(xy, s, np.asarray(z, dtype=float).ravel(), float(final_leg_m))
 
     @property
     def length(self) -> float:
@@ -74,6 +77,8 @@ class PathFollowCommand(CommandTerm):
     * :attr:`routes` -- the route each env follows now: the planned one, or the one :meth:`set_route` gave it (a
       robot that planned again on its own map). A respawn after a fall keeps the env's route; every other reset
       (the start of an episode) goes back to the planned one.
+    * :attr:`final_leg_m` -- the straight leg each env's route ends in (0: none): on a leg at least the look-ahead
+      long the robot stops at the line across its end, else within ``goal_tolerance_m`` of the end.
     * :attr:`person_xy` -- where the person is.
     * :attr:`progress_s`, :attr:`cross_track`, :attr:`distance_to_goal`, :attr:`goal_reached`,
       :attr:`time_at_goal`, :attr:`target_w` -- follower state per env, on the env's own route.
@@ -88,9 +93,9 @@ class PathFollowCommand(CommandTerm):
         super().__init__(cfg, env)
         self.robot = env.scene[cfg.asset_name]
         self._terrain_query = None
-        path_xy, path_z, person_xy, source = self._resolve_route()
+        path_xy, path_z, final_leg_m, person_xy, source = self._resolve_route()
         self.route_source = source
-        self.planned_route = Route.from_points(path_xy, path_z)
+        self.planned_route = Route.from_points(path_xy, path_z, final_leg_m)
         self.path_xy = self.planned_route.xy
         self.path_s = self.planned_route.s
         self.path_length = self.planned_route.length
@@ -106,7 +111,10 @@ class PathFollowCommand(CommandTerm):
             goal_tolerance_m=cfg.goal_tolerance_m,
             limits=VelocityLimits.from_ranges(cfg.ranges),
         )
-        self.followers = [PurePursuitFollower(path_xy, self.follower_cfg) for _ in range(self.num_envs)]
+        self.followers = [
+            PurePursuitFollower(path_xy, self.follower_cfg, self.planned_route.final_leg_m)
+            for _ in range(self.num_envs)
+        ]
         n = self.num_envs
         self.routes = [self.planned_route] * n
         self.pose_source: PoseSource | None = None
@@ -136,6 +144,7 @@ class PathFollowCommand(CommandTerm):
             f"\tRoute            : {len(self.path_xy)} points, {self.path_length:.1f} m ({self.route_source})\n"
             f"\tStart / end [m]  : {self.path_xy[0].round(2).tolist()} -> {self.path_xy[-1].round(2).tolist()}\n"
             f"\tPerson [m]       : {np.round(self.person_xy, 2).tolist()}\n"
+            f"\tFinal leg [m]    : {self.planned_route.final_leg_m:g}\n"
             f"\tCruise speed     : {self.cfg.cruise_speed} m/s, look-ahead {self.cfg.lookahead_m} m\n"
             f"\tCommand ranges   : vx {self.cfg.ranges.lin_vel_x}, vy {self.cfg.ranges.lin_vel_y}, "
             f"yaw rate {self.cfg.ranges.ang_vel_z}"
@@ -149,6 +158,11 @@ class PathFollowCommand(CommandTerm):
     def command(self) -> torch.Tensor:
         """Body-frame velocity command ``(vx, vy, yaw_rate)``. Shape is (num_envs, 3)."""
         return self.vel_command_b
+
+    @property
+    def final_leg_m(self) -> np.ndarray:
+        """The straight leg each env's route ends in [m] (0: none). Shape is (num_envs,)."""
+        return np.array([r.final_leg_m for r in self.routes])
 
     """
     Route
@@ -173,8 +187,10 @@ class PathFollowCommand(CommandTerm):
         return np.nan_to_num(z, nan=0.0)
 
     def _resolve_route(self):
+        """``(points, heights, final leg [m], person, source)`` of the planned route (see the config)."""
         cfg = self.cfg
         path_xy = path_z = person = None
+        final_leg_m = cfg.final_leg_m
         if cfg.path_xy is not None:
             path_xy = np.asarray(cfg.path_xy, dtype=float).reshape(-1, 2)
             path_z = None if cfg.path_z is None else np.asarray(cfg.path_z, dtype=float).ravel()
@@ -184,9 +200,14 @@ class PathFollowCommand(CommandTerm):
             path_xy = np.asarray(data["path_xy"], dtype=float).reshape(-1, 2)
             path_z = np.asarray(data["path_z"], dtype=float).ravel() if data.get("path_z") is not None else None
             person = data.get("person_xy")
+            # the approach the route ends in: the file's own, or its plan's (plan.json)
+            approach = data.get("approach") or (data.get("plan") or {}).get("approach")
+            if approach:
+                final_leg_m = float(approach["leg_m"])
             source = f"route file {cfg.path_file}"
         else:
             path_xy, path_z = self._plan_on_stage(cfg.start_xy, cfg.goal_xy)
+            final_leg_m = 0.0  # plan_path's route ends wherever the free cell next to the person is
             person = cfg.goal_xy
             source = f"planned at start-up on the stage terrain ({cfg.plan_resolution} m)"
         if len(path_xy) == 0:
@@ -196,7 +217,7 @@ class PathFollowCommand(CommandTerm):
         if cfg.person_xy is not None:
             person = cfg.person_xy
         person_xy = np.asarray(person if person is not None else path_xy[-1], dtype=float).ravel()[:2]
-        return path_xy, path_z, person_xy, source
+        return path_xy, path_z, final_leg_m, person_xy, source
 
     def _plan_on_stage(self, start_xy, goal_xy):
         """Plan on the terrain read back from the stage (used when no route is given, e.g. ``isaaclab play``)."""
@@ -234,10 +255,14 @@ class PathFollowCommand(CommandTerm):
         yaw = math.atan2(y1 - y0, x1 - x0) if (abs(x1 - x0) + abs(y1 - y0)) > 1e-6 else 0.0
         return x, y, z, yaw
 
-    def set_route(self, env_id: int, path_xy: np.ndarray, path_z: np.ndarray | None = None) -> None:
+    def set_route(
+        self, env_id: int, path_xy: np.ndarray, path_z: np.ndarray | None = None, final_leg_m: float = 0.0
+    ) -> None:
         """Give env ``env_id`` a new route from where its robot is (e.g. after it planned again on its own map): a
         new follower at its start, progress 0, not at the goal. ``path_z``: terrain heights under the points (None:
-        read from the stage terrain). Env 0's route is the one the route markers show."""
+        read from the stage terrain). ``final_leg_m``: the straight leg the route ends in [m] (0: none; e.g. the
+        new plan's ``approach.leg_m``); a respawn after a fall keeps it with the route. Env 0's route is the one the
+        route markers show."""
         i = int(env_id)
         xy = np.asarray(path_xy, dtype=float).reshape(-1, 2)
         if len(xy) < 2:
@@ -245,14 +270,16 @@ class PathFollowCommand(CommandTerm):
         z = self.terrain_height(xy) if path_z is None else np.asarray(path_z, dtype=float).ravel()
         if len(z) != len(xy):
             raise ValueError(f"{len(z)} heights for {len(xy)} route points")
-        self._assign(i, Route.from_points(xy, z))
+        self._assign(i, Route.from_points(xy, z, final_leg_m))
         if i == 0:
             self._set_route_markers(self.routes[0])
 
     def _assign(self, i: int, route: Route) -> None:
-        """Env ``i`` follows ``route`` from its start."""
+        """Env ``i`` follows ``route`` from its start (with the route's final leg)."""
+        # the follower first: one that refuses the route (a negative final leg) leaves the env as it was
+        follower = PurePursuitFollower(route.xy, self.follower_cfg, route.final_leg_m)
         self.routes[i] = route
-        self.followers[i] = PurePursuitFollower(route.xy, self.follower_cfg)
+        self.followers[i] = follower
         self.progress_s[i] = 0.0
         self.goal_reached[i] = False
         self.time_at_goal[i] = 0.0
