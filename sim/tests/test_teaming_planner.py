@@ -70,6 +70,74 @@ def _random_cost(rng, n=24, obstacle_fraction=0.25):
     return cost
 
 
+def _random_map(rng, n=20, obstacle_fraction=0.15, **cfg):
+    """A map of random cell costs (some lethal) and a random plane-fit gradient up to about 40 deg: random cross-slope
+    costs per direction, and with a climb limit random one-way moves."""
+    from drone_lab.mapping import GridSpec
+    from drone_lab.teaming.traversability import TraversabilityCfg, compute_traversability
+
+    t = compute_traversability(np.zeros((n, n)), GridSpec(0.0, 0.0, 0.25, n, n), TraversabilityCfg(**cfg))
+    t.cost = _random_cost(rng, n, obstacle_fraction)
+    t.gradient = rng.normal(scale=0.3, size=(2, n, n))
+    return t
+
+
+def test_cost_to_come_is_the_astar_cost_of_every_cell():
+    from drone_lab.teaming.planner import (
+        astar,
+        cost_to_come,
+        direction_costs,
+        no_climb_masks,
+        reachable_cells,
+        reachable_mask,
+    )
+
+    rng = np.random.default_rng(11)
+    one_way = 0
+    for kw in ({}, {"w_cross_slope": 6.0}, {"max_climb_deg": 12.0}, {"w_cross_slope": 6.0, "max_climb_deg": 12.0}):
+        for _ in range(3):
+            t = _random_map(rng, max_slope_deg=23.0, **kw)
+            extra, masks = direction_costs(t), no_climb_masks(t)
+            assert (extra is None) == ("w_cross_slope" not in kw) and (masks is None) == ("max_climb_deg" not in kw)
+            free = np.argwhere(np.isfinite(t.cost))
+            start = tuple(int(v) for v in free[rng.integers(len(free))])
+            come = cost_to_come(t, start)
+            assert come[start] == 0.0
+            # it reaches exactly the cells A* reaches, move by move; with a climb limit fewer than the undirected way
+            reach = reachable_cells(t.cost, start, masks)
+            assert np.array_equal(np.isfinite(come), reach)
+            one_way += int(reach.sum() < reachable_mask(t.cost, start).sum())
+            for goal in free[rng.choice(len(free), 30, replace=False)]:
+                goal = (int(goal[0]), int(goal[1]))
+                _, c, _ = astar(t.cost, start, goal, resolution=0.25, direction_cost=extra, no_climb=masks)
+                if math.isinf(c):
+                    assert math.isinf(come[goal])
+                else:
+                    assert abs(come[goal] - c) < 1e-9 * max(1.0, c), (kw, start, goal, come[goal], c)
+    assert one_way >= 3  # the climb masks made some cells one-way
+
+
+def test_cost_to_come_matches_the_reference_dijkstra():
+    from drone_lab.teaming.planner import cost_to_come, direction_costs
+
+    rng = np.random.default_rng(5)
+    for trial in range(6):
+        t = _random_map(rng, n=18, max_slope_deg=23.0, w_cross_slope=6.0 * (trial % 2))
+        come = cost_to_come(t, (0, 0))
+        for goal in ((17, 17), (0, 17), (17, 0), (9, 9), (4, 13)):
+            ref = _dijkstra_cost(t.cost, (0, 0), goal, 0.25, direction_costs(t))
+            assert (math.isinf(ref) and math.isinf(come[goal])) or abs(come[goal] - ref) < 1e-9 * max(1.0, ref)
+    # a lethal start reaches nothing; a start off the grid is refused
+    t.cost[0, 0] = np.inf
+    assert np.isinf(cost_to_come(t, (0, 0))).all()
+    try:
+        cost_to_come(t, (18, 0))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a start cell off the grid must be refused")
+
+
 def test_astar_is_optimal_against_dijkstra():
     from drone_lab.teaming.planner import astar
 

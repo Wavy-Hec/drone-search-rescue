@@ -16,6 +16,8 @@
 * **Smoothing:** line-of-sight shortcuts that never enter a lethal cell and never cost more than the stretch of
   the A* path they replace (plus a small tolerance), then a corner-rounding pass (Chaikin) that is kept only where
   it stays on free cells; finally the path is resampled at a fixed spacing for the follower.
+* **Cost to come:** :func:`cost_to_come` gives the least cost from the start to every cell of the same graph at
+  once (one Dijkstra), for choosing among many goals.
 
 Cells are ``(iy, ix)``; world points are ``(x, y)`` [m]. numpy + scipy only.
 """
@@ -30,12 +32,17 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import ndimage
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
 
 from .traversability import TraversabilityMap
 
 __all__ = [
     "PlanResult",
     "astar",
+    "cost_to_come",
+    "direction_costs",
+    "no_climb_masks",
     "path_cost",
     "plan_path",
     "polyline_length",
@@ -138,6 +145,15 @@ def no_climb_masks(tmap: TraversabilityMap) -> np.ndarray | None:
     if not tmap.climb_limited:
         return None
     return np.stack([tmap.no_climb(*(np.array(d, dtype=float) / math.hypot(*d))) for d in MOVE_DIRECTIONS])
+
+
+def direction_costs(tmap: TraversabilityMap) -> np.ndarray | None:
+    """The ``(4, ny, nx)`` cross-slope costs per metre of moving along the x axis, the y axis, the (1, 1) and the
+    (1, -1) diagonal (the ``direction_cost`` of :func:`astar`); None when the map has no cross-slope weight."""
+    if tmap.cfg.w_cross_slope <= 0.0:
+        return None
+    s = math.sqrt(0.5)
+    return np.stack([tmap.cross_slope_cost(ux, uy) for ux, uy in ((1.0, 0.0), (0.0, 1.0), (s, s), (s, -s))])
 
 
 def _padded_moves(w: int) -> tuple[tuple, tuple]:
@@ -300,6 +316,60 @@ def astar(
         u = parent[u]
     path.reverse()
     return np.asarray(path, dtype=int), float(g_score[g]), expanded
+
+
+def cost_to_come(tmap: TraversabilityMap, start_cell: tuple[int, int]) -> np.ndarray:
+    """Least cost from ``start_cell`` to every cell, on the graph :func:`plan_path` gives :func:`astar` for ``tmap``.
+
+    The moves and their costs are exactly those of :func:`astar` with the map's :func:`direction_costs` and
+    :func:`no_climb_masks`: 8 neighbours, a move costs its length times the mean of its two cells' costs plus their
+    cross-slope costs in its direction, a diagonal needs both cells it squeezes past free, and with a climb limit a
+    move is refused when any cell it touches masks it. One Dijkstra over the whole grid answers what an A* per goal
+    would, e.g. for choosing among the stops around a person.
+
+    Returns:
+        ``(ny, nx)`` costs in the units of :attr:`PlanResult.graph_cost`: 0 at the start, ``inf`` where the start
+        cannot get to (lethal, cut off, or only up ground the climb limit refuses).
+    """
+    cost = np.asarray(tmap.cost, dtype=float)
+    ny, nx = cost.shape
+    sy, sx = int(start_cell[0]), int(start_cell[1])
+    if not (0 <= sy < ny and 0 <= sx < nx):
+        raise ValueError(f"start cell {(sy, sx)} is outside the {ny}x{nx} grid")
+    if not np.isfinite(cost[sy, sx]):
+        return np.full((ny, nx), np.inf)
+    free = np.isfinite(cost)
+    extra = direction_costs(tmap)
+    if extra is not None:
+        extra = np.nan_to_num(extra, nan=0.0, posinf=0.0)  # as astar reads them
+    no_climb = no_climb_masks(tmap)
+    index = np.arange(ny * nx).reshape(ny, nx)
+    res = tmap.grid.resolution
+    rows, cols, weights = [], [], []
+    for m, (dx, dy) in enumerate(MOVE_DIRECTIONS):
+        # the cells a move leaves (u) and the cells it arrives at (v), as views of the grid
+        u = (slice(max(0, -dy), ny - max(0, dy)), slice(max(0, -dx), nx - max(0, dx)))
+        v = (slice(max(0, dy), ny + min(0, dy)), slice(max(0, dx), nx + min(0, dx)))
+        diagonal = dx != 0 and dy != 0
+        squeezed = ((u[0], v[1]), (v[0], u[1])) if diagonal else ()  # (iy, ix + dx) and (iy + dy, ix)
+        ok = free[u] & free[v]
+        for cells in squeezed:
+            ok &= free[cells]
+        if no_climb is not None:
+            for cells in (u, v, *squeezed):
+                ok &= ~no_climb[m][cells]
+        weight = cost[u] + cost[v]
+        if extra is not None:
+            axis = 0 if dy == 0 else 1 if dx == 0 else 2 if dx == dy else 3
+            weight = weight + extra[axis][u] + extra[axis][v]
+        half = 0.5 * res * (SQRT2 if diagonal else 1.0)
+        rows.append(index[u][ok])
+        cols.append(index[v][ok])
+        weights.append(half * weight[ok])
+    graph = csr_matrix(
+        (np.concatenate(weights), (np.concatenate(rows), np.concatenate(cols))), shape=(ny * nx, ny * nx)
+    )
+    return dijkstra(graph, directed=True, indices=int(index[sy, sx])).reshape(ny, nx)
 
 
 # ---------------------------------------------------------------------------------------------- snapping
@@ -593,18 +663,13 @@ def plan_path(
         )
         res.failure = "unreachable"
         return res
-    direction_cost = None
-    if tmap.cfg.w_cross_slope > 0.0:
-        s = math.sqrt(0.5)
-        axes = ((1.0, 0.0), (0.0, 1.0), (s, s), (s, -s))  # the axes of astar's direction_cost
-        direction_cost = np.stack([tmap.cross_slope_cost(ux, uy) for ux, uy in axes])
     cells, gcost, expanded = astar(
         tmap.cost,
         start_cell,
         goal_cell,
         resolution=grid.resolution,
         heuristic_weight=heuristic_weight,
-        direction_cost=direction_cost,
+        direction_cost=direction_costs(tmap),
         no_climb=no_climb,
     )
     res.expanded = expanded
