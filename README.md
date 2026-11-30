@@ -26,7 +26,8 @@ site live and pins every person it finds, and a four-legged robot walks over the
 3. **Report.** After the landing, the ground station writes a mission report and scores it against the site's
    ground truth: people found, false alarms, pin error, map error, coverage and flight time.
 4. **Rescue.** A custom quadruped gets the drone's height map and pins, plans a safe route over the rubble
-   (traversability and A*) and walks to a person the drone found, in the same simulated site.
+   (traversability and A*) and walks to a person the drone found, in the same simulated site. Where the ground
+   allows it stops a metre from them, facing them.
 
 <p align="center">
   <img src="docs/media/flight.gif" height="280"
@@ -68,8 +69,8 @@ flowchart LR
 - **Detector.** Trained on simulator images whose labels come from instance segmentation, so no box was drawn by
   hand. Detections are projected into the world with the depth image and merged over repeated sightings.
 - **Finale.** The planner turns the drone's map into a traversability cost (slope, step height, roughness,
-  object footprints, what the camera saw standing on the ground, the robot's size), plans with A*, and steers the
-  robot's velocity commands by pure pursuit.
+  object footprints, what the camera saw standing on the ground, the robot's size), plans with A*, ends the route in
+  a straight leg to a stop 1 m from the person, facing them, and steers the robot's velocity commands by pure pursuit.
 
 ## Results
 
@@ -79,7 +80,7 @@ flowchart LR
 | People and objects found (recorded live mission) | **10 / 10** people in the survey area and **40 / 41** objects on the site (the one missed: a responder walking outside the area, never in view), **0** false alarms; pins **4 cm** from the truth on average |
 | Mapping | **100 %** of the site scanned; height map within 4 mm of the true terrain away from steps |
 | Flight | 428 m in about **6 minutes**, take-off to touchdown; landed **7 mm** from the pad centre |
-| Rescue finale (custom quadruped, Isaac Sim PhysX) | **32 / 32** robots reached the person on the drone's map, **0 falls**; on five sites, **160 / 160** strict successes (arrived, held without a fall, within 2.5 m of the real person) |
+| Rescue finale (custom quadruped, Isaac Sim PhysX) | **32 / 32** robots reached the person on the drone's map, **0 falls**; on ten sites, **320 / 320** strict successes (arrived, held without a fall, within 2.5 m of the real person); where the route ends in its final approach (7 of the 10) the robots stop about a metre from the person and **208 of 224** face them |
 | The robot's own sensing (`--replan`) | on a 70 m route past a tree no pin marks, **0 / 32** robots walk into it (32 / 32 without), all 32 reach the person |
 
 Details, more runs and how each number is measured: [sim/README.md](sim/README.md) and
@@ -149,8 +150,9 @@ CI also installs the CPU build of PyTorch, so the tests of the carrot and of the
 
 ## Experiments
 
-Tools to go beyond the one demo mission, in the order you would run them. None has been run in Isaac Sim yet. From
-the repository root; `gcs/` tools in the conda env `vision`, `sim/` tools in `env_isaaclab`:
+Tools to go beyond the one demo mission, in the order you would run them. Of these, a mission has been recorded and
+replayed (2) and the rescue tour walked (5); the others have not been run in Isaac Sim yet. From the repository root;
+`gcs/` tools in the conda env `vision`, `sim/` tools in `env_isaaclab`:
 
 ```bash
 # 1. Benchmark: the mission on many sites and terrains, one headless run each, then one table with the rate of
@@ -192,8 +194,10 @@ scripts/run_demo.sh --pilot trajectory --policy sim/logs/rsl_rl/drone_lab_track_
   standard terrain only, so `run_demo.sh` refuses `--finale` with `--terrain-seed`.
 - **Rescue planner** ([teaming README](sim/src/drone_lab/teaming/README.md)): it also keeps off what the camera's
   surface map shows standing on the terrain, pinned or not (`--obstacle_height`, `--no_surface_obstacles`);
-  `--tour [N]` plans past the N nearest reachable people and writes `tour.png`, `tour.json` and `tour_legs.sh`.
-  Neither has been walked yet.
+  `--tour [N]` plans past the N nearest reachable people and writes `tour.png`, `tour.json` and `tour_legs.sh`;
+  the default robot's route to one person ends in a straight leg to a stop 1 m from them, facing them (`--standoff`;
+  0: the free cell nearest them). All three have been walked:
+  [results](sim/src/drone_lab/teaming/README.md#results-2026-11-30-rtx-5080-the-final-approach).
 
 ## Repository layout
 

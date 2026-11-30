@@ -7,6 +7,7 @@
 #   scripts/run_rescue_benchmark.sh --seeds 0,3 --pins person_04         # also person_04 of every site
 #   scripts/run_rescue_benchmark.sh --seeds 0-4 --dry-run                # print the commands only
 #   scripts/run_rescue_benchmark.sh --seeds 0-4 -- --max_slope 22        # options after -- go to every walk
+#   scripts/run_rescue_benchmark.sh --seeds 0-9 -- --standoff 0          # the walks without the final approach
 #
 # Options: --seeds LIST (site seeds, e.g. 0-4 or 0,3,7; required), --pins LIST (goal pin ids walked on every site
 # besides the default person, e.g. person_04,person_08), --num-envs N (robots per walk, default 32), --name NAME
@@ -23,7 +24,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SIM_ENV=${SIM_ENV:-env_isaaclab}
 NAME=rescue SEEDS="" PINS="" NUM_ENVS=32 DRY=0 EXTRA=()
 
-usage() { sed -n '2,20s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() { sed -n '2,21s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
 while (($#)); do
   case $1 in
     --seeds) SEEDS=${2:?--seeds needs a list}; shift ;;

@@ -167,7 +167,8 @@ it walks `robot.usd`, whose feet cannot touch the ground, under uniform commands
 little more often than the 2.x policy. The trunk stays tall: the 0.55 m target did not take. In the rescue finale, 32
 robots on each of five sites: 160 / 160 strict successes and no fall (the 2.x policy: 160 / 160, one fall); without
 the planner's climb limit, which keeps the 2.x policy off the crater's 21 deg walls, also 160 / 160 and no fall (the
-2.x policy: 135 / 160).
+2.x policy: 135 / 160). With the final approach, its stop a metre from the person and facing them, on ten sites:
+320 / 320 and no fall.
 
 ## Project structure
 

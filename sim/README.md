@@ -23,7 +23,7 @@ The demo site (seed 0), flown and walked with the commands below on an RTX 5080:
 | Mission | take-off to touchdown in 6 min 16 s along a 428 m path; landed 7 mm from the centre of the pad |
 | People and objects found | 10 / 10 people in the survey area and 40 / 41 objects on the site, no false alarm; pins 4 cm from the truth on average (people 6 cm). The one object missed is a responder walking outside the survey area, never in the camera's view |
 | Map | 100 % of the survey area scanned and 99.8 % photographed; heights within 4 mm of the true terrain where the ground has no step (0.10 m RMSE with the block walls) |
-| Rescue finale | the custom quadruped reached the person the drone found lying in the crater in 24.3 s (16.5 m, no fall); 32 robots at once: 32 / 32 in 23.9-24.7 s, no fall. On five sites, 32 robots each: 160 / 160 strict successes (arrived, held 2 s without a fall, within 2.5 m of the real person), with the planner's climb limit (135 / 160 without it) |
+| Rescue finale | the custom quadruped reached the person the drone found lying in the crater in 24.3 s (16.5 m, no fall); 32 robots at once: 32 / 32 in 23.9-24.7 s, no fall. On five sites, 32 robots each: 160 / 160 strict successes (arrived, held 2 s without a fall, within 2.5 m of the real person), with the planner's climb limit (135 / 160 without it). With the final approach, the default robot's stop, on ten sites: 320 / 320 and no fall; where the route ends in its straight leg (7 of 10) the robots stop 0.96-1.13 m from the person and 208 of 224 face them |
 | Detector | 255 of 256 people found on 7 sites never seen in training, 54 of 54 along the mission's path ([details](../gcs/README.md#fine-tuned-detector-for-the-search-and-rescue-site)) |
 | Simulation | 1.45x real time with the Isaac Sim window, the video and the ground station's detector on one machine; 6.3 GiB of GPU memory at the peak |
 
@@ -32,7 +32,8 @@ The demo site (seed 0), flown and walked with the commands below on an RTX 5080:
 The simulator runs in the conda env `env_isaaclab` (Isaac Sim 6.2 + Isaac Lab 3.0), the ground station in `vision`
 (see the [top-level README](../README.md)). This project is not pip-installed: its scripts put `src/` on the path
 themselves. The trained models are release assets: `../scripts/download_assets.sh` puts the drone's flight policy
-and the detector in `../downloads/`, and the quadruped's walking policy in `../quadruped/checkpoints_2x/`.
+and the detector in `../downloads/`, and the quadruped's walking policies in `../quadruped/checkpoints/` (the rubble
+policy, the finale's default) and `../quadruped/checkpoints_2x/`.
 
 The uv setup in `pyproject.toml` comes from the Isaac Lab project template and is not needed here: its
 `[tool.uv.sources]` table expects an Isaac Lab checkout two folders up (`../../IsaacLab`), and without one `uv sync`
@@ -155,8 +156,9 @@ After the mission, a ground robot goes to a person the drone found. The custom q
 feet and its rubble policy: the converted Isaac Lab 2.x height-scan policy, fine-tuned on terrain like this site's)
 gets the drone's elevation map and its pins of people and objects from the ground station's mission report. It works
 out where it can walk (slope, step height, roughness, object footprints, its own size), plans the cheapest safe route
-with A*, and follows it with pure pursuit. It starts on the drone's landing pad and walks on Isaac Sim PhysX, the
-drone mission's backend, over the same seeded terrain and dressed site. Method, options and tests:
+with A*, and follows it with pure pursuit. Where the ground allows, the route ends in a straight leg to a stop 1 m
+from the person, facing them (the final approach). It starts on the drone's landing pad and walks on Isaac Sim PhysX,
+the drone mission's backend, over the same seeded terrain and dressed site. Method, options and tests:
 [`src/drone_lab/teaming/README.md`](src/drone_lab/teaming/README.md).
 
 ![The quadruped next to the person in the crater, after walking the route planned on the drone's map](docs/images/rescue_finale_arrival.jpg)
@@ -184,7 +186,7 @@ person's real centre). With 8 robots at once on the same route: 8/8 in 24.0-24.4
 
 On the plain survey map the route comes down the crater's north wall, where one robot of the 32 tipped over 0.1 s
 after arriving. No robot fell before reaching the person, so none needed the respawn after a fall (`--retries`,
-default 2).
+default 2). These are walks of the 2.x policy (`--robot custom`), which stops at the free cell nearest the person.
 
 **Strict success and the benchmark.** The table above counts arrivals. A strict success also needs the robot to
 stand at the goal for the 2 s hold without a fall and to stop within 2.5 m of the real person's centre (the site's
@@ -195,6 +197,17 @@ successes over the five sites. The planner now refuses climbs steeper than 15 de
 same benchmark gives **160 / 160** (0.84-1.89 m from the person, one fall on the way, none after arriving). The
 tour past every reachable person of the demo site, walked leg by leg with 32 robots, gives 256 / 256 (226 / 256
 before). Details: [`src/drone_lab/teaming/README.md`](src/drone_lab/teaming/README.md#results-2026-11-29-rtx-5080-strict-success).
+
+**The stop next to the person.** The route used to end at the free cell nearest the person, wherever that was, with
+the robot facing wherever it came from. The default robot now plans the stop (`--standoff`, 1 m): a point 1 m from
+the person's outline, or from the circle around a drone pin, at the end of a straight leg, on ground where it stands
+still, facing them. Walked with 32 robots on ten sites with and without it: **320 / 320** strict successes and no
+fall both ways. On the 7 routes that end in a leg the robots stop 0.96-1.13 m from the person's outline instead of
+0.61-1.09 m, 208 of 224 face the person within 15 deg instead of 76, and no body comes closer to them than 0.49 m
+instead of 0.12 m. Where no stop passes the rules, as for the person in the crater, whose every stop lies on ground
+steeper than 17 deg, the route is the one of `--standoff 0`. The 2.x policy and the Go2 were not walked with it and
+keep the nearest free cell unless asked. Details: [the teaming
+README](src/drone_lab/teaming/README.md#results-2026-11-30-rtx-5080-the-final-approach).
 
 **Which person.** The pins do not say how a person lies, sits or stands; the height of a pin above the mapped ground
 tells a person on the ground from one on their feet (on the demo site 0.1-0.5 m for people lying or sitting,
@@ -236,8 +249,9 @@ the highest of the camera's depth points lies 0.25 m above the terrain map while
 
 **Several people.** `--tour [N]` plans one route from the start past the N nearest reachable people (all of them
 without N), in the cheapest order, and writes `tour_legs.sh` to walk the legs one after another. On the ground truth of
-the demo site it visits 8 of the 11 people in 209 m (3 cannot be reached within 2.5 m) and ends in the crater, the one
-stop it cannot climb out of; walked leg by leg with 32 robots, 256 / 256 strict successes. Details: [the teaming
+the demo site, with the 2.x policy's climb limit (`--robot custom`), it visits 8 of the 11 people in 209 m (3 cannot
+be reached within 2.5 m) and ends in the crater, the one stop it cannot climb out of; walked leg by leg with 32
+robots, 256 / 256 strict successes. A tour keeps its stops at the free cells nearest the people. Details: [the teaming
 README](src/drone_lab/teaming/README.md#how-it-works).
 
 **The robot's own sensing.** With `--replan` the robot maps what a lidar-like range sensor of its own sees and plans
@@ -255,6 +269,7 @@ CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --plan_only --out rescue_p
 python scripts/rescue_finale.py --report ../gcs/runs/<mission> --goal_pin <id> --video --out finale_mission
 python scripts/rescue_finale.py --video --out finale_gt                  # without a report: the ground truth
 python scripts/rescue_finale.py --num_envs 32 --out finale_x32           # 32 robots at once: both rates, falls
+python scripts/rescue_finale.py --sar_seed 2 --standoff 0 --out nearest  # stop at the free cell nearest the person
 ../scripts/run_rescue_benchmark.sh --seeds 0-4                           # 32 robots on each of five sites: one table
 CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --tour --out tour  # CPU: one route past every reachable person
 bash runs/tour/tour_legs.sh --video                                      # walk the tour's legs one after another

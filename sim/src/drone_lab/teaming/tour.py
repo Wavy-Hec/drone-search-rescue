@@ -2,7 +2,8 @@
 
 * **Stops:** every goal (a person, whose own cells are no-go) snaps to the nearest free cell that is reachable from
   the start; :func:`~drone_lab.teaming.planner.plan_path` itself does that here, so a tour stops where a single plan
-  would. A goal with no such cell within ``max_goal_snap_m`` is unreachable: it is reported and left out.
+  without a final approach would. A goal with no such cell within ``max_goal_snap_m`` is unreachable: it is reported
+  and left out.
 * **Costs:** the cost between two stops (the start and the goals' stops) is the cost of the A* grid route between
   them (:attr:`~drone_lab.teaming.planner.PlanResult.graph_cost`), cross-slope cost included when the map has one.
 * **Order:** the open route that begins at the start, visits every stop once and does not return, with the smallest
