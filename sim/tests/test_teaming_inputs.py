@@ -1,6 +1,6 @@
 """Finale inputs and figures: pins in the drone_gcs / plain formats, drone_lab and drone_gcs elevation maps, the flat
-apron added around a survey map (the landing pad lies outside it), footprints, goal selection, and the plan / walk /
-minimap figures (numpy + matplotlib, no simulator)."""
+apron added around a survey map (the landing pad lies outside it), footprints, goal selection, the direction a
+ground-truth person faces, and the plan / walk / minimap figures (numpy + matplotlib, no simulator)."""
 
 from __future__ import annotations
 
@@ -98,6 +98,71 @@ def test_ground_truth_records_become_pins_with_exact_footprints():
     fps = footprints_from_pins(pins)
     assert [f.label for f in fps] == ["person", "tree"]  # the pad is walkable
     assert fps[0].polygon == person.polygon and abs(fps[0].radius - np.hypot(0.91, 0.37)) < 0.01
+
+
+def test_ground_truth_people_get_the_direction_their_face_looks():
+    """A natural pose's face vector (asset frame) turned by the record's yaw; an upright T-pose character faces -y
+    before its yaw; nothing for a face that looks up (lying on the back), a drone pin or an object."""
+    from drone_lab.sar.assets import assets_of
+    from drone_lab.sar.people import POSES, pose_geometry
+    from drone_lab.teaming.inputs import FACE_MIN_HORIZONTAL, pins_from_data
+
+    asset = assets_of("person")[0].key
+    face = np.asarray(pose_geometry(asset, "sitting").face[:2])
+    face /= np.linalg.norm(face)
+
+    def record(name, pose, yaw_deg, category="person"):
+        return {"id": 1, "name": name, "class": category, "category": category, "asset": asset, "pose": pose,
+                "yaw_deg": yaw_deg, "x": 1.0, "y": 2.0}  # fmt: skip
+
+    pins = pins_from_data(
+        [
+            record("person_02", "sitting", 90.0),
+            record("person_03", "lying_back", 10.0),
+            record("person_04", "standing", 30.0),  # the T-pose site
+            record("person_05", "lying_face_up", 30.0),
+            record("crate_00", "upright", 0.0, category="crate"),
+            {"id": 31, "class": "person", "x": 2.2, "y": -14.7, "confirmed": True},  # a drone pin
+        ]
+    )
+    sitting, back, tpose, tpose_lying, crate, pin = pins
+    assert np.allclose(sitting.face_xy, [-face[1], face[0]]) and abs(np.hypot(*sitting.face_xy) - 1.0) < 1e-12
+    assert np.allclose(tpose.face_xy, [np.sin(np.radians(30.0)), -np.cos(np.radians(30.0))])
+    assert back.face_xy is None and tpose_lying.face_xy is None and crate.face_xy is None and pin.face_xy is None
+    # kept through the pin's own record
+    (again,) = pins_from_data([sitting.to_dict()])
+    assert np.allclose(again.face_xy, sitting.face_xy, atol=1e-4) and "face_xy" not in pin.to_dict()
+    # the threshold parts the poses: lying on the back looks up, every other pose along the ground
+    for spec in assets_of("person"):
+        for pose in POSES:
+            f = pose_geometry(spec.key, pose).face
+            assert (np.hypot(f[0], f[1]) < FACE_MIN_HORIZONTAL) == pose.startswith("lying_back"), (spec.key, pose)
+
+
+def test_the_face_looks_where_the_site_turned_each_responder():
+    """The site turns every responder towards the vehicle or the survey area's centre, up to 0.4 rad off, and some
+    poses turn the head on top: the face direction of the ground truth must agree."""
+    from _runner import require
+
+    require("isaaclab")
+    require("trimesh")
+    from drone_lab.sar.people import pose_geometry
+    from drone_lab.sar.scenario import RESPONDER_GROUP, ScenarioCfg, TerrainSite, generate_scenario
+    from drone_lab.teaming.inputs import pins_from_data
+
+    gt = generate_scenario(ScenarioCfg(seed=0), site=TerrainSite()).ground_truth()
+    a = gt["area"]
+    targets = [np.array([0.5 * (a["x_min"] + a["x_max"]), 0.5 * (a["y_min"] + a["y_max"])])]
+    targets += [np.array([o["x"], o["y"]]) for o in gt["objects"] if o["category"] == "vehicle"]
+    pins = {p.id: p for p in pins_from_data(gt["objects"])}
+    responders = [o for o in gt["objects"] if o.get("group") == RESPONDER_GROUP]
+    assert responders
+    for o in responders:
+        f = pins[o["name"]].face_xy
+        head = pose_geometry(o["asset"], o["pose"]).face
+        turn = np.arctan2(head[0], -head[1])  # the pose's face away from -y, in its asset frame
+        off = [np.arctan2(f[1], f[0]) - np.arctan2(*(t - o["center"][:2])[::-1]) - turn for t in targets]
+        assert min(abs((d + np.pi) % (2 * np.pi) - np.pi) for d in off) <= 0.4 + 1e-3, o["name"]
 
 
 def test_footprints_and_goal_selection():

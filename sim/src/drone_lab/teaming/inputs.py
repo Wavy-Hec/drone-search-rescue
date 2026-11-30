@@ -23,7 +23,8 @@ made after the apron got its height: the camera sees more of the border than the
 Pins (``load_pins``): the ``drone_gcs`` ``detections.json`` (``{"objects": [{"class", "x", "y", "z",
 "confirmed", ...}]}``), a ``{"pins": [...]}`` / ``{"detections": [...]}`` dict, or a plain list. Each pin needs a
 class (``class`` / ``label`` / ``cls`` / ``name``) and a position (``x``, ``y`` or ``position`` / ``pos`` /
-``xy``); optional ``id``, ``z``, ``confidence``, ``confirmed``, ``radius`` (footprint radius [m]).
+``xy``); optional ``id``, ``z``, ``confidence``, ``confirmed``, ``radius`` (footprint radius [m]). A ground-truth
+person also gets the direction their face looks along the ground (:attr:`Pin.face_xy`, :func:`face_direction`).
 """
 
 from __future__ import annotations
@@ -49,9 +50,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_FOOTPRINT_RADII",
+    "FACE_MIN_HORIZONTAL",
     "Pin",
     "carry_to_grid",
     "extend_with_apron",
+    "face_direction",
     "footprints_from_pins",
     "ground_truth_elevation",
     "infer_person_poses",
@@ -90,6 +93,11 @@ DEFAULT_FOOTPRINT_RADII: dict[str, float] = {
 DEFAULT_FOOTPRINT_RADIUS = 0.5
 """Footprint radius of a class missing from :data:`DEFAULT_FOOTPRINT_RADII` [m]."""
 
+FACE_MIN_HORIZONTAL = 0.7
+"""Smallest horizontal part of a person's unit face vector for the face to look along the ground: sitting, standing
+and lying on the side give 0.98-1.0 (``drone_lab/sar/people_poses.json``), lying on the back 0.39-0.65 (the face
+looks up)."""
+
 
 @dataclass(frozen=True)
 class Pin:
@@ -108,6 +116,10 @@ class Pin:
     """Exact footprint outline [m, world] (e.g. ``footprint_xy`` of a ground-truth object)."""
     pose: str = ""
     """Pose of the object when known (e.g. ``lying_face_up``)."""
+    face_xy: tuple[float, float] | None = None
+    """Unit vector the person's face looks along the ground [world frame], for a ground-truth person
+    (:func:`face_direction`); None for a drone pin, an object that is not a person, or a person whose face looks up
+    or down (lying on the back)."""
 
     @property
     def xy(self) -> np.ndarray:
@@ -128,7 +140,47 @@ class Pin:
             d["pose"] = self.pose
         if self.polygon is not None:
             d["footprint_xy"] = [[round(float(a), 3), round(float(b), 3)] for a, b in self.polygon]
+        if self.face_xy is not None:
+            d["face_xy"] = [round(float(v), 4) for v in self.face_xy]
         return d
+
+
+def face_direction(asset: str, pose: str, yaw_deg: float) -> tuple[float, float] | None:
+    """The unit vector a ground-truth person's face looks along the ground [world frame], or None.
+
+    ``Scenario.ground_truth()`` records a person's ``asset``, ``pose`` and ``yaw_deg``. A natural pose is baked into
+    the character's mesh and only the yaw turns it into the world, so the face is the posed character's face vector
+    (:func:`drone_lab.sar.people.pose_geometry`, asset frame) turned by the yaw. A T-pose character (the T-pose
+    site) faces -y in its asset frame: standing, that is the yaw's turn of -y; lying face up or down, the face looks
+    at the sky or the ground. None when the face looks up or down rather than along the ground (its horizontal part
+    below :data:`FACE_MIN_HORIZONTAL`: lying on the back), or for a pose the character has no geometry for.
+    """
+    from drone_lab.sar.people import pose_geometry
+
+    try:
+        face = pose_geometry(asset, pose).face
+    except KeyError:
+        if pose not in ("standing", "upright"):  # a T-pose character lying face up or down, or an unknown pose
+            return None
+        face = (0.0, -1.0, 0.0)
+    horizontal = math.hypot(face[0], face[1])
+    if horizontal < FACE_MIN_HORIZONTAL:
+        return None
+    fx, fy = face[0] / horizontal, face[1] / horizontal
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    return (c * fx - s * fy, s * fx + c * fy)
+
+
+def _face_from_dict(d: dict, label: str) -> tuple[float, float] | None:
+    """A record's face direction: its own ``face_xy`` (a :meth:`Pin.to_dict` record), else for a ground-truth person
+    the one their asset, pose and yaw give (:func:`face_direction`)."""
+    v = d.get("face_xy")
+    if isinstance(v, list | tuple) and len(v) == 2:
+        n = math.hypot(float(v[0]), float(v[1]))
+        return (float(v[0]) / n, float(v[1]) / n) if n > 1e-9 else None
+    if label != "person" or not all(d.get(k) is not None for k in ("asset", "pose", "yaw_deg")):
+        return None
+    return face_direction(str(d["asset"]), str(d["pose"]), float(d["yaw_deg"]))
 
 
 # ------------------------------------------------------------------------------------------------------ pins
@@ -164,9 +216,10 @@ def _pin_from_dict(d: dict, index: int) -> Pin | None:
     if isinstance(fxy, list) and len(fxy) >= 3 and all(isinstance(q, list | tuple) and len(q) >= 2 for q in fxy):
         polygon = tuple((float(q[0]), float(q[1])) for q in fxy)
     pin_id = d.get("name") if ("name" in d and "id" in d and d.get("category") is not None) else d.get("id", index)
+    label = label.strip().lower().replace(" ", "_")
     return Pin(
         id=str(pin_id),
-        label=label.strip().lower().replace(" ", "_"),
+        label=label,
         x=pos[0],
         y=pos[1],
         z=pos[2],
@@ -175,6 +228,7 @@ def _pin_from_dict(d: dict, index: int) -> Pin | None:
         radius=None if radius is None else float(radius),
         polygon=polygon,
         pose=str(d.get("pose", "") or ""),
+        face_xy=_face_from_dict(d, label),
     )
 
 
