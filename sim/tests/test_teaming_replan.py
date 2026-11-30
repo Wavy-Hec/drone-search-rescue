@@ -4,9 +4,12 @@
 * the triggers: a no-go cell within the horizon (not beyond it), a stretch that got costlier than the threshold
   (not one a little costlier), a few checks in a row, the least time between two plans, nothing over the final
   approach, a failed plan keeps the route;
+* the planner of a new route: by default A* to the goal with the snapping limits of the settings, else the
+  caller's (``plan_fn``), whose failures keep the route too;
 * a robot walking on its own map (kinematic robot under the path follower, a ray-marched range sensor, the robot's
   map and the windowed traversability) detours around a box the drone's map does not have, and walks straight
-  through it without re-planning;
+  through it without re-planning; with new routes that end in a straight leg to a stop, it stops at the line across
+  the leg of its new route;
 * the same on the demo site's real terrain and objects: the route to person_01 passes a tree no pin marks (the
   detector never labels trees), and the robot goes around its trunk (needs Isaac Lab's terrain generator; skipped
   without it).
@@ -180,10 +183,67 @@ def test_a_failed_plan_keeps_the_route():
     assert rp.step((2.0, 5.0), 0.0, 3.1) is None and len(rp.events) == 2
 
 
-def _walk_route(world, grid, z, tcfg, footprints, route, goal, replan: bool, steps: int = 2000):
+LEG_M = 2.0
+"""Final leg of the routes of :func:`_plan_with_leg` [m]."""
+
+
+def _plan_with_leg(tmap, start_xy):
+    """A* to 3 m short of the person at (14, 5), then a straight :data:`LEG_M` leg along +x to a stop about 1 m short
+    of them: the shape of a route that ends in an approach to the person."""
+    from drone_lab.teaming.planner import plan_path
+
+    plan = plan_path(tmap, start_xy, (11.0, 5.0), max_goal_snap_m=0.5)
+    if plan.success:
+        leg = plan.path_xy[-1] + np.outer(np.arange(1, 21) * (LEG_M / 20), (1.0, 0.0))
+        plan.path_xy = np.vstack([plan.path_xy, leg])
+    return plan
+
+
+def test_a_new_route_comes_from_the_planner_given():
+    from drone_lab.teaming.planner import PlanResult, plan_path
+    from drone_lab.teaming.replan import ReplanCfg, Replanner
+
+    cfg = ReplanCfg(confirmations=1, min_interval_s=0.0, max_start_snap_m=1.5, max_goal_snap_m=2.0)
+    # by default: A* from the robot to the goal, with the snapping limits of the settings
+    grid, z, inc, plan = _site()
+    rp = Replanner(inc.map, plan.path_xy, (14.0, 5.0), cfg)
+    inc.update(obstacles=_box_cells(grid))
+    new = rp.step((2.0, 5.0), 0.0, 0.0)
+    same = plan_path(inc.map, (2.0, 5.0), (14.0, 5.0), max_start_snap_m=1.5, max_goal_snap_m=2.0)
+    assert new is not None and np.array_equal(new.path_xy, same.path_xy) and new.message == same.message
+
+    # the caller's planner: it gets the robot's map and where the robot is, and its route is the new one
+    grid, z, inc, plan = _site()
+    calls = []
+
+    def planner(tmap, start_xy):
+        calls.append((tmap, np.array(start_xy)))
+        return _plan_with_leg(tmap, start_xy)
+
+    rp = Replanner(inc.map, plan.path_xy, (14.0, 5.0), cfg, plan_fn=planner)
+    inc.update(obstacles=_box_cells(grid))
+    new = rp.step((2.0, 5.0), 0.0, 0.0)
+    assert len(calls) == 1 and calls[0][0] is inc.map and calls[0][1].tolist() == [2.0, 5.0]
+    assert new is not None and np.array_equal(rp.route_xy, new.path_xy) and rp.replans == 1
+    leg = rp.route_xy[-21:]
+    assert np.allclose(leg[:, 1], leg[0, 1]) and abs(leg[-1, 0] - leg[0, 0] - LEG_M) < 1e-9
+    assert rp.events[0].length_m == new.length_m and rp.check(0.0)[0] == ""
+    # a plan of the caller's that fails keeps the route, as one of A* does (a second box across the leg's start, seen
+    # from 6 m along the new route)
+    route = rp.route_xy.copy()
+    rp.plan_fn = lambda tmap, start_xy: PlanResult(False, "boxed in", np.asarray(start_xy), rp.goal_xy)
+    inc.update(obstacles=_box_cells(grid) | _box_cells(grid, (10.5, 11.5, 4.5, 6.0)))
+    assert rp.check(6.0)[0] == "blocked" and rp.step((8.0, 6.0), 6.0, 1.0) is None
+    assert np.array_equal(rp.route_xy, route) and rp.events[-1].message == "boxed in" and not rp.events[-1].success
+
+
+def _walk_route(
+    world, grid, z, tcfg, footprints, route, goal, replan: bool, steps: int = 2000, plan_fn=None, final_leg_m=0.0
+):
     """A robot walks ``route`` on the drone's map ``z``, sensing with a range sensor on its back (0.6 m above the
-    ground) every 0.2 s; with ``replan`` it maps and plans again. Returns ``(reached, walked (N, 2), replanner,
-    map)``."""
+    ground) every 0.2 s; with ``replan`` it maps and plans again, with ``plan_fn`` when given (see
+    :class:`Replanner`), and the follower of each new route gets ``final_leg_m`` [m], the straight leg the routes of
+    ``plan_fn`` end in. Returns ``(reached, walked (N, 2), replanner, map)``."""
     from drone_lab.teaming.follower import FollowerCfg, PurePursuitFollower
     from drone_lab.teaming.online_map import RobotMap, RobotMapCfg
     from drone_lab.teaming.replan import ReplanCfg, Replanner
@@ -191,7 +251,7 @@ def _walk_route(world, grid, z, tcfg, footprints, route, goal, replan: bool, ste
 
     inc = IncrementalTraversability(z, grid, tcfg, footprints)
     rmap = RobotMap(grid, z, None, RobotMapCfg())
-    rp = Replanner(inc.map, route, goal, ReplanCfg())
+    rp = Replanner(inc.map, route, goal, ReplanCfg(), plan_fn)
     follower = PurePursuitFollower(route, FollowerCfg())
     heading = route[min(5, len(route) - 1)] - route[0]
     robot = Walker(np.array(route[0], dtype=float), math.atan2(heading[1], heading[0]))
@@ -208,7 +268,7 @@ def _walk_route(world, grid, z, tcfg, footprints, route, goal, replan: bool, ste
             inc.update(rmap.elevation(), rmap.obstacles(), tolerance_m=rmap.cfg.elevation_tolerance_m)
             new = rp.step(robot.xy, follower.progress, (step + 1) * 0.02)
             if new is not None:
-                follower = PurePursuitFollower(new.path_xy, FollowerCfg())
+                follower = PurePursuitFollower(new.path_xy, FollowerCfg(), final_leg_m)
     return False, np.array(walked), rp, rmap
 
 
@@ -234,6 +294,25 @@ def test_a_robot_detours_around_a_box_the_drone_map_missed():
     xs, ys = rmap.grid.cell_centers()
     iy, ix = np.nonzero(found)
     assert found.sum() >= 4 and np.all(_distance_to_box(np.column_stack([xs[ix], ys[iy]])) < 0.2)  # the box only
+
+
+def test_a_new_route_with_a_final_leg_stops_the_robot_at_the_line_across_it():
+    """The robot plans again around the box with :func:`_plan_with_leg` (once it sees the box, and again whenever the
+    route ahead gets blocked or costlier) and hands each new route's leg to its follower: it walks the last leg on its
+    line and stops at the line across its end."""
+    from drone_lab.teaming.follower import FollowerCfg
+
+    grid, z, inc, plan = _site()
+    world = World(flat, [(*BOX, 0.6)])
+    reached, walked, rp, _ = _walk_route(
+        world, grid, z, inc.map.cfg, [], plan.path_xy, (14.0, 5.0), True, plan_fn=_plan_with_leg, final_leg_m=LEG_M
+    )
+    assert reached and rp.replans >= 1 and all(e.success for e in rp.events) and rp.events[0].reason == "blocked"
+    assert _distance_to_box(walked).min() > 0.3
+    stop = rp.route_xy[-1]
+    along, across = walked[:, 0] - stop[0], walked[:, 1] - stop[1]
+    assert -FollowerCfg().stop_tolerance_m - 0.01 < along[-1] <= 0.0, along[-1]
+    assert np.abs(across[along > -0.5]).max() < 0.01  # the last half metre on the leg's line
 
 
 def test_on_the_demo_site_a_robot_goes_around_the_tree_no_pin_marks():

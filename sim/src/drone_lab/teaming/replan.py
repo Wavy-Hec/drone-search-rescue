@@ -11,11 +11,11 @@ the route the robot is about to walk, :attr:`ReplanCfg.horizon_m` ahead of its p
   planned (:func:`route_cost_profile`, the planner's own cost along the route).
 
 A new plan (A* from where the robot thinks it is to the person, with the start and goal snapping of the first
-plan) needs :attr:`ReplanCfg.confirmations` such checks in a row (hysteresis: one odd map update does not throw a
-route away) and at least :attr:`ReplanCfg.min_interval_s` since the last plan of that robot (rate limit, also
-after a plan that failed). Over the last :attr:`ReplanCfg.final_approach_m` of a route nothing is re-planned: the
-robot is stopping next to the person. A route that gets cheaper is never re-planned; a failed plan keeps the old
-route.
+plan, or the caller's own planner, e.g. one whose route ends in an approach to the person) needs
+:attr:`ReplanCfg.confirmations` such checks in a row (hysteresis: one odd map update does not throw a route away)
+and at least :attr:`ReplanCfg.min_interval_s` since the last plan of that robot (rate limit, also after a plan that
+failed). Over the last :attr:`ReplanCfg.final_approach_m` of a route nothing is re-planned: the robot is stopping
+next to the person. A route that gets cheaper is never re-planned; a failed plan keeps the old route.
 
 World points are ``(x, y)`` [m]; times [s].
 """
@@ -23,6 +23,7 @@ World points are ``(x, y)`` [m]; times [s].
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -31,7 +32,10 @@ from numpy.typing import ArrayLike
 from .planner import PlanResult, plan_path
 from .traversability import TraversabilityMap
 
-__all__ = ["ReplanCfg", "ReplanEvent", "Replanner", "route_cost_profile"]
+__all__ = ["PlanFn", "ReplanCfg", "ReplanEvent", "Replanner", "route_cost_profile"]
+
+PlanFn = Callable[[TraversabilityMap, np.ndarray], PlanResult]
+"""``(cost map, start (2,) [m]) -> plan``: how a robot plans a new route on its map from where it is."""
 
 
 @dataclass(frozen=True)
@@ -151,18 +155,31 @@ class Replanner:
     """Watches one robot's route on its own map and plans a new one when the route ahead is blocked or got
     costlier (see the module docstring)."""
 
-    def __init__(self, tmap: TraversabilityMap, route_xy: ArrayLike, goal_xy: ArrayLike, cfg: ReplanCfg | None = None):
+    def __init__(
+        self,
+        tmap: TraversabilityMap,
+        route_xy: ArrayLike,
+        goal_xy: ArrayLike,
+        cfg: ReplanCfg | None = None,
+        plan_fn: PlanFn | None = None,
+    ):
         """
         Args:
             tmap: The robot's cost map; held, not copied, so it must be the map that is updated (e.g.
                 :attr:`IncrementalTraversability.map <drone_lab.teaming.traversability.IncrementalTraversability>`).
             route_xy: The route the robot follows now [m].
-            goal_xy: The person it walks to [m]: every new plan goes there.
+            goal_xy: The person it walks to [m]: the default new plan goes there.
             cfg: When to plan again (default: :class:`ReplanCfg`).
+            plan_fn: How a new route is planned, ``plan_fn(tmap, start_xy) -> PlanResult`` (e.g. one whose route ends
+                in a straight leg to a stop next to the person; the caller hands that leg to the path follower with
+                the route). None: :func:`~.planner.plan_path` from the start to ``goal_xy`` with the snapping limits
+                of ``cfg`` (:meth:`plan_to_goal`).
         """
         self.tmap = tmap
         self.goal_xy = np.asarray(goal_xy, dtype=float).ravel()[:2]
         self.cfg = cfg or ReplanCfg()
+        self.plan_fn: PlanFn = plan_fn or self.plan_to_goal
+        """Plans every new route."""
         self.events: list[ReplanEvent] = []
         """Every new plan and every attempt, in order."""
         self.checks = 0
@@ -180,6 +197,14 @@ class Replanner:
     def replans(self) -> int:
         """New routes so far (failed attempts not counted)."""
         return sum(e.success for e in self.events)
+
+    def plan_to_goal(self, tmap: TraversabilityMap, start_xy: ArrayLike) -> PlanResult:
+        """The default new plan: A* from ``start_xy`` to :attr:`goal_xy`, the start and the goal snapped as far as
+        :attr:`ReplanCfg.max_start_snap_m` and :attr:`ReplanCfg.max_goal_snap_m` allow."""
+        c = self.cfg
+        return plan_path(
+            tmap, start_xy, self.goal_xy, max_start_snap_m=c.max_start_snap_m, max_goal_snap_m=c.max_goal_snap_m
+        )
 
     def _make_route(self, xy: ArrayLike) -> _Route:
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
@@ -233,9 +258,7 @@ class Replanner:
         if self._strikes < c.confirmations or t - self._last_plan_t < c.min_interval_s:
             return None
         xy = np.asarray(robot_xy, dtype=float).ravel()[:2]
-        plan = plan_path(
-            self.tmap, xy, self.goal_xy, max_start_snap_m=c.max_start_snap_m, max_goal_snap_m=c.max_goal_snap_m
-        )
+        plan = self.plan_fn(self.tmap, xy)
         self._last_plan_t = t
         self._strikes = 0
         event = ReplanEvent(
