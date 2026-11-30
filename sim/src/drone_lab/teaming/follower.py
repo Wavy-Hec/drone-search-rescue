@@ -19,6 +19,20 @@ Per step, given the robot pose ``(x, y, yaw)``:
 4. **Lateral:** an optional small sideways velocity pulls the robot back onto the path (``lateral_gain``).
 5. **Goal:** within ``goal_tolerance_m`` of the last point the command becomes zero (stand still) and
    :attr:`FollowerOutput.done` is set; it stays done.
+
+**Final leg.** A path may end in a straight leg that sets where and in which direction the robot stops (the
+approach to a person: the last ``final_leg_m`` of the path, at least ``lookahead_m`` long). The follower then
+differs in three ways:
+
+* the target point runs on past the end of the path along the leg, so the robot keeps steering onto the leg's line
+  and never cuts towards the end point from the side;
+* the slow-down works on the distance to go along the path alone (a path that bends back towards its end does not
+  slow the robot down early);
+* the robot stops once its progress is within ``stop_tolerance_m`` of the end, wherever it is across the leg: the
+  goal is a line across the leg's end, not a circle around its last point, so a robot beside the leg does not drive
+  on past the line to reach that point.
+
+A final leg shorter than ``lookahead_m`` is ignored: the follower works exactly as without one.
 """
 
 from __future__ import annotations
@@ -79,7 +93,11 @@ class FollowerCfg:
     max_lateral_speed: float = 0.25
     """Limit of the sideways correction [m/s]."""
     goal_tolerance_m: float = 0.35
-    """Distance to the last path point at which the robot stops and the follower reports done [m]."""
+    """Distance to the last path point at which the robot stops and the follower reports done [m] (without a final
+    leg)."""
+    stop_tolerance_m: float = 0.05
+    """With a final leg: how close to the end of the path the progress must be for the robot to stop [m]. At the
+    lowest driving speed, 0.3 m/s, a policy step of 0.02 s covers 6 mm."""
     goal_slowdown_m: float = 1.2
     """Distance to the goal over which the speed ramps down linearly [m]."""
     search_back_m: float = 0.5
@@ -118,11 +136,21 @@ class FollowerOutput:
 class PurePursuitFollower:
     """Follows a 2D polyline with pure pursuit; see the module docstring."""
 
-    def __init__(self, path_xy: np.ndarray, cfg: FollowerCfg | None = None):
+    def __init__(self, path_xy: np.ndarray, cfg: FollowerCfg | None = None, final_leg_m: float = 0.0):
+        """
+        Args:
+            path_xy: The path ``(N, 2)`` [m, world].
+            cfg: Settings (default: :class:`FollowerCfg`).
+            final_leg_m: Length of the straight leg the path ends in [m] (0: none). From ``cfg.lookahead_m`` up, the
+                robot stops at the line across the leg's end (see the module docstring); a leg longer than the
+                path is taken as the whole path.
+        """
         self.cfg = cfg or FollowerCfg()
         p = np.asarray(path_xy, dtype=float).reshape(-1, 2)
         if len(p) == 0:
             raise ValueError("empty path")
+        if final_leg_m < 0.0:
+            raise ValueError(f"final_leg_m must not be negative, not {final_leg_m}")
         if len(p) > 1:  # drop repeated points (zero-length segments)
             keep = np.concatenate([[True], np.linalg.norm(np.diff(p, axis=0), axis=1) > 1e-9])
             p = p[keep]
@@ -131,7 +159,21 @@ class PurePursuitFollower:
         self.seg_len = np.linalg.norm(seg, axis=1)
         self.s = np.concatenate([[0.0], np.cumsum(self.seg_len)])
         self.length = float(self.s[-1])
+        self.final_leg_m = float(final_leg_m)
+        """Length of the straight leg the path ends in, as given [m]."""
+        self.leg_direction: np.ndarray | None = None
+        """Unit direction of the final leg (from its start to the end of the path) when the robot stops at the line
+        across it, else None."""
+        if len(p) > 1 and self.final_leg_m >= self.cfg.lookahead_m:
+            chord = p[-1] - self.point_at(self.length - min(self.final_leg_m, self.length))
+            self.leg_direction = chord / np.linalg.norm(chord)
         self.reset()
+
+    @property
+    def stops_at_line(self) -> bool:
+        """The robot stops at the line across the end of the final leg (else within ``goal_tolerance_m`` of the last
+        point)."""
+        return self.leg_direction is not None
 
     # ----------------------------------------------------------------------------------------------- state
     def reset(self, progress_m: float = 0.0) -> None:
@@ -146,6 +188,13 @@ class PurePursuitFollower:
             return self.path[0].copy()
         s = float(np.clip(s, 0.0, self.length))
         return np.array([np.interp(s, self.s, self.path[:, 0]), np.interp(s, self.s, self.path[:, 1])])
+
+    def pursuit_point(self, s: float) -> np.ndarray:
+        """Target point at arclength ``s``: :meth:`point_at`, except that past the end of a path with a final leg it
+        runs on along the leg's line."""
+        if self.leg_direction is None or s <= self.length:
+            return self.point_at(s)
+        return self.path[-1] + (s - self.length) * self.leg_direction
 
     def tangent_at(self, s: float) -> float:
         """Path direction [rad] at arclength ``s``."""
@@ -193,8 +242,13 @@ class PurePursuitFollower:
         # to the robot's left
         off = near - pos
         cross_track = float(-math.sin(tangent) * off[0] + math.cos(tangent) * off[1])
-        near_end = self.length - self.progress <= c.goal_tolerance_m + c.lookahead_m
-        if self.done or (dist_goal <= c.goal_tolerance_m and near_end):
+        if self.stops_at_line:
+            # the stop line across the end of the final leg
+            arrived = self.length - self.progress <= c.stop_tolerance_m
+        else:
+            near_end = self.length - self.progress <= c.goal_tolerance_m + c.lookahead_m
+            arrived = dist_goal <= c.goal_tolerance_m and near_end
+        if self.done or arrived:
             self.done = True
             return FollowerOutput(
                 0.0,
@@ -208,7 +262,7 @@ class PurePursuitFollower:
                 (float(goal[0]), float(goal[1])),
                 "goal",
             )
-        target = self.point_at(self.progress + c.lookahead_m)
+        target = self.pursuit_point(self.progress + c.lookahead_m)
         rel = target - pos
         cy, sy = math.cos(yaw), math.sin(yaw)
         lx = cy * rel[0] + sy * rel[1]
@@ -226,8 +280,11 @@ class PurePursuitFollower:
             v = c.cruise_speed * max(math.cos(alpha), 0.0)
             if abs(kappa) > 1e-6:
                 v = min(v, c.max_yaw_rate / abs(kappa))
-            # ramp down over the last metres (distance to go along the path, or straight-line if smaller)
-            to_go = min(dist_goal, max(self.length - self.progress, 0.0))
+            # ramp down over the last metres: distance to go along the path, or straight-line if smaller (with a
+            # final leg along the path alone, the distance to the stop line)
+            to_go = max(self.length - self.progress, 0.0)
+            if not self.stops_at_line:
+                to_go = min(dist_goal, to_go)
             if c.goal_slowdown_m > 0:
                 v = min(v, c.cruise_speed * to_go / c.goal_slowdown_m)
             v = max(v, c.min_speed)
