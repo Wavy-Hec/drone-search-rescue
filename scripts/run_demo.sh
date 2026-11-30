@@ -119,6 +119,6 @@ fi
 
 if ((FINALE)); then
   echo "== 3/3 rescue finale ($SIM_ENV): the custom quadruped walks to a person the drone found"
-  in_env "$SIM_ENV" "$ROOT/sim" python scripts/rescue_finale.py --report "$ROOT/gcs/runs/$NAME" \
+  in_env "$SIM_ENV" "$ROOT/sim" python scripts/rescue_finale.py --report "$ROOT/gcs/runs/$NAME" --sar_seed "$SEED" \
     --checkpoint "$QUAD_POLICY" --video --out "finale_$NAME"
 fi
