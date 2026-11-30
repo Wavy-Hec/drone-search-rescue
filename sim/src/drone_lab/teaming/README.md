@@ -48,6 +48,11 @@ python scripts/rescue_finale.py --report ../gcs/runs/<mission> --video --out fro
 python scripts/rescue_finale.py --report ../gcs/runs/<mission> --goal_pin <id> --video --out from_drone_pin
 python scripts/rescue_finale.py --report runs/lawnmower_v1 --video --out from_survey   # map only: site pins
 
+# the final approach: a straight leg to a stop 1 m from the person, beside them and facing them (off by default)
+CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --plan_only --standoff 1 --sar_seed 2 --out approach_plan
+python scripts/rescue_finale.py --standoff 1 --num_envs 32 --out approach_x32
+../scripts/run_rescue_benchmark.sh --seeds 0-9 --name approach -- --standoff 1
+
 # another person, stricter limits, another site
 python scripts/rescue_finale.py --goal_pin person_04 --video --out person04
 python scripts/rescue_finale.py --max_slope 22 --video --out rim                    # stays on the crater rim
@@ -91,11 +96,22 @@ has `surface_obstacle_cells` (the cells the surface map marks, before the inflat
 `surface_obstacle_cells_added` (those of them that were open ground for the terrain limits and the pins), and its
 `traversability` the `surface_obstacle_fraction`; `plan.png` shows those cells as no-go on the cost panel.
 
+**The stop next to the person.** Every robot's summary (robot 0's also at the top) says how it stopped next to the
+real person the strict rule judges it by (their outline on a site, the goal's pose-sized circle on
+`--plain_terrain`; `outcome.approach_walk_metrics`): `stand_off_m` (its centre to the outline at the end of the
+hold), `closing_m` (how much closer it came during the hold), `facing_error_deg` (its heading against the bearing to
+the person's centre), `hold_drift_m`, and over the whole walk `body_gap_min_m` (the closest its 0.89 m x 0.47 m body
+came to the outline), `top_speed_mps` and `steep_yaw_rate_max` (the largest yaw-rate command on ground of 17 deg or
+steeper). Rows without a position, heading or speed are left out, so none of them is ever NaN. The summary's
+`approach` is the plan's (null without one); `plan.json` has it in `plan`, with its settings in `approach_cfg`, and
+`plan.png` and the video's minimap draw its leg, the stop and the heading there; `summary.txt` prints the stand-off,
+the heading error and the closest body gap, and their range over the robots.
+
 A tour (`--tour`) writes `tour.png` (the cost map with every leg, the stops numbered in visiting order), `tour.json`
 (the order as pin ids, the unreachable pins, the method, and per leg: pin, start, stop, distance from the stop to the
 person, length, cost, walking time and path; totals; the same surface-obstacle counts) and `tour_legs.sh` (one
-single-goal `rescue_finale.py --start X Y --goal_pin ID --tour_footprints` command per leg, with this run's map and
-robot options), and no `plan.*` or `traversability.npz`. The table of legs is printed too.
+single-goal `rescue_finale.py --start X Y --goal_pin ID --tour_footprints --standoff 0` command per leg, with this
+run's map and robot options), and no `plan.*` or `traversability.npz`. The table of legs is printed too.
 
 **Success.** A robot *arrives* when the path follower reaches the end of the route (`arrived`, and `success` /
 `success_rate` as before). A *strict success* (`strict_success`, `strict_success_rate`) also needs no fall from the
@@ -112,7 +128,11 @@ benchmark goes on; options after `--` go to every walk). `scripts/aggregate_resc
 `runs/<name>_benchmark/benchmark.md`, `.csv` and `.json`: per walk and in total, arrivals, strict successes with a
 95 % Wilson interval, falls (and those after arriving), times and stop distances to the real person. The interval
 counts every robot as one trial; the robots of one walk share their route, so it understates the uncertainty.
-Summaries written before the strict rule still count for arrivals, falls and times.
+Summaries written before the strict rule still count for arrivals, falls and times. How the robots stopped is in
+the columns `approach` (the walk's route ended in an approach leg), `stand_off_min_m` / `stand_off_max_m`,
+`body_gap_min_m`, `closing_max_m`, `facing_max_deg`, `faced` of `faced_n` (robots facing the person within 15 deg,
+with a Wilson interval; pooled also over the walks with an approach leg alone) and `top_speed_max_mps`, and in a
+second table of `benchmark.md`, "Stops next to the person"; summaries from before these measures leave them empty.
 
 **Inputs.** `--report` takes a `drone_gcs` mission report (`maps/elevation_mean.npy` + `maps/grid.json`, pins from
 `detections.json`, confirmed ones only) or a `drone_lab` survey run (`elevation_map.npy`; such a run has no pins, so
@@ -349,13 +369,55 @@ leg is its own simulator run, with the robot spawned at the leg's start. In code
 max_goal_snap_m=2.5)` returns a `TourResult` (order, legs, unreachable, stranded, method, length, cost), and
 `plots.plot_tour` draws it.
 
+**Final approach** (`approach.py`, `--standoff S`). `plan_path` ends the route at the free cell nearest the person,
+wherever it is, and the robot stops there facing wherever it came from. `--standoff S` plans the stop instead
+(`plan_approach`): every 10 deg around the person's planning footprint (the exact outline on the ground truth, a drone
+pin's pose-sized circle), the point S m from it, the robot facing the footprint's centre at the end of a straight 2 m
+leg, the follower's 1.2 m slow-down plus its 0.8 m look-ahead, so that it has turned onto the leg before it slows down.
+A stop needs a free leg that climbs no more steeply than the limit, a start the robot can reach, ground at the stop of
+at most 17 deg (steeper, a turn makes the policy run away: [the robots](#the-robots-robotspy)) that falls towards the
+person by at most 10 deg (on a stop of 18.3 deg the robots crept 0.16-0.50 m towards them in the hold), at most 15 deg
+across the leg's last 1.2 m (slowing down across a slope, the robots drifted downhill) and a turn onto the leg of at
+most 90 deg, made while walking: nothing turns on the spot. A leg whose start lies on ground of 17 deg or steeper grows
+in 0.4 m steps up to 4 m (and may be turned onto by 20 deg at most); where the 2 m leg is blocked, a shorter one with a
+gentle start, down to 0.8 m, will do. Both are flaws. Of the stops that pass, the cheapest wins: the cost to come to the
+leg's start (one Dijkstra on the A* graph), the leg's cost, 5 m per unit of side cost (in front of a face that looks
+along the ground, beside a person lying on the back; a drone pin has no side) and 20 m per flaw. When no stop of a ring
+passes, the next ring lies 0.25 m further out, up to `--max_goal_snap` from the centre; when none passes at all, the
+route is `plan_path`'s, unchanged (`plan.approach` null; the log says so). S = 1 m puts the robot's nose 0.555 m from
+the person, more than the recorded robots crept towards the person in the hold (up to 0.54 m), and the stop beside a
+lying person's 1.2 m pin circle 2.2 m from the pin, inside the 2.5 m success radius. The path follower gets the leg with
+the route (`PathFollowCommandCfg.final_leg_m`): its target runs on past the end along the leg, and the robot stops once
+its progress is within 0.05 m of the end, at a line across the leg wherever it is across it, not within 0.35 m of the
+last point. With `--replan` a robot plans its new routes the same way, with `plan_approach` on its own map to the same
+footprint, face and settings, its follower gets each new leg, and nothing is planned again once it is on its final leg.
+A tour keeps its stops: `--tour` refuses `--standoff`, and every command of `tour_legs.sh` has `--standoff 0`. The
+option is off by default (`--standoff 0`): it has not been walked in the simulator yet.
+
+On the ground truth of sites 0-9, 8 of the 10 default people get an approach: a clean 2 m leg on sites 2 and 3, a
+4 m leg from a steep start on sites 4 and 5, a short 0.8 m leg on sites 1, 7, 8 and 9. Their stops lie 1.00 m from the
+person's outline (site 5's on the third ring, 1.50 m) and 1.22-2.27 m from their centre (median 1.71 m); the routes
+without it stop 0.42-0.77 m from the same outlines (median 0.50 m) and 0.68-1.37 m from the centres (median 0.91 m).
+The routes change by -2.3 to +11.6 m (median -0.5 m; site 5's comes round to a stop north of the person). On sites 0
+and 6 no stop passes and the route is the same, point for point; around site 0's person_08 every stop within 2.5 m
+lies on ground steeper than 17 deg. Measured on the CPU from `plan.json` (the last point of `path_xy` against the
+goal pin's `footprint_xy` and centre):
+
+```bash
+for s in 0 1 2 3 4 5 6 7 8 9; do
+  CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --plan_only --sar_seed $s --standoff 1 --out approach_s$s
+  CUDA_VISIBLE_DEVICES= python scripts/rescue_finale.py --plan_only --sar_seed $s --out plan_s$s
+done
+```
+
 **Follower** (`follower.py`). Pure pursuit: the closest point on the route is searched only around the previous
 progress (so a route that folds back is never skipped), the target is 0.8 m further along, and the robot steers on
 the arc through it (`kappa = 2 sin(alpha) / L`). Speed drops on tight arcs, when the target is off to the side and
 over the last 1.2 m before the goal (a linear ramp). Above 1 rad of heading error the robot turns on the spot, and
 it drives on once the error is down to 0.5 rad, so it does not switch back and forth around 1 rad. A small sideways
 velocity pulls it back onto the route. Every command is clipped to the policy's training ranges (`vx, vy, yaw rate`
-in [-1, 1]); the minimum driving speed is 0.3 m/s because the policies stand still for much smaller commands.
+in [-1, 1]); the minimum driving speed is 0.3 m/s because the policies stand still for much smaller commands. On a
+route that ends in a final leg (above) the robot stops at the line across the leg's end instead.
 
 **Tasks** (`drone_lab/tasks/rescue/`). `apply_rescue_task` (robot-agnostic) turns a velocity-tracking config into the
 rescue task: the survey terrain (`SURVEY_TERRAIN_CFG`, same seed: the same mesh the drone mapped), optionally dressed
@@ -405,8 +467,9 @@ window around the changed cells; a test checks every layer against a full recomp
 **A new route** (`replan.py`). After every map update the robot checks the next 6 m of its route: a point on a cell
 closed since the route was planned (an obstacle it found, ground steeper than the drone saw, or a climb over the
 limit), or a stretch 50 % costlier than planned. Two such checks in a row, at least 2 s after its last plan and not
-over the last metre, and it plans again with A* from where it thinks it is (`PathFollowCommand.set_route`; a fall
-respawns it on the route it was following).
+over the last metre, nor on the route's final leg, and it plans again with A* from where it thinks it is
+(`PathFollowCommand.set_route`; a fall respawns it on the route it was following); with `--standoff`, with
+`plan_approach` instead (see the final approach above).
 
 **Where it is** (`localization.py`, `--localize`). Odometry is the true body velocity with a drift drawn per robot
 (speeds about 3 % off, a gyroscope bias of about 0.003 rad/s; `--odometry_drift F` scales it) and noise. An extended
@@ -470,9 +533,22 @@ and matplotlib; their CLI tests need Isaac Lab and skip without it. The plan mod
 `tests/test_teaming_climb.py`: the climb limit on synthetic ramps, two lanes and walled basins reached through a steep
 trench (down but not up, a diagonal climb refused below and allowed above its grade, the detour over the gentle lane,
 the smoothed path, the directed reachability against A*, tours that end in a dead end or strand one of two).
-`tests/test_teaming_outcome.py`: the strict success rule and the closest object.
+`tests/test_teaming_outcome.py`: the strict success rule, the closest object and the measures of a stop
+(hand-computed numbers, the body gap against a dense sampling, rows without a position, heading or speed).
 `tests/test_rescue_aggregate.py`: the benchmark table
-against hand-computed numbers (Wilson interval, pooled counts, older summaries, single-robot summaries).
+against hand-computed numbers (Wilson interval, pooled counts, older summaries, single-robot summaries, the stops).
+
+The final approach: `tests/test_teaming_approach.py` on synthetic maps (a stop 1 m from a lying person, facing their
+centre, at the end of a straight leg; the side a sitting person faces, and a wall that moves the stop; the turn onto
+the leg; a pit whose stops all fall towards the person, where the plan is `plan_path`'s bit for bit; a steep start
+that lengthens the leg; a leg that would climb too steeply; a drone pin's circle). `tests/test_teaming_planner.py`:
+the cost to every cell against A* and Dijkstra. `tests/test_teaming_follower.py`: the target past the end of a final
+leg, the stop line, a 90 deg turn onto a 2 m leg, a robot beside the leg, a leg that ends where it starts, and every
+output without a leg as recorded before (`tests/data/follower_outputs.json`, within 1e-9). `tests/test_teaming_task.py`:
+`--standoff 1` in plan mode on site 2 (a straight 2 m leg to a stop 1 m from the person's outline, facing them) and
+site 0 (no stop passes: the route of before), and the script's walk with kinematic robots in place of the simulator
+(the planned leg reaches the command, the robots stop at the line across it, and the measures of every stop in
+`summary.json` are those of `walk.csv`).
 
 The robot's own sensing, on synthetic worlds (`tests/_world.py`: terrain as a function, boxes on it, a ray-marched
 range sensor, the height scanner, a kinematic robot with a velocity lag):
@@ -480,8 +556,9 @@ range sensor, the height scanner, a kinematic robot with a velocity lag):
 noise, holes, footprints and obstacles; random changes, the grid's edges included; three robot settings).
 `tests/test_teaming_online_map.py`: the statistics of a cell, the obstacle test, the robot's view against the drone's.
 `tests/test_teaming_replan.py`: the cost along a route, the triggers (the horizon, the cost threshold, checks in a
-row, the least time between plans, the final approach, a failed plan), and a robot that maps with its range sensor
-and goes around a box the drone's map does not have (through it without `--replan`); the same on the demo site's
+row, the least time between plans, the final approach and a final leg, a failed plan), the caller's planner of new
+routes and their legs, and a robot that maps with its range sensor and goes around a box the drone's map does not
+have (through it without `--replan`), also on routes that end in a leg; the same on the demo site's
 real terrain and objects, where the route to person_01 brushes the trunk of a tree no pin marks (the detector never
 labels trees): the robot sees the trunk 5 m ahead and passes 0.6 m from it (needs Isaac Lab's terrain generator).
 `tests/test_teaming_localization.py`: the drift model and the prediction, one match on bumpy ground, flat and
@@ -495,8 +572,9 @@ the error no larger than with the height match alone and below the object match 
 `tests/test_teaming_onboard.py`: the per-robot bundle (restarts, the hits placed by the estimate, the schedule, the
 summaries; the object match only with obstacle cells and `localize="map"`), both options at once in closed loop
 (bumpy ground, a box on the route; a corridor of crates the drone mapped on flat ground, where on the height scan
-alone the drift moves them onto the route and the robot plans again, and with the object match it does not), and
-`plot_sensing`.
-`tests/test_teaming_task.py` also checks the range sensor's config (targets, pattern, the policy's inputs untouched)
-and the path-following command on a stand-in environment (the plain followers without new routes, a new route, the
-pose source, respawns).
+alone the drift moves them onto the route and the robot plans again, and with the object match it does not), a new
+route round a box planned with `plan_approach`, whose leg the robot stops at, and `plot_sensing`.
+`tests/test_teaming_task.py` also checks the range sensor's config (targets, pattern, the policy's inputs untouched),
+the path-following command on a stand-in environment (the plain followers without new routes, a new route, the
+pose source, respawns, final legs), and the script's side of a robot's new routes with `--standoff`: planned with
+`plan_approach` on its own map, handed to the command with their leg.
