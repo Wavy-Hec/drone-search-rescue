@@ -5,8 +5,9 @@
 * a wall changes the order, unreachable goals are left out and reported, the legs connect, the totals are the sums;
 * nearest neighbour + 2-opt (above 12 goals) is never worse than nearest neighbour alone;
 * ``scripts/rescue_finale.py --tour`` on the ground truth and on a drone_gcs report (needs env_isaaclab; skipped
-  elsewhere): every command of ``tour_legs.sh`` keeps the tour's stops (``--standoff 0``), and a tour refuses a
-  stand-off of its own.
+  elsewhere): a tour keeps its stops whatever the script's default stand-off, every command of ``tour_legs.sh``
+  keeps them too (``--standoff 0``: the leg of the tour, where the default would plan a final approach), and a tour
+  refuses a stand-off of its own.
 
 numpy + scipy (+ matplotlib for the figure): ``python tests/test_teaming_tour.py`` or under pytest.
 """
@@ -413,6 +414,19 @@ def _option(words: list[str], flag: str, count: int = 1) -> list[str]:
     return words[k + 1 : k + 1 + count]
 
 
+def _plan_leg(words: list[str], out: str | None = None) -> dict:
+    """``plan.json`` of a command of ``tour_legs.sh`` run in plan mode (CPU), written to ``out`` instead of the
+    command's own folder when given."""
+    command = [sys.executable, *words[1:-1], "--plan_only"]
+    if out is not None:
+        command[command.index("--out") + 1] = out
+    done = subprocess.run(
+        command, capture_output=True, text=True, timeout=300, env=dict(os.environ, CUDA_VISIBLE_DEVICES="")
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return json.loads((Path(_option(command, "--out")[0]) / "plan.json").read_text())
+
+
 def _check_tour_files(out: Path, tour: dict, start: list[float], speed: float) -> None:
     """What every tour's three files must show: connected legs, totals that are the sums, one command per leg."""
     legs = tour["legs"]
@@ -471,12 +485,27 @@ def test_rescue_finale_cli_tour_on_the_ground_truth():
         assert all(len(words) == 13 and "--tour_footprints" in words for words in _leg_commands(out))
         assert " leg  person" in r.stdout and r.stdout.count("\n   ") >= 3  # the table of legs
         assert "tour.json and tour_legs.sh" in r.stdout
+        # the first leg's command plans the leg of the tour again: no final approach, the same path; without its
+        # "--standoff 0" the script's default would end the leg in an approach, at a stop of its own
+        leg, words = tour["legs"][0], _leg_commands(out)[0]
+        plan = _plan_leg(words)
+        assert plan["goal_pin"]["id"] == leg["pin"]["id"]
+        assert plan["plan"]["approach"] is None and plan["approach_cfg"] is None
+        np.testing.assert_allclose(plan["path_xy"], leg["path_xy"], atol=1e-6)
+        k = words.index("--standoff")
+        other = _plan_leg([*words[:k], *words[k + 2 :]], out=f"{out}_leg1_default")
+        assert other["plan"]["approach"] is not None and other["approach_cfg"]["stand_off_m"] == 1.0
+        assert np.linalg.norm(np.subtract(other["path_xy"][-1], leg["stop_xy"])) > 0.25
 
         # a tour visits the pins: it does not go with a goal of its own, nor with stops of its own
         r, _ = _cli(Path(tmp) / "both", "--tour", "--goal_pin", "person_04")
         assert r.returncode != 0 and "--tour visits the person pins" in r.stderr
-        r, tour = _cli(Path(tmp) / "standoff", "--tour", "--standoff", "1")
-        assert r.returncode != 0 and "drop --standoff" in r.stderr and tour is None
+        r, refused = _cli(Path(tmp) / "standoff", "--tour", "--standoff", "1")
+        assert r.returncode != 0 and "drop --standoff" in r.stderr and refused is None
+        # the tour's own stops by name: the same tour
+        r, named = _cli(Path(tmp) / "named", "--tour", "3", "--standoff", "0")
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        assert {**named, "created": None} == {**tour, "created": None}
 
 
 def _tour_report(tmp: Path) -> Path:
@@ -557,14 +586,15 @@ def test_rescue_finale_cli_tour_on_a_drone_gcs_report():
         assert all(_option(words, "--report") == [str(report)] for words in _leg_commands(tmp / "all"))
         for leg, words in zip(tour["legs"], _leg_commands(tmp / "all"), strict=True):
             assert words[-1] == "$@" and "--tour_footprints" in words
-            command = [sys.executable, *words[1:-1], "--plan_only"]
-            done = subprocess.run(
-                command, capture_output=True, text=True, timeout=300, env=dict(os.environ, CUDA_VISIBLE_DEVICES="")
-            )
-            assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
-            plan = json.loads((Path(_option(words, "--out")[0]) / "plan.json").read_text())
+            plan = _plan_leg(words)
             assert plan["goal_pin"]["id"] == leg["pin"]["id"], leg["leg"]
+            assert plan["plan"]["approach"] is None and plan["approach_cfg"] is None, leg["leg"]
             np.testing.assert_allclose(plan["path_xy"], leg["path_xy"], atol=1e-6, err_msg=f"leg {leg['leg']}")
+        # without its "--standoff 0" the first leg would end in an approach to the pin's circle, 2.2 m from the pin
+        words = _leg_commands(tmp / "all")[0]
+        k = words.index("--standoff")
+        other = _plan_leg([*words[:k], *words[k + 2 :]], out=str(tmp / "all_leg1_default"))
+        assert other["plan"]["approach"] is not None and abs(other["plan"]["goal_snap_m"] - 2.2) < 1e-6
 
         # person 5 is the third nearest pin, but nobody can get there: the third stop is the farther person 7
         options = ("--no_surface_obstacles", "--max_slope", "20")

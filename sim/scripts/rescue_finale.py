@@ -10,12 +10,14 @@
    robot-radius inflation, then cost-weighted A* with start/goal snapping and smoothing (``drone_lab.teaming``).
    With a ``drone_gcs`` report that has a surface map (``maps/surface_max.npy``, from the camera's depth), anything
    standing more than ``--obstacle_height`` above the terrain map is a no-go area too, pinned or not
-   (``--no_surface_obstacles``: the pins only). ``--standoff S`` also plans the final approach: the route ends in a
-   straight leg to a stop S m from the person, beside them and facing them (``drone_lab.teaming.approach``; where no
-   stop passes its rules, the route ends at the free cell nearest the person, as without it). Writes ``plan.png``
-   and ``plan.json``. ``--plan_only`` stops here (no simulator). ``--tour [N]`` plans one route past the N nearest
-   reachable people instead (all of them without N), in the cheapest order, writes ``tour.png``, ``tour.json`` and
-   ``tour_legs.sh`` (one command per leg, to walk them one after another) and stops there too.
+   (``--no_surface_obstacles``: the pins only). The default robot's route ends in the final approach: a straight
+   leg to a stop 1 m from the person, beside them and facing them (``--standoff S``: S m, for any robot;
+   ``drone_lab.teaming.approach``). Where no stop passes its rules, with ``--standoff 0`` and for the other two
+   robots unless ``--standoff`` is given, it ends at the free cell nearest the person. Writes ``plan.png`` and
+   ``plan.json``. ``--plan_only`` stops here (no simulator). ``--tour [N]`` plans one route past the N nearest
+   reachable people instead (all of them without N), in the cheapest order, every leg to the free cell nearest its
+   person, writes ``tour.png``, ``tour.json`` and ``tour_legs.sh`` (one command per leg, to walk them one after
+   another) and stops there too.
 3. **Walk (GPU):** ``--robot custom_rubble`` (default): the custom quadruped (``quadruped_lab``) with sphere feet and
    its rubble policy (the converted 2.x height-scan policy, fine-tuned) on Isaac Sim PhysX, the drone mission's
    backend; ``--robot custom``: the same robot with the converted 2.x policy, also on PhysX; ``--robot go2``: the
@@ -39,7 +41,8 @@
 Examples (env_isaaclab, from the project root)::
 
     python scripts/rescue_finale.py --plan_only                                 # CPU: plan on the ground truth
-    python scripts/rescue_finale.py --plan_only --standoff 1 --sar_seed 2       # CPU: stop 1 m away, facing them
+    python scripts/rescue_finale.py --plan_only --sar_seed 2                    # CPU: stop 1 m away, facing them
+    python scripts/rescue_finale.py --plan_only --sar_seed 2 --standoff 0       # CPU: stop at the nearest free cell
     python scripts/rescue_finale.py --tour 4 --out tour                         # CPU: one route past 4 people
     python scripts/rescue_finale.py --video --out finale                        # walk it, follow-cam video
     python scripts/rescue_finale.py --num_envs 8 --out finale_x8                # 8 robots at once: success rate
@@ -173,13 +176,16 @@ plan_g.add_argument(
 plan_g.add_argument(
     "--standoff",
     type=float,
-    default=0.0,
+    default=None,
     metavar="S",
-    help="Stop S m from the person, beside them and facing their centre, at the end of a straight leg (0, the "
-    "default: at the free cell nearest them, wherever it is and facing wherever the robot came from). S counts from "
-    "the person's planning footprint: the exact outline on the ground truth, the pose-sized circle of a drone pin. "
-    "Where no stop passes its rules (the ground at the stop and along the leg, a free leg the robot can reach, the "
-    "turn onto it), the route ends as with 0. A tour keeps its stops: not with --tour.",
+    help="Stop S m from the person, beside them and facing their centre, at the end of a straight leg (0: at the "
+    "free cell nearest them, wherever it is and facing wherever the robot came from; default: "
+    + ", ".join(f"{p.stand_off_m:g} for {key}" for key, p in ROBOTS.items())
+    + "). S counts from the person's planning footprint: the exact outline on the ground truth, the pose-sized "
+    "circle of a drone pin. A stop must pass its rules (the ground at the stop and along the leg, a free leg the "
+    "robot can reach, the turn onto it): where none does S m out, the stop lies on the nearest ring further out that "
+    "has one, 0.25 m apart and a margin inside --max_goal_snap, and where none does at all the route ends as with "
+    "0. A tour stops as with 0: --tour takes no S above 0.",
 )
 plan_g.add_argument(
     "--person_pose",
@@ -301,6 +307,8 @@ parser.add_argument("--out", type=str, default=None, help="Run name under runs/ 
 parser.add_argument("--theme", choices=("light", "dark"), default="light", help="Figure theme.")
 add_launcher_args(parser)
 args_cli, hydra_overrides = parser.parse_known_args()
+if args_cli.standoff is None:  # not given: the robot's own stop; a tour stops at the free cell nearest each person
+    args_cli.standoff = 0.0 if args_cli.tour is not None else ROBOTS[args_cli.robot].stand_off_m
 
 """Rest everything follows."""
 
@@ -487,7 +495,9 @@ def goal_footprint(footprints: Sequence[Footprint], goal_pin: Pin) -> Footprint:
 
 
 def approach_settings() -> ApproachCfg | None:
-    """The final approach ``--standoff`` asks for; None for 0 (the route ends at the free cell nearest the person)."""
+    """The final approach ``--standoff`` asks for (not given: the robot's own
+    :attr:`~drone_lab.teaming.robots.RobotProfile.stand_off_m`, and 0 on a tour); None for 0 (the route ends at the
+    free cell nearest the person)."""
     return ApproachCfg(stand_off_m=float(args_cli.standoff)) if args_cli.standoff > 0.0 else None
 
 
@@ -495,10 +505,11 @@ def log_approach(plan: PlanResult) -> None:
     """Say where the route's final approach stops, or that no stop passed its rules."""
     a = plan.approach
     if a is None:
+        within = args_cli.max_goal_snap - approach_settings().goal_snap_margin_m
         log(
-            f"approach: none of the stops {args_cli.standoff:g} m from the person passes the rules (the ground at the "
-            "stop and along the leg, a free leg the robot can reach, the turn onto it): the route ends at the free "
-            "cell nearest them, as with --standoff 0"
+            f"approach: no stop {args_cli.standoff:g} m or more from the person's footprint and within {within:g} m "
+            "of their centre passes the rules (the ground at the stop and along the leg, a free leg the robot can "
+            "reach, the turn onto it): the route ends at the free cell nearest them, as with --standoff 0"
         )
         return
     log(
@@ -509,9 +520,10 @@ def log_approach(plan: PlanResult) -> None:
 
 
 def new_route_planner(ctx: dict) -> PlanFn | None:
-    """How a robot that maps on its own (``--replan``) plans a new route: the way the first route was planned. With
-    ``--standoff``, :func:`plan_approach` on the robot's own map to the same footprint, face and settings, from where
-    the robot is (with the start and goal snapping of every new plan); else None, A* to the person."""
+    """How a robot that maps on its own (``--replan``) plans a new route: the way the first route was planned. With a
+    final approach, :func:`plan_approach` on the robot's own map to the same footprint, face and settings, from where
+    the robot is (with the start and goal snapping of every new plan); without one (``--standoff 0``, a goal that is
+    no person) None, A* to the goal."""
     cfg: ApproachCfg | None = ctx["approach_cfg"]
     if cfg is None:
         return None
@@ -717,7 +729,9 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
         sized = people if a.tour_footprints else [goal_pin]
         footprints = goal_footprints(pins, sized)
         tmap = compute_traversability(z, grid, tcfg, footprints=footprints, obstacles=obstacles)
-        if approach_cfg is None:
+        # the approach ends next to a person: another goal (--goal_pin with the landing pad, a crate) gets none
+        with_approach = approach_cfg is not None and goal_pin.label == "person"
+        if not with_approach:
             plan: PlanResult = plan_path(tmap, start, goal_pin.xy, max_goal_snap_m=a.max_goal_snap)
         else:  # a stop next to the person's planning footprint, else the route above as it is
             plan = plan_approach(
@@ -743,7 +757,9 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
         f"start {start.round(2).tolist()}"
     )
     log(f"plan ({time.time() - t0:.2f} s): {plan.message}")
-    if approach_cfg is not None and plan.success:
+    if not with_approach:
+        approach_cfg = None  # no approach was planned, and a robot that maps on its own plans none either
+    elif plan.success:
         log_approach(plan)
 
     # a drone pin against the truth: which real person it marks, and how far off it is
@@ -813,7 +829,7 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
         "elevation": z,
         "obstacles": obstacles,
         "footprints": footprints,
-        "goal_footprint": None if approach_cfg is None else goal_footprint(footprints, goal_pin),
+        "goal_footprint": goal_footprint(footprints, goal_pin) if with_approach else None,
         "traversability_cfg": tcfg,
         "approach_cfg": approach_cfg,
     }
@@ -2099,7 +2115,7 @@ def format_summary(s: dict) -> str:
 
 
 def main() -> int:
-    if not args_cli.standoff >= 0.0:
+    if not 0.0 <= args_cli.standoff < math.inf:
         sys.exit("[rescue] --standoff S: S is how far from the person to stop [m] (0: at the free cell nearest them)")
     profile = robot_profile()
     run_dir = resolve_run_dir(args_cli.out)

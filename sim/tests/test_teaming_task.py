@@ -13,12 +13,14 @@
   its leg through a fall, a route file gives the leg of its approach;
 * the robot profiles; the default plan; the script's CPU plan mode on the ground truth, a drone_lab survey map and a
   drone_gcs mission report;
-* the final approach (``--standoff``): plan mode on the ground truth of site 2 (a straight leg to a stop 1 m from the
-  person, facing them) and of site 0 (no stop passes its rules: the route of before); the script's walk with the
-  simulator replaced by kinematic robots under the task's own command (the planned leg reaches the command, the
-  robots stop at the line across it, every robot's summary measures its stop as ``walk.csv`` gives it, every key of
-  before kept); the leg and the new routes of a robot that maps on its own; the outline a stop is measured against,
-  and rows without a pose.
+* the final approach (``--standoff``: not given, 1 m for the default robot and 0 for the other two and on a tour):
+  plan mode on the ground truth of site 2 (a straight leg to a stop 1 m from the person, facing them; with
+  ``--standoff 0`` the route to the free cell nearest them) and of site 0 (no stop passes its rules: the route of
+  ``--standoff 0``; nor is one planned to a goal without a footprint); the script's walk with the simulator replaced
+  by kinematic robots under the task's own command (the planned leg reaches the command, the robots stop at the line
+  across it, every robot's summary measures its stop as ``walk.csv`` gives it, every key of before kept; with
+  ``--standoff 0`` no leg and no line); the leg and the new routes of a robot that maps on its own; the outline a stop
+  is measured against, and rows without a pose.
 
 Needs env_isaaclab (Isaac Lab configs, no simulator): ``CUDA_VISIBLE_DEVICES= python tests/test_teaming_task.py``.
 Skipped elsewhere.
@@ -658,6 +660,8 @@ def test_robot_profiles():
         custom.lookahead_m,
         custom.camera_scale,
     )
+    # only the robot that was walked with a final approach ends its route in one unless asked
+    assert (rubble.stand_off_m, custom.stand_off_m, go2.stand_off_m) == (1.0, 0.0, 0.0)
     # the custom quadruped is larger than a Go2 (0.89 m x 0.47 m): it needs more room and fits its plane to its body
     tc, tg = custom.traversability, go2.traversability
     assert tc.robot_radius_m > tg.robot_radius_m and tc.footprint_radius_m > tg.footprint_radius_m
@@ -703,8 +707,8 @@ def _cli(out: Path, *args: str) -> tuple[subprocess.CompletedProcess, dict | Non
 
 def test_rescue_finale_plan_only_cli():
     """Default: the custom quadruped (its rubble policy) on the ground truth of SAR site 0 goes to a lying person
-    15-25 m from the landing pad, down into the crater; the Go2 on the plain terrain still plans to a standing person
-    on the hill."""
+    15-25 m from the landing pad, down into the crater, where no stop of the final approach passes its rules: the
+    route of ``--standoff 0``; the Go2 on the plain terrain still plans to a standing person on the hill."""
     require("isaaclab")
     require("trimesh")
     from drone_lab.teaming.robots import ROBOTS
@@ -724,34 +728,46 @@ def test_rescue_finale_plan_only_cli():
         assert len(plan["path_xy"]) == len(plan["path_z"]) > 100
         assert (out / "plan.png").stat().st_size > 50_000 and (out / "traversability.npz").is_file()
         assert not (out / "summary.json").exists()  # no walk in plan-only mode
-        assert plan["plan"]["approach"] is None and plan["approach_cfg"] is None
+        # this robot's route ends in a final approach by default (--standoff 1), but every stop within 2.5 m of
+        # person_08 lies on ground steeper than 17 deg: no approach
+        assert plan["plan"]["approach"] is None and plan["approach_cfg"]["stand_off_m"] == 1.0
+        assert "approach: no stop 1 m or more from the person's footprint and within 2.25 m of their centre" in r.stdout
 
-        # every stop within 2.5 m of person_08 lies on ground steeper than 17 deg: no approach, and the route is the
-        # one above, point for point
-        r, fallback = _cli(Path(tmp) / "standoff", "--standoff", "1")
+        # and the route is the one of --standoff 0 (the free cell nearest the person), point for point
+        r, nearest = _cli(Path(tmp) / "standoff0", "--standoff", "0")
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-        assert fallback["goal_pin"] == goal and fallback["plan"]["approach"] is None
-        assert fallback["approach_cfg"]["stand_off_m"] == 1.0 and "approach: none of the stops 1 m" in r.stdout
-        assert fallback["path_xy"] == plan["path_xy"] and fallback["plan"] == plan["plan"]
+        assert nearest["goal_pin"] == goal and nearest["plan"]["approach"] is None and nearest["approach_cfg"] is None
+        assert "approach:" not in r.stdout
+        assert nearest["path_xy"] == plan["path_xy"] and nearest["plan"] == plan["plan"]
 
+        # the approach ends next to a person: back to the landing pad from the border, no approach is planned at all
+        r, pad = _cli(Path(tmp) / "pad", "--goal_pin", "landing_pad_00", "--start", "0", "-22")
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        assert pad["goal_pin"]["class"] == "landing_pad" and pad["plan"]["success"] and pad["plan"]["length_m"] > 20.0
+        assert pad["plan"]["approach"] is None and pad["approach_cfg"] is None and "approach:" not in r.stdout
+
+        # the Go2 was not walked with a final approach: it stops at the free cell nearest the person unless asked
         out = Path(tmp) / "go2"
         r, plan = _cli(out, "--robot", "go2", "--plain_terrain", "--goal", "-16", "5", "--person_pose", "standing")
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
         assert plan["robot"] == "go2" and plan["sar_seed"] is None and plan["pins_source"] == "none"
         assert plan["plan"]["success"] and plan["person_xy"] == [-16.0, 5.0]
         assert plan["traversability_cfg"] == ROBOTS["go2"].traversability.to_dict()
+        assert plan["approach_cfg"] is None and "approach:" not in r.stdout
 
 
 def test_rescue_finale_cli_plans_the_final_approach():
-    """``--standoff 1`` on the ground truth of site 2: the route to its default person (person_04, sitting) ends in a
-    straight 2 m leg to a stop 1 m from the person's outline, facing their centre; without it the route to the same
-    person stops at the free cell nearest them, closer to their outline."""
+    """The default (``--standoff 1``, given or not) on the ground truth of site 2: the route to its default person
+    (person_04, sitting) ends in a straight 2 m leg to a stop 1 m from the person's outline, facing their centre; with
+    ``--standoff 0`` the route to the same person stops at the free cell nearest them, closer to their outline."""
     require("isaaclab")
     require("trimesh")
     from drone_lab.teaming.outcome import outline_distance
+    from drone_lab.teaming.planner import plan_path
+    from drone_lab.teaming.traversability import compute_traversability
 
     with tempfile.TemporaryDirectory() as tmp:
-        r, plan = _cli(Path(tmp) / "approach", "--sar_seed", "2", "--standoff", "1")
+        r, plan = _cli(Path(tmp) / "approach", "--sar_seed", "2")
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
         a, goal = plan["plan"]["approach"], plan["goal_pin"]
         assert a is not None and a["flaws"] == [] and a["leg_m"] == 2.0 and "approach: stops 1.00 m" in r.stdout
@@ -767,10 +783,30 @@ def test_rescue_finale_cli_plans_the_final_approach():
         assert len(leg) >= 20 and np.abs((leg - stop) @ np.array([-heading[1], heading[0]])).max() < 1e-3
         assert np.allclose(leg[0], a["leg_start_xy"], atol=0.01)
 
-        r, today = _cli(Path(tmp) / "today", "--sar_seed", "2")
+        # naming the default plans the same, down to the last number
+        r, named = _cli(Path(tmp) / "named", "--sar_seed", "2", "--standoff", "1")
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-        assert today["goal_pin"]["id"] == goal["id"] and today["plan"]["approach"] is None
-        assert outline_distance(np.array(today["path_xy"][-1]), outline)[0] < 0.9
+        assert {**named, "created": None} == {**plan, "created": None}
+
+        r, nearest = _cli(Path(tmp) / "nearest", "--sar_seed", "2", "--standoff", "0")
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        assert nearest["goal_pin"]["id"] == goal["id"] and nearest["plan"]["approach"] is None
+        assert nearest["approach_cfg"] is None and "approach:" not in r.stdout
+        assert outline_distance(np.array(nearest["path_xy"][-1]), outline)[0] < 0.9
+        # it is plan_path's route to the person's centre on the script's own map
+        mod = _load_finale("--sar_seed", "2", "--standoff", "0")
+        site = mod.load_map_and_pins()
+        pin = next(p for p in site["pins"] if p.id == goal["id"])
+        tmap = compute_traversability(
+            site["z"],
+            site["grid"],
+            mod.traversability_cfg(mod.robot_profile()),
+            footprints=mod.goal_footprints(site["pins"], [pin]),
+            obstacles=site["obstacles"],
+        )
+        direct = plan_path(tmap, site["start"], pin.xy, max_goal_snap_m=2.5)
+        assert nearest["path_xy"] == np.round(direct.path_xy, 4).tolist()
+        assert nearest["plan"] == json.loads(json.dumps(direct.to_dict()))
 
 
 # ------------------------------------------------------------------------------- the walk, without a simulator
@@ -908,17 +944,41 @@ def _walk_requirements():
         require(module)
 
 
+def test_rescue_finale_stops_a_metre_from_the_person_unless_told_otherwise():
+    """``--standoff`` not given is the robot's own stop: 1 m for the default robot (the settings of ``--standoff 1``),
+    the free cell nearest the person for the two robots that were not walked with a final approach. A tour keeps its
+    own stops (0), and a stand-off given with a tour stays as given (``build_tour`` refuses it)."""
+    require("isaaclab.app")
+    from drone_lab.teaming.approach import ApproachCfg
+    from drone_lab.teaming.robots import ROBOTS
+
+    default = _load_finale()
+    assert default.args_cli.robot == "custom_rubble" and ROBOTS["custom_rubble"].stand_off_m == 1.0
+    assert default.args_cli.standoff == 1.0 and default.args_cli.tour is None
+    assert default.approach_settings() == _load_finale("--standoff", "1").approach_settings() == ApproachCfg()
+    assert ApproachCfg().stand_off_m == 1.0 and _load_finale("--standoff", "0.5").approach_settings().stand_off_m == 0.5
+    for robot in ("custom", "go2"):
+        mod = _load_finale("--robot", robot)
+        assert ROBOTS[robot].stand_off_m == 0.0 and mod.args_cli.standoff == 0.0 and mod.approach_settings() is None
+        assert _load_finale("--robot", robot, "--standoff", "1").approach_settings() == ApproachCfg()
+    for argv in (("--standoff", "0"), ("--tour",), ("--tour", "3"), ("--tour", "--standoff", "0")):
+        mod = _load_finale(*argv)
+        assert mod.args_cli.standoff == 0.0 and mod.approach_settings() is None, argv
+    assert _load_finale("--tour", "--standoff", "1").args_cli.standoff == 1.0
+
+
 def test_rescue_finale_walk_measures_the_stop_next_to_the_person():
-    """The walk of ``--sar_seed 2 --standoff 1`` with two robots, the simulator replaced by :class:`_WalkEnv`: the
-    command gets the planned leg and the robots stop at the line across its end; every robot's summary measures its
-    stop against the real person (person_04's outline and centre), the same numbers as from ``walk.csv``, with every
-    key of before kept; the summary has the planned approach, and ``summary.txt`` the stops."""
+    """The walk of ``--sar_seed 2`` (the default stop: ``--standoff 1``) with two robots, the simulator replaced by
+    :class:`_WalkEnv`: the command gets the planned leg and the robots stop at the line across its end; every robot's
+    summary measures its stop against the real person (person_04's outline and centre), the same numbers as from
+    ``walk.csv``, with every key of before kept; the summary has the planned approach, and ``summary.txt`` the
+    stops."""
     _walk_requirements()
     from drone_lab.teaming.outcome import approach_walk_metrics
 
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "walk"
-        mod = _load_finale("--sar_seed", "2", "--standoff", "1", "--num_envs", "2", "--out", str(out))
+        mod = _load_finale("--sar_seed", "2", "--num_envs", "2", "--out", str(out))
         (env,) = _walk_offline(mod)
         plan = json.loads((out / "plan.json").read_text())
         summary_text = (out / "summary.json").read_text()
@@ -963,6 +1023,31 @@ def test_rescue_finale_walk_measures_the_stop_next_to_the_person():
         assert "stops            : stand-off 1.0" in text and "(2 robots)" in text
 
 
+def test_rescue_finale_walk_with_standoff_0_stops_at_the_free_cell_nearest_the_person():
+    """The walk of ``--sar_seed 2 --standoff 0`` (what every leg of a tour walks with): the route to the free cell
+    nearest the person, no leg for the command, the robot stops within the circle around the route's end wherever it
+    came from, not at a line facing the person; the summary says there is no approach and still measures the stop."""
+    _walk_requirements()
+    from drone_lab.teaming.outcome import outline_distance
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "walk"
+        (env,) = _walk_offline(_load_finale("--sar_seed", "2", "--standoff", "0", "--out", str(out)))
+        plan = json.loads((out / "plan.json").read_text())
+        s = json.loads((out / "summary.json").read_text())
+        assert env.closed and plan["plan"]["approach"] is None and plan["approach_cfg"] is None
+        assert "approach" in s and s["approach"] is None
+        assert env.term.planned_route.final_leg_m == 0.0 and not any(f.stops_at_line for f in env.term.followers)
+        assert (s["robots"], s["arrivals"], s["strict_successes"]) == (1, 1, 1)
+        # the route ends 0.77 m from person_04's outline; the robot stops up to 0.35 m short of its end
+        planned = outline_distance(np.array(plan["path_xy"][-1]), np.array(plan["goal_pin"]["footprint_xy"]))[0]
+        assert all(k in s for k in STOP_KEYS) and planned < 0.9 and planned < s["stand_off_m"] < planned + 0.35
+        assert 0.05 < s["final_distance_to_goal_m"] <= 0.35 and s["facing_error_deg"] > 3.0
+        text = (out / "summary.txt").read_text()
+        assert "approach         : none, the route ends at the free cell nearest the person" in text
+        assert f"next to person   : stand-off {s['stand_off_m']:.2f} m from their outline" in text
+
+
 def _approach_world():
     """A person lying on the back along x at (16, 6) on 20 m x 12 m of flat ground, their footprint, the route the
     custom quadruped plans to a stop 1 m from them, and the planning inputs: ``(grid, elevation, traversability
@@ -1003,7 +1088,7 @@ def test_rescue_finale_hands_the_final_leg_to_the_command_and_to_new_routes():
     from drone_lab.teaming.planner import plan_path
     from drone_lab.teaming.traversability import compute_traversability
 
-    mod = _load_finale("--standoff", "1", "--replan")
+    mod = _load_finale("--replan")  # the default stop: --standoff 1
     grid, z, tcfg, person, plan = _approach_world()
     tmap = compute_traversability(z, grid, tcfg, [person])
     pin = Pin("person_00", "person", person.x, person.y, pose="lying_back")
@@ -1022,7 +1107,8 @@ def test_rescue_finale_hands_the_final_leg_to_the_command_and_to_new_routes():
     cfg = ctx["approach_cfg"]
     same = plan_approach(tmap, (4.0, 7.0), person, cfg=cfg, max_goal_snap_m=2.5, max_start_snap_m=2.0)
     assert cfg.stand_off_m == 1.0 and plan_fn(tmap, np.array([4.0, 7.0])).to_dict() == same.to_dict()
-    assert mod.new_route_planner({**ctx, "approach_cfg": None}) is None and _load_finale().approach_settings() is None
+    assert mod.new_route_planner({**ctx, "approach_cfg": None}) is None
+    assert _load_finale("--standoff", "0", "--replan").approach_settings() is None  # new routes with A* to the person
 
     # the robot at the start of the route, its range sensor (the simulator's pattern: 24 rings, a ray every 1.5 deg)
     # seeing a box 5 m ahead on it
@@ -1241,6 +1327,15 @@ def test_rescue_finale_cli_plans_on_a_drone_gcs_mission_report():
         assert (check["true_person"], check["pose"]) == ("person_08", "lying_side")
         assert abs(check["pin_error_m"] - 0.3) < 1e-3
         assert "check: the pin marks person_08" in r.stdout
+        # the default robot looks for a stop next to the pin's circle, and none passes in the crater
+        assert plan["plan"]["approach"] is None and plan["approach_cfg"]["stand_off_m"] == 1.0
+        assert "approach: no stop 1 m or more from the person's footprint" in r.stdout
+
+        # back to the report's landing pad pin, which gets a circle like any goal pin: no person, so no approach
+        r, pad = _cli(Path(tmp) / "pad", "--report", str(report), "--goal_pin", "1", "--start", "0", "-22")
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        assert pad["goal_pin"]["class"] == "landing_pad" and pad["plan"]["success"] and pad["plan"]["length_m"] > 20.0
+        assert pad["plan"]["approach"] is None and pad["approach_cfg"] is None and "approach:" not in r.stdout
 
 
 if __name__ == "__main__":

@@ -9,7 +9,9 @@
   about 2 s on PhysX, so it walks on Newton).
 
 The planner limits follow each policy's training terrain and what it was measured to walk, and the robot's size;
-``scripts/rescue_finale.py`` uses them unless a ``--max_*`` / ``--robot_radius`` flag overrides one.
+``scripts/rescue_finale.py`` uses them unless a ``--max_*`` / ``--robot_radius`` flag overrides one. Only
+``custom_rubble`` ends its route in a final approach by default (``stand_off_m``): it is the robot that was walked with
+one.
 """
 
 from __future__ import annotations
@@ -56,6 +58,10 @@ class RobotProfile:
     """Forward speed on open, straight stretches [m/s]."""
     lookahead_m: float = 0.8
     """Pure-pursuit look-ahead [m]."""
+    stand_off_m: float = 0.0
+    """Where the route to one person stops when ``--standoff`` is not given: this far from the person's planning
+    footprint, at the end of a final approach (:mod:`~drone_lab.teaming.approach`) [m]; 0: at the free cell nearest
+    the person, for a robot that was not walked with an approach."""
     camera_scale: float = 1.0
     """Follow-camera distance relative to a Go2-sized robot."""
 
@@ -104,6 +110,9 @@ CUSTOM_QUAD_RUBBLE = RobotProfile(
     traversability=replace(CUSTOM_QUAD.traversability, max_climb_deg=22.0),
     cruise_speed=CUSTOM_QUAD.cruise_speed,
     lookahead_m=CUSTOM_QUAD.lookahead_m,
+    # walked with the final approach on sites 0-9 and to the pins of the recorded mission: as many strict successes
+    # as without it and no fall (the teaming README, results)
+    stand_off_m=1.0,
     camera_scale=CUSTOM_QUAD.camera_scale,
 )
 """The custom quadruped with sphere feet: ``quadruped_lab`` task ``Isaac-Velocity-Rubble-Custom-Quad-v0``, the 2.x
