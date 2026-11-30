@@ -36,7 +36,7 @@ site live and pins every person it finds, and a four-legged robot walks over the
        alt="The drone camera in the ground station: the fine-tuned detector boxes people, the forklift and barrels, each with its map coordinates">
   <br>
   <img src="docs/media/finale.gif" width="884"
-       alt="Rescue finale: the custom quadruped walks the route planned on the drone's map down into the crater and stops next to the person lying there">
+       alt="Rescue finale: the custom quadruped walks the route planned on the drone's map, turns onto a straight leg and stops in front of the person sitting at the foot of the hill, facing them">
 </p>
 
 ## How it works

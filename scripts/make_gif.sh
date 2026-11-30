@@ -20,9 +20,9 @@
 # The README GIFs (docs/media/) come from one mission. Run the commands that
 # scripts/run_demo.sh --dry-run --headless --video --record --finale --name gifs prints, with these changes:
 #   - sar_mission.py: add --video_size 1920 1080;
-#   - rescue_finale.py: add --goal_pin 34 (the person lying in the crater) and --out finale_gifs_720, and keep its
-#     default 1280 x 720 (its HUD and minimap have a fixed size in pixels: rendered at 1920, the HUD text would be
-#     8 px high in the 884 px GIF);
+#   - rescue_finale.py: add --out finale_gifs_720 (the walk to the person the planner picks, pin 39, sitting at the
+#     foot of the hill: its route ends in the final approach), and keep its default 1280 x 720 (its HUD and minimap
+#     have a fixed size in pixels: rendered at 1920, the HUD text would be 8 px high in the 884 px GIF);
 #   - then, in gcs/, replay the recorded link into a bigger dashboard: python scripts/gcs.py --replay
 #     runs/gifs/link.dgcrec --replay-speed 1 --size 2050x1350 --name gifs_2050 --weights ... --headless.
 # The dashboard GIFs come from a lossless copy of that dashboard video, dashboard_lossless.mkv, which gcs.py cannot
@@ -38,8 +38,9 @@
 #                      --dashboard --no-denoise --crop 1387:1301:663:49 --width 1387 --fps 12 --start 28.75 \
 #                      --speed 24 --hold 1                                  # map panel, the pad to the landing
 #   finale.gif     scripts/make_gif.sh sim/runs/finale_gifs_720/rescue.mp4 docs/media/finale.gif --width 884 \
-#                      --colors 32 --dither bayer5 --start 17 --duration 10.28 --fps 12.5 --hold 1
-#                                                                           # the walk's last 10 s, to the end card
+#                      --colors 32 --dither bayer5 --start 23 --duration 10.28 --fps 12.5 --hold 1
+#                                         # the walk's last 10 s, to the end card: the video's length - 14.28 s
+#                                         # (a 3 s title card, the walk with its 2 s hold, a 4 s end card)
 # The dashboard crops of a W x H dashboard from W = 1560 up, where the camera panel is 640 wide (drone_gcs/dashboard.py,
 # Dashboard.__init__): the camera panel 642:508:11:49 and the map panel with the HUD below it (W-663):(H-49):663:49
 # (937:851:663:49 at the default 1600 x 900). From W = H + 674 up the square map fills the map panel's height.

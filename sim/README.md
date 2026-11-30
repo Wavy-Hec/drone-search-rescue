@@ -149,7 +149,7 @@ check with perfect boxes and the loop rates are in the [ground station's results
 
 <p align="center">
   <img src="../docs/media/finale.gif" width="884"
-       alt="Rescue finale: the custom quadruped walks the route planned on the drone's map down into the crater and stops next to the person lying there">
+       alt="Rescue finale: the custom quadruped walks the route planned on the drone's map, turns onto a straight leg and stops in front of the person sitting at the foot of the hill, facing them">
 </p>
 
 After the mission, a ground robot goes to a person the drone found. The custom quadruped (`quadruped_lab`, with sphere
@@ -160,6 +160,10 @@ with A*, and follows it with pure pursuit. Where the ground allows, the route en
 from the person, facing them (the final approach). It starts on the drone's landing pad and walks on Isaac Sim PhysX,
 the drone mission's backend, over the same seeded terrain and dressed site. Method, options and tests:
 [`src/drone_lab/teaming/README.md`](src/drone_lab/teaming/README.md).
+
+The GIF is the walk to the person the planner picks on the recorded mission's report, sitting at the foot of a hill
+(pin 39). The stills below are an earlier walk, to the person lying in the crater, where no stop of an approach passes
+and the robot stops at the free cell nearest them.
 
 ![The quadruped next to the person in the crater, after walking the route planned on the drone's map](docs/images/rescue_finale_arrival.jpg)
 
