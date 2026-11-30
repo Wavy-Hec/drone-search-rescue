@@ -248,6 +248,11 @@ def approach_walk_metrics(
     the last row). ``outline`` (K, 2): the person's outline [m] (None: unknown); ``centre_xy``: their centre [m]. The
     body is a ``length`` x ``width`` rectangle [m] around the robot's centre (:func:`body_rectangle`).
 
+    A value that is not finite (NaN, as a simulator step that blew up leaves it) is unknown, and each measure leaves
+    out the rows where a value it needs is unknown: a row without a known time, position and heading counts for none
+    of the measures of where the robot was, a row without a known speed (yaw-rate command) not for the top speed (the
+    fastest turn). A measure without a row left is None, so none is ever NaN.
+
     At the arrival (the first row at or after ``arrival_t``) and at the end of the hold (the last row at or before
     ``hold_end_t``, not before the arrival's):
 
@@ -269,6 +274,9 @@ def approach_walk_metrics(
     t = np.asarray(t, dtype=float).reshape(-1)
     xy = np.asarray(xy, dtype=float).reshape(-1, 2)
     yaw = np.asarray(yaw, dtype=float).reshape(-1)
+    speed = np.asarray(speed, dtype=float).reshape(-1)
+    turns = np.abs(np.asarray(yaw_rate_cmd, dtype=float).reshape(-1))
+    steep = np.asarray(slope_deg, dtype=float).reshape(-1) >= STEEP_SLOPE_DEG
     out: dict = dict.fromkeys(
         (
             "stand_off_m",
@@ -280,13 +288,16 @@ def approach_walk_metrics(
             "steep_yaw_rate_max",
         )
     )
+    known_speed, known_turn = np.isfinite(speed), np.isfinite(turns)
+    if known_speed.any():
+        out["top_speed_mps"] = _rounded(speed[known_speed].max(), 3)
+    if known_turn.any():
+        out["steep_yaw_rate_max"] = _rounded(np.max(turns[known_turn & steep], initial=0.0), 3)
+    posed = np.isfinite(t) & np.isfinite(xy).all(axis=1) & np.isfinite(yaw)
+    t, xy, yaw = t[posed], xy[posed], yaw[posed]
     if len(t) == 0:
         return out
     poly = None if outline is None else np.asarray(outline, dtype=float).reshape(-1, 2)
-    steep = np.asarray(slope_deg, dtype=float).reshape(-1) >= STEEP_SLOPE_DEG
-    turns = np.abs(np.asarray(yaw_rate_cmd, dtype=float).reshape(-1))
-    out["top_speed_mps"] = _rounded(np.max(np.asarray(speed, dtype=float)), 3)
-    out["steep_yaw_rate_max"] = _rounded(np.max(turns[steep], initial=0.0), 3)
     if poly is not None:
         # all of the body lies within half its diagonal of its centre, so only the rows whose centre comes within
         # that of the closest centre can hold the closest body

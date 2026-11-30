@@ -330,5 +330,44 @@ def test_approach_walk_metrics_edges():
     assert all(v is None for v in m.values()) and len(m) == 7
 
 
+def test_approach_walk_metrics_leave_out_unknown_rows():
+    """Rows with an unknown time, position, heading, speed or yaw-rate command (NaN) count for none of the measures
+    that need them. Added to the synthetic walk (one just after the arrival time, one just before the end of the
+    hold, two closer to the person, two with nothing known but steep ground), they change nothing; with every row
+    unknown every measure is None. No value is ever NaN."""
+    import json
+
+    import numpy as np
+
+    from drone_lab.teaming.outcome import approach_walk_metrics
+
+    t, xy, yaw, speed, wz, slope = _approach_walk()
+    m = approach_walk_metrics(t, xy, yaw, speed, wz, slope, 4.7, 6.8, PERSON, [0.0, 0.0])
+    nan = math.nan
+    rows = [list(row) for row in zip(t, xy[:, 0], xy[:, 1], np.degrees(yaw), speed, wz, slope, strict=True)]
+    unknown = {  # before row k: t [s], x, y [m], yaw [deg], speed [m/s], yaw-rate command [rad/s], slope [deg]
+        5: (1.1, nan, nan, nan, nan, nan, 20.0),  # nothing known, on steep ground
+        13: (3.05, 0.0, -3.0, 90.0, nan, nan, 20.0),  # where it was, but not how fast or how it was turned
+        19: (4.72, 0.0, nan, 90.0, 0.5, 0.0, 0.0),  # after the arrival time, before the arrival's row: no position
+        26: (nan, 0.0, -0.6, 90.0, 0.0, 0.0, 0.0),  # in the hold, 0.6 m closer to the person: no time
+        27: (6.7, 0.0, -0.6, nan, 0.0, 0.0, 0.0),  # the same with no heading
+        28: (6.78, nan, nan, 95.0, 0.0, 0.0, 0.0),  # after the hold's last row, before its end: no position
+    }
+    for k in sorted(unknown, reverse=True):
+        rows.insert(k, list(unknown[k]))
+    rows = np.array(rows)
+    walk = (rows[:, 0], rows[:, 1:3], np.radians(rows[:, 3]), rows[:, 4], rows[:, 5], rows[:, 6])
+    assert len(rows) == 35 and np.isnan(rows).any(axis=1).sum() == 6
+    got = approach_walk_metrics(*walk, 4.7, 6.8, PERSON, [0.0, 0.0])
+    assert got == m and "NaN" not in json.dumps(got), (got, m)
+    # every row unknown: nothing to measure
+    blank = np.full(29, nan)
+    m = approach_walk_metrics(t, np.full((29, 2), nan), blank, blank, blank, slope, 4.75, 6.75, PERSON, [0.0, 0.0])
+    assert all(v is None for v in m.values()) and len(m) == 7
+    # only the speeds unknown: the top speed is, the rest is measured
+    m = approach_walk_metrics(t, xy, yaw, blank, wz, slope, 4.75, 6.75, PERSON, [0.0, 0.0])
+    assert m["top_speed_mps"] is None and m["steep_yaw_rate_max"] == 0.5 and m["stand_off_m"] == 0.95
+
+
 if __name__ == "__main__":
     main_for(globals(), "test_teaming_outcome")
