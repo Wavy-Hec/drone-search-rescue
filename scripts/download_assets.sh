@@ -2,7 +2,7 @@
 # Download the release assets (trained models, demo video) and check them against the release's SHA256SUMS.txt.
 #
 #   scripts/download_assets.sh                    # every asset of the latest release
-#   scripts/download_assets.sh --tag v1.0.0       # a given release
+#   scripts/download_assets.sh --tag v1.1.0       # a given release
 #   scripts/download_assets.sh --only drone_sar_yolo26n.pt
 #   scripts/download_assets.sh --list             # show what goes where; downloads nothing
 #
