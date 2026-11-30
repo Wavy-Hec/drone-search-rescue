@@ -13,7 +13,9 @@ the simulator and in the CPU tests:
 * every :attr:`OnboardCfg.map_period_s` (:attr:`OnboardCfg.replan`), it fuses each robot's ray hits into its own
   map (:class:`~.online_map.RobotMap`), brings its cost map up to date
   (:class:`~.traversability.IncrementalTraversability`) and checks its route (:class:`~.replan.Replanner`); the
-  new routes come back to be handed to the path follower.
+  new routes come back to be handed to the path follower, each with the straight leg it ends in
+  (:attr:`~.replan.Replanner.final_leg_m`). A new route is planned as the caller asks (``plan_fn``, e.g. an
+  approach to the person on the robot's own map), else with A* to the person.
 
 With a pose estimate, the hits go into the map where the robot thinks they are: from the sensor's true pose (where
 the rays really started) into the robot's frame, then into the world with the estimate. The object match takes the
@@ -36,7 +38,7 @@ from drone_lab.mapping import GridSpec
 
 from .localization import DriftingOdometry, LocalizerCfg, MapLocalizer, OdometryDriftCfg, wrap_angle
 from .online_map import RobotMap, RobotMapCfg
-from .replan import ReplanCfg, Replanner
+from .replan import PlanFn, ReplanCfg, Replanner
 from .traversability import (
     Footprint,
     IncrementalTraversability,
@@ -134,6 +136,8 @@ class OnboardSensing:
         goal_xy: ArrayLike,
         num_robots: int,
         step_dt: float,
+        final_leg_m: float = 0.0,
+        plan_fn: PlanFn | None = None,
     ):
         """
         Args:
@@ -145,6 +149,10 @@ class OnboardSensing:
             goal_xy: The person the robots walk to [m].
             num_robots: Robots in the walk.
             step_dt: Policy step [s].
+            final_leg_m: The straight leg the planned route ends in [m] (0: none): once on it, a robot plans no more.
+            plan_fn: How a robot plans a new route on its own map, ``plan_fn(tmap, start_xy) -> PlanResult`` (the
+                :class:`~.replan.Replanner`'s; e.g. :func:`~.approach.plan_approach` to the person's footprint, as
+                the first plan was made). None: A* to ``goal_xy``.
         """
         self.cfg = cfg
         self.grid = grid
@@ -165,7 +173,9 @@ class OnboardSensing:
             for i, robot in enumerate(self.robots):
                 robot.traversability = first if i == 0 else copy.deepcopy(first)
                 robot.map = RobotMap(grid, elevation, obstacles, cfg.map)
-                robot.replanner = Replanner(robot.traversability.map, route_xy, goal_xy, cfg.replanning)
+                robot.replanner = Replanner(
+                    robot.traversability.map, route_xy, goal_xy, cfg.replanning, plan_fn, final_leg_m
+                )
         self.matching_objects = cfg.localize == "map" and cfg.match_objects and obstacles is not None
         """The localizers also match the range sensor's hits against the drone's obstacle cells (``localize="map"``
         with obstacle cells, unless :attr:`OnboardCfg.match_objects` is off)."""
@@ -277,7 +287,8 @@ class OnboardSensing:
             object_hits: The same sensor's hits for the object match (:meth:`due_objects`), or None.
 
         Returns:
-            ``{robot: new route (M, 2)}`` for the robots that planned again.
+            ``{robot: new route (M, 2)}`` for the robots that planned again; the straight leg a new route ends in is
+            ``robots[robot].replanner.final_leg_m``.
         """
         routes = {}
         xy = np.asarray(xy, dtype=float)

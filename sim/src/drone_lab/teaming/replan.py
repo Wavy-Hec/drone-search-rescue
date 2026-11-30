@@ -14,8 +14,11 @@ A new plan (A* from where the robot thinks it is to the person, with the start a
 plan, or the caller's own planner, e.g. one whose route ends in an approach to the person) needs
 :attr:`ReplanCfg.confirmations` such checks in a row (hysteresis: one odd map update does not throw a route away)
 and at least :attr:`ReplanCfg.min_interval_s` since the last plan of that robot (rate limit, also after a plan that
-failed). Over the last :attr:`ReplanCfg.final_approach_m` of a route nothing is re-planned: the robot is stopping
-next to the person. A route that gets cheaper is never re-planned; a failed plan keeps the old route.
+failed). Over the end of a route nothing is re-planned: the robot is stopping next to the person. That is its last
+:attr:`ReplanCfg.final_approach_m`, or the straight leg the route ends in when that is longer (a route that ends in
+an approach to the person, :attr:`~.planner.PlanResult.approach`): on the leg the robot has turned to face the
+person, and a new plan could send it round to another stop. A route that gets cheaper is never re-planned; a failed
+plan keeps the old route.
 
 World points are ``(x, y)`` [m]; times [s].
 """
@@ -55,7 +58,8 @@ class ReplanCfg:
     """Least time between two plans of one robot [s]."""
 
     final_approach_m: float = 1.0
-    """No new plan once the robot is this close to the end of its route (along it) [m]."""
+    """No new plan once the robot is this close to the end of its route (along it) [m], or on the route's final leg
+    when that is longer."""
 
     max_start_snap_m: float = 2.0
     """How far the start of a new plan may move to reach a free cell [m] (the robot may stand next to an obstacle
@@ -145,6 +149,8 @@ class _Route:
     blocked_at_plan: np.ndarray
     """Points already on a no-go cell when the route was planned: a smoothed route may clip the corner of one. Only
     cells the robot's map closed since then count as blocking it."""
+    final_leg_m: float = 0.0
+    """Length of the straight leg the route ends in [m] (0: none)."""
 
     @property
     def length(self) -> float:
@@ -162,6 +168,7 @@ class Replanner:
         goal_xy: ArrayLike,
         cfg: ReplanCfg | None = None,
         plan_fn: PlanFn | None = None,
+        final_leg_m: float = 0.0,
     ):
         """
         Args:
@@ -170,10 +177,12 @@ class Replanner:
             route_xy: The route the robot follows now [m].
             goal_xy: The person it walks to [m]: the default new plan goes there.
             cfg: When to plan again (default: :class:`ReplanCfg`).
-            plan_fn: How a new route is planned, ``plan_fn(tmap, start_xy) -> PlanResult`` (e.g. one whose route ends
-                in a straight leg to a stop next to the person; the caller hands that leg to the path follower with
-                the route). None: :func:`~.planner.plan_path` from the start to ``goal_xy`` with the snapping limits
-                of ``cfg`` (:meth:`plan_to_goal`).
+            plan_fn: How a new route is planned, ``plan_fn(tmap, start_xy) -> PlanResult`` (e.g.
+                :func:`~.approach.plan_approach`, whose route ends in a straight leg to a stop next to the person;
+                the caller hands that leg, :attr:`final_leg_m`, to the path follower with the route). None:
+                :func:`~.planner.plan_path` from the start to ``goal_xy`` with the snapping limits of ``cfg``
+                (:meth:`plan_to_goal`).
+            final_leg_m: The straight leg ``route_xy`` ends in [m] (0: none), e.g. the ``approach.leg_m`` of its plan.
         """
         self.tmap = tmap
         self.goal_xy = np.asarray(goal_xy, dtype=float).ravel()[:2]
@@ -186,12 +195,24 @@ class Replanner:
         """Route checks so far."""
         self._strikes = 0
         self._last_plan_t = -math.inf
-        self._route = self._make_route(route_xy)
+        self._route = self._make_route(route_xy, final_leg_m)
 
     @property
     def route_xy(self) -> np.ndarray:
         """The route the robot follows now [m]."""
         return self._route.xy
+
+    @property
+    def final_leg_m(self) -> float:
+        """The straight leg the route the robot follows now ends in [m] (0: none): the first route's, or the
+        ``approach.leg_m`` of the plan that gave the route."""
+        return self._route.final_leg_m
+
+    @property
+    def final_zone_m(self) -> float:
+        """How much of the end of the route is never re-planned [m]: :attr:`ReplanCfg.final_approach_m`, or the
+        route's final leg when that is longer."""
+        return max(self.cfg.final_approach_m, self._route.final_leg_m)
 
     @property
     def replans(self) -> int:
@@ -206,11 +227,11 @@ class Replanner:
             tmap, start_xy, self.goal_xy, max_start_snap_m=c.max_start_snap_m, max_goal_snap_m=c.max_goal_snap_m
         )
 
-    def _make_route(self, xy: ArrayLike) -> _Route:
+    def _make_route(self, xy: ArrayLike, final_leg_m: float) -> _Route:
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
         s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
         reference, blocked = route_cost_profile(self.tmap, xy)
-        return _Route(xy, s, reference, blocked)
+        return _Route(xy, s, reference, blocked, float(final_leg_m))
 
     def check(self, progress_m: float) -> tuple[str, float | None, float | None]:
         """Look at the route ahead of ``progress_m``: ``(reason, blocked_at_m, cost_ratio)``, where ``reason`` is
@@ -243,11 +264,12 @@ class Replanner:
             t: Time [s].
 
         Returns:
-            The new plan when one was made and succeeded (its ``path_xy`` is the new route), else None.
+            The new plan when one was made and succeeded (its ``path_xy`` is the new route, and its approach, if any,
+            gives the route's :attr:`final_leg_m`), else None.
         """
         c = self.cfg
         self.checks += 1
-        if self._route.length - progress_m <= c.final_approach_m:
+        if self._route.length - progress_m <= self.final_zone_m:
             self._strikes = 0
             return None
         reason, blocked_at, ratio = self.check(progress_m)
@@ -275,5 +297,5 @@ class Replanner:
         self.events.append(event)
         if not plan.success:
             return None
-        self._route = self._make_route(plan.path_xy)
+        self._route = self._make_route(plan.path_xy, 0.0 if plan.approach is None else plan.approach.leg_m)
         return plan

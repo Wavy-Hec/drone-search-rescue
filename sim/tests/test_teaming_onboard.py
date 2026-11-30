@@ -11,6 +11,8 @@
   drone's map does not have; on flat ground, in a corridor of crates the drone mapped, the object match keeps them
   where they are in the robot's own map, while on the height scan alone the drift moves them onto the route and the
   robot plans again;
+* new routes planned the way the first one was: with an approach to the person, the robot's new route around a box
+  ends in an approach leg too, its follower gets the leg, and it stops at the line across it facing the person;
 * the figure of what a robot sensed, with and without a pose estimate.
 
 numpy + scipy only (``python tests/test_teaming_onboard.py`` or under pytest).
@@ -271,6 +273,82 @@ def test_a_robot_on_its_own_estimate_detours_around_a_box():
     assert summary["replans"] >= 1 and closest > 0.3, (summary["replans"], closest)
     loc = summary["localization"]
     assert loc["error_max_m"] < 0.2 and loc["matches"].get("applied", 0) > 20, loc
+
+
+def test_with_an_approach_a_new_route_ends_in_one_too():
+    """A person lies at the end of the route, planned with an approach on the drone's map, and a box the drone's map
+    does not have stands on it. The robot plans again with plan_approach on its own map, as its first route was
+    planned: its new route ends in a straight leg to a stop 1 m from the person's outline, its follower gets that
+    leg, and it stops at the line across the leg, facing the person."""
+    import math
+
+    from drone_lab.mapping import GridSpec
+    from drone_lab.teaming.approach import footprint_distance, plan_approach
+    from drone_lab.teaming.follower import FollowerCfg, PurePursuitFollower
+    from drone_lab.teaming.onboard import OnboardCfg, OnboardSensing
+    from drone_lab.teaming.traversability import Footprint, TraversabilityCfg, compute_traversability
+
+    grid = GridSpec(0.0, 0.0, 0.25, 80, 48)  # 20 m x 12 m of flat ground
+    corners = ((15.1, 5.7), (16.9, 5.7), (16.9, 6.3), (15.1, 6.3))
+    person = Footprint(16.0, 6.0, math.hypot(0.9, 0.3), "person", polygon=corners)  # lying along x, on the back
+    tcfg = TraversabilityCfg(footprint_radius_m=0.45, robot_radius_m=0.45)
+    drone = World(flat).drone_map(grid)
+
+    def plan_fn(tmap, start_xy):
+        return plan_approach(tmap, start_xy, person)
+
+    first = plan_fn(compute_traversability(drone, grid, tcfg, [person]), (2.0, 6.0))
+    assert first.approach is not None, first.message
+    # a box on the first route, 7 m along it
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(first.path_xy, axis=0), axis=1))])
+    cx, cy = first.path_xy[int(np.searchsorted(s, 7.0))]
+    box = (cx - 0.5, cx + 0.5, cy - 0.5, cy + 0.5)
+    world = World(flat, [(*box, 0.6)])
+    sensing = OnboardSensing(
+        OnboardCfg(replan=True),
+        grid=grid,
+        elevation=drone,
+        traversability_cfg=tcfg,
+        footprints=[person],
+        obstacles=None,
+        route_xy=first.path_xy,
+        goal_xy=(person.x, person.y),
+        num_robots=1,
+        step_dt=0.02,
+        final_leg_m=first.approach.leg_m,
+        plan_fn=plan_fn,
+    )
+    rp = sensing.robots[0].replanner
+    assert rp.plan_fn is plan_fn and rp.final_leg_m == first.approach.leg_m
+    follower = PurePursuitFollower(first.path_xy, FollowerCfg(), rp.final_leg_m)
+    heading = first.path_xy[5] - first.path_xy[0]
+    robot = Walker(first.path_xy[0].copy(), math.atan2(heading[1], heading[0]))
+    closest = np.inf
+    for step in range(3000):
+        out = follower.compute(robot.xy[0], robot.xy[1], robot.yaw)
+        if out.done:
+            break
+        robot.step((out.vx, out.vy, out.wz), 0.02)
+        dx = max(box[0] - robot.xy[0], 0.0, robot.xy[0] - box[1])
+        dy = max(box[2] - robot.xy[1], 0.0, robot.xy[1] - box[3])
+        closest = min(closest, float(np.hypot(dx, dy)))
+        hits = world.lidar(np.array([*robot.xy, 0.6]))[None] if sensing.due_map(step) else None
+        routes = sensing.observe(
+            (step + 1) * 0.02, robot.xy[None], np.array([robot.yaw]), progress=np.array([follower.progress]),
+            active=[True], map_hits=hits,
+        )  # fmt: skip
+        if 0 in routes:
+            follower = PurePursuitFollower(routes[0], FollowerCfg(), rp.final_leg_m)
+    assert out.done and rp.replans >= 1 and rp.events[0].reason == "blocked" and closest > 0.3, (rp.events, closest)
+    # the last route ends in an approach leg too, to a stop 1 m from the outline, and the robot stops at the line across
+    # it facing the person's centre
+    stop = rp.route_xy[-1]
+    assert rp.final_leg_m >= FollowerCfg().lookahead_m and follower.stops_at_line
+    assert abs(footprint_distance(person, stop[None])[0] - 1.0) < 1e-6
+    along = float((robot.xy - stop) @ follower.leg_direction)
+    assert -FollowerCfg().stop_tolerance_m - 0.01 < along <= 0.0, along
+    to_person = math.atan2(person.y - robot.xy[1], person.x - robot.xy[0])
+    assert abs(math.degrees((robot.yaw - to_person + math.pi) % (2 * math.pi) - math.pi)) < 3.0
 
 
 def _walk_the_crate_corridor(match_objects: bool) -> tuple[dict, float]:
