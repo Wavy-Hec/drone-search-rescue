@@ -568,7 +568,7 @@ def plot_walk(
     _scale_bar(ax, th, view[0] + 0.04 * (view[1] - view[0]), view[2] + 0.04 * (view[3] - view[2]), view[1] - view[0])
     handles = [
         Line2D([], [], color=th.series[1], lw=2.0, ls=(0, (4, 2)), label="planned route"),
-        Line2D([], [], color=th.series[0], lw=2.2, label=f"walked ({robot} policy)"),
+        Line2D([], [], color=th.series[0], lw=2.2, label=f"walked ({robot})"),
         Line2D([], [], marker="*", ls="", ms=11, color=th.ink, label="person"),
         Patch(facecolor=th.ink, alpha=0.35, label="no-go"),
     ]

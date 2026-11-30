@@ -1219,7 +1219,7 @@ class FollowCam:
             d = person[:2] - self.pos[:2]
             d = d / max(float(np.linalg.norm(d)), 1e-6)
             across = np.array([-d[1], d[0], 0.0])
-            if self.arrival_side == 0.0:  # look from the side the chase camera is on, and stay there
+            if self.arrival_side == 0.0 and self.blend > 0.0:  # the chase camera's side as the view starts: stay there
                 self.arrival_side = 1.0 if float(np.dot(eye - mid, across)) >= 0.0 else -1.0
             view = self.arrival_side * across - 0.35 * np.array([d[0], d[1], 0.0])
             view /= float(np.linalg.norm(view))
