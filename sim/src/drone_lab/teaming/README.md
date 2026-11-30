@@ -386,10 +386,13 @@ in 0.4 m steps up to 4 m (and may be turned onto by 20 deg at most); where the 2
 gentle start, down to 0.8 m, will do. Both are flaws. Of the stops that pass, the cheapest wins: the cost to come to the
 leg's start (one Dijkstra on the A* graph), the leg's cost, 5 m per unit of side cost (in front of a face that looks
 along the ground, beside a person lying on the back; a drone pin has no side) and 20 m per flaw. When no stop of a ring
-passes, the next ring lies 0.25 m further out, up to `--max_goal_snap` from the centre; when none passes at all, the
-route is `plan_path`'s, unchanged (`plan.approach` null; the log says so). S = 1 m puts the robot's nose 0.555 m from
+passes, the next ring lies 0.25 m further out, as long as it has stops 0.25 m inside `--max_goal_snap` of the centre:
+the success radius counts from the real person and the stop from the pin, and a stop 2.45 m from a standing person's
+drone pin, on the fourth ring, left all 32 robots 2.52-2.55 m from the person. When none passes at all, the route is
+`plan_path`'s, unchanged (`plan.approach` null; the log says so). S = 1 m puts the robot's nose 0.555 m from
 the person, more than the recorded robots crept towards the person in the hold (up to 0.54 m), and the stop beside a
-lying person's 1.2 m pin circle 2.2 m from the pin, inside the 2.5 m success radius. The path follower gets the leg with
+lying person's 1.2 m pin circle 2.2 m from the pin, 0.3 m inside the 2.5 m success radius. The path follower gets the
+leg with
 the route (`PathFollowCommandCfg.final_leg_m`): its target runs on past the end along the leg, and the robot stops once
 its progress is within 0.05 m of the end, at a line across the leg wherever it is across it, not within 0.35 m of the
 last point. With `--replan` a robot plans its new routes the same way, with `plan_approach` on its own map to the same
@@ -397,14 +400,14 @@ footprint, face and settings, its follower gets each new leg, and nothing is pla
 A tour keeps its stops: `--tour` refuses `--standoff`, and every command of `tour_legs.sh` has `--standoff 0`. The
 option is off by default (`--standoff 0`): it has not been walked in the simulator yet.
 
-On the ground truth of sites 0-9, 8 of the 10 default people get an approach: a clean 2 m leg on sites 2 and 3, a
-4 m leg from a steep start on sites 4 and 5, a short 0.8 m leg on sites 1, 7, 8 and 9. Their stops lie 1.00 m from the
-person's outline (site 5's on the third ring, 1.50 m) and 1.22-2.27 m from their centre (median 1.71 m); the routes
-without it stop 0.42-0.77 m from the same outlines (median 0.50 m) and 0.68-1.37 m from the centres (median 0.91 m).
-The routes change by -2.3 to +11.6 m (median -0.5 m; site 5's comes round to a stop north of the person). On sites 0
-and 6 no stop passes and the route is the same, point for point; around site 0's person_08 every stop within 2.5 m
-lies on ground steeper than 17 deg. Measured on the CPU from `plan.json` (the last point of `path_xy` against the
-goal pin's `footprint_xy` and centre):
+On the ground truth of sites 0-9, 7 of the 10 default people get an approach: a clean 2 m leg on sites 2 and 3, a
+4 m leg from a steep start on site 4, a short 0.8 m leg on sites 1, 7, 8 and 9. Their stops lie 1.00 m from the
+person's outline and 1.22-1.90 m from their centre (median 1.56 m); the routes without it stop 0.42-0.77 m from the
+same outlines (median 0.50 m) and 0.68-1.37 m from the centres (median 0.88 m). The routes change by -2.3 to +0.5 m
+(median -0.55 m). On sites 0, 5 and 6 no stop passes and the route is the same, point for point: around site 0's
+person_08 every stop within 2.5 m lies on ground steeper than 17 deg, and site 5's nearest stop that passes, on the
+third ring, is 2.27 m from the person's centre, less than the margin inside the success radius. Measured on the CPU
+from `plan.json` (the last point of `path_xy` against the goal pin's `footprint_xy` and centre):
 
 ```bash
 for s in 0 1 2 3 4 5 6 7 8 9; do
@@ -544,8 +547,9 @@ against hand-computed numbers (Wilson interval, pooled counts, older summaries, 
 The final approach: `tests/test_teaming_approach.py` on synthetic maps (a stop 1 m from a lying person, facing their
 centre, at the end of a straight leg; the side a sitting person faces, and a wall that moves the stop; the turn onto
 the leg; a pit whose stops all fall towards the person, where the plan is `plan_path`'s bit for bit; a steep start
-that lengthens the leg; a leg that would climb too steeply; a drone pin's circle). `tests/test_teaming_planner.py`:
-the cost to every cell against A* and Dijkstra. `tests/test_teaming_follower.py`: the target past the end of a final
+that lengthens the leg; a leg that would climb too steeply; a drone pin's circle; the margin every stop keeps inside
+the goal snap, on the first ring and on one further out). `tests/test_teaming_planner.py`: the cost to every cell
+against A* and Dijkstra. `tests/test_teaming_follower.py`: the target past the end of a final
 leg, the stop line, a 90 deg turn onto a 2 m leg, a robot beside the leg, a leg that ends where it starts, and every
 output without a leg as recorded before (`tests/data/follower_outputs.json`, within 1e-9). `tests/test_teaming_task.py`:
 `--standoff 1` in plan mode on site 2 (a straight 2 m leg to a stop 1 m from the person's outline, facing them) and

@@ -250,6 +250,43 @@ def test_a_drone_pin_gets_a_stop_around_its_circle():
     assert plan_approach(t, (2.0, 2.0), pin, max_goal_snap_m=2.1).approach is None
 
 
+def test_a_stop_keeps_a_margin_inside_the_goal_snap():
+    """The success radius is measured from the real person and the stop is planned from the pin, so no stop lies
+    within goal_snap_margin_m of max_goal_snap_m: a ring whose stops are 2.45 m from a pin is left out (plan_path's
+    plan, bit for bit), one exactly the margin inside is kept, and the rings go out no further than that."""
+    from drone_lab.teaming import Footprint, compute_traversability, plan_approach, plan_path
+    from drone_lab.teaming.approach import ApproachCfg
+
+    g = _grid(24.0, 16.0)
+    centre = np.array([12.0, 8.0])
+    pin = Footprint(12.0, 8.0, 1.2, "person (goal)")
+    t = compute_traversability(np.zeros(g.shape), g, _cfg(), footprints=[pin])
+    nearest = plan_path(t, (2.0, 2.0), centre, max_goal_snap_m=2.5)
+    far = ApproachCfg(stand_off_m=1.25)  # its first ring is 2.45 m from the pin, 0.05 m inside the goal snap
+    assert ApproachCfg().goal_snap_margin_m == 0.25 and nearest.success
+    assert _same_plan(plan_approach(t, (2.0, 2.0), pin, cfg=far), nearest)
+    edge = plan_approach(t, (2.0, 2.0), pin, cfg=replace(far, goal_snap_margin_m=0.0)).approach
+    assert edge is not None and abs(np.linalg.norm(edge.stop_xy - centre) - 2.45) < 1e-9
+    kept = plan_approach(t, (2.0, 2.0), pin, cfg=ApproachCfg(stand_off_m=1.05)).approach  # 2.25 m: the margin exactly
+    assert kept is not None and abs(np.linalg.norm(kept.stop_xy - centre) - 2.25) < 1e-9
+
+    # a standing person's pin at the bottom of a 15 deg pit 1.7 m in radius: the stops of the first ring, 1.2 m from
+    # the pin, fall towards the person; those of the next one, 2.2 m from it on flat ground, are taken while they
+    # keep the margin, and with a goal snap of 2.4 m they do not
+    xx, yy = _centres(g)
+    z = math.tan(math.radians(15.0)) * np.clip(np.hypot(xx - 12.0, yy - 8.0), 0.0, 1.7)
+    standing = Footprint(12.0, 8.0, 0.7, "person (goal)")
+    pit = compute_traversability(z, g, _cfg(), footprints=[standing])
+    rings = ApproachCfg(stand_off_m=0.5, ring_step_m=1.0)
+    second = plan_approach(pit, (2.0, 8.0), standing, cfg=rings).approach
+    assert second is not None and abs(second.stand_off_m - 1.5) < 1e-9
+    assert abs(np.linalg.norm(second.stop_xy - centre) - 2.2) < 1e-9
+    near = plan_path(pit, (2.0, 8.0), centre, max_goal_snap_m=2.4)
+    assert near.success and _same_plan(plan_approach(pit, (2.0, 8.0), standing, cfg=rings, max_goal_snap_m=2.4), near)
+    loose = plan_approach(pit, (2.0, 8.0), standing, cfg=replace(rings, goal_snap_margin_m=0.0), max_goal_snap_m=2.4)
+    assert loose.approach is not None and abs(loose.approach.stand_off_m - 1.5) < 1e-9
+
+
 def test_stand_off_points_and_distances_to_an_outline():
     from drone_lab.teaming.approach import footprint_distance, stand_off_point
 

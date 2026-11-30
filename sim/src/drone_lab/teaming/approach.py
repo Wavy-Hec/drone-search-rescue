@@ -6,7 +6,7 @@ wherever that cell happens to be, facing wherever it came from. :func:`plan_appr
 1. **Stops.** Every ``bearing_step_deg`` around the person's planning footprint (the exact outline of a ground-truth
    person, or the pose-sized circle of a drone pin), the point ``stand_off_m`` from it. The robot stops there facing
    the footprint's centre. When no stop of that ring works, the next ring lies ``ring_step_m`` further out, as long
-   as its stops are within ``max_goal_snap_m`` of the centre.
+   as it has stops at least ``goal_snap_margin_m`` inside ``max_goal_snap_m`` of the centre.
 2. **Leg.** The route ends on a straight leg towards the centre, ``leg_m`` long, so that the robot has turned onto it
    before the follower slows down for the stop (``leg_m`` = ``goal_slowdown_m`` + ``lookahead_m``). Where the ground
    within ``lookahead_m`` of the leg's start is too steep to turn on (``turn_slope_deg``), the leg grows by
@@ -27,8 +27,8 @@ wherever that cell happens to be, facing wherever it came from. :func:`plan_appr
    the route comes from, it walks past them and would have to turn back onto the leg: the turn rule leaves such
    stops out, and the robot stops on its own side of the person, the side preference choosing among those.
 
-Where no stop passes (all of them too steep, blocked or out of reach), :func:`plan_approach` returns the plan of
-:func:`~drone_lab.teaming.planner.plan_path` as it is, with no approach.
+Where no stop passes (all of them too steep, blocked, out of reach or too near the edge of the goal snap),
+:func:`plan_approach` returns the plan of :func:`~drone_lab.teaming.planner.plan_path` as it is, with no approach.
 
 World points are ``(x, y)`` [m]; bearings and headings are counter-clockwise from +x. numpy + scipy only.
 """
@@ -79,14 +79,23 @@ class ApproachCfg:
 
     stand_off_m: float = 1.0
     """Distance from the stop to the person's planning footprint [m]. The custom quadruped's nose (0.445 m ahead of
-    its centre) is then 0.555 m from the person, more than the robots of the recorded walks crept towards the person
-    during the 2 s hold (up to 0.54 m, on a drone map); a stop next to the 1.2 m circle of a lying person's drone pin
-    is 2.2 m from the pin, inside the 2.5 m success radius."""
+    its centre) is then 0.555 m from the person, and at the stops of an approach the robots of the recorded walks
+    crept at most 0.10 m towards the person during the 2 s hold (0.50-0.69 m at the free cell nearest a person on a
+    slope that ``max_descent_deg`` refuses); a stop next to the 1.2 m circle of a lying person's drone pin is 2.2 m
+    from the pin, 0.3 m inside the 2.5 m success radius."""
     bearing_step_deg: float = 10.0
     """Angle between the stops tried around the person [deg]: about a cell apart at the stops beside a lying person
     (1.3-1.4 m from the centre)."""
     ring_step_m: float = 0.25
     """How much further out the next ring of stops lies when no stop of a ring works [m] (a cell)."""
+    goal_snap_margin_m: float = 0.25
+    """How far inside ``max_goal_snap_m`` every stop lies [m] (a cell). A walk is a success within the success radius
+    (the goal snap, unless set apart) of the real person's centre at the end of the hold, and the stop is planned
+    from the pin: a stop on the fourth ring of a standing person's drone pin, 2.45 m from the pin, left all 32 robots
+    2.52-2.55 m from the person. In the recorded walks the robots ended up to 0.16 m further from the real person
+    than the stop lay from the planning centre (up to 0.10 m on a drone pin, 0.06 m of it the pin's own error; the
+    person pins of the recorded mission are 0.03-0.18 m off). The margin covers the largest of each, not both at
+    once: more than 0.3 m would leave a lying person's drone pin without a stop."""
     leg_m: float = 2.0
     """Length of the straight leg the route ends on [m]: ``goal_slowdown_m`` + ``lookahead_m``, so the robot has
     turned onto the leg before it slows down for the stop."""
@@ -122,7 +131,7 @@ class ApproachCfg:
     """Largest turn onto a leg that starts on steep ground [deg]."""
     w_side: float = 5.0
     """Weight of :func:`side_cost` [m of flat walking]: the stop on the preferred side wins unless it costs this much
-    more to get to. On the people of SAR sites 0-9 it moves 13 of 59 stops, none of them by more than 1 m of route
+    more to get to. On the people of SAR sites 0-9 it moves 13 of 53 stops, none of them by more than 1 m of route
     (a weight of 10: 18 stops, up to 1.8 m)."""
     w_flaw: float = 20.0
     """Cost of each flaw (:data:`STEEP_START`, :data:`SHORT_LEG`) [m of flat walking]: among the stops of one ring, a
@@ -437,8 +446,9 @@ def plan_approach(
         face_xy: Unit vector the person's face looks along the ground (world frame,
             :attr:`~drone_lab.teaming.inputs.Pin.face_xy`), or None (:func:`side_cost`).
         cfg: The stops, the leg and their rules (default: :class:`ApproachCfg`).
-        max_goal_snap_m: Farthest a stop may lie from the person's centre [m] (the success radius), and the goal snap
-            of the :func:`~drone_lab.teaming.planner.plan_path` fallback.
+        max_goal_snap_m: The goal snap [m], which is the walk's success radius unless that is set apart: every stop
+            lies ``cfg.goal_snap_margin_m`` inside it, seen from the person's centre, and the
+            :func:`~drone_lab.teaming.planner.plan_path` fallback snaps its goal within it.
         max_start_snap_m: Farthest the start may move to a free cell [m].
         spacing: Spacing of the route's points [m].
 
@@ -462,11 +472,12 @@ def plan_approach(
     come = cost_to_come(tmap, start_cell)
     direction_cost, no_climb = direction_costs(tmap), no_climb_masks(tmap)
     bearings = np.radians(np.arange(0.0, 360.0 - 1e-9, cfg.bearing_step_deg))
+    farthest = max_goal_snap_m - cfg.goal_snap_margin_m + 1e-9  # a stop exactly the margin inside is kept
     ring = 0
     while True:
         distance = cfg.stand_off_m + ring * cfg.ring_step_m
         stops = [(float(b), stand_off_point(goal, float(b), distance)) for b in bearings]
-        stops = [(b, p) for b, p in stops if np.linalg.norm(p - centre) <= max_goal_snap_m]
+        stops = [(b, p) for b, p in stops if np.linalg.norm(p - centre) <= farthest]
         if not stops:
             return plan
         candidates = [_candidate(tmap, come, goal, face_xy, b, p, cfg) for b, p in stops]
