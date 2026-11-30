@@ -1,20 +1,23 @@
 """Pure-pursuit follower: command limits, steering signs, goal handling, progress, closed-loop tracking.
 
 * without a final leg (or with one shorter than the look-ahead) every output is the one recorded with the follower
-  before final legs existed, bit for bit;
+  before final legs existed (``tests/data/follower_outputs.json``, within 1e-9); a leg of 0 m is no leg with a
+  look-ahead of 0 too;
 * with a final leg: the target point runs on past the end along the leg, the slow-down counts along the path, the
   robot stops at the line across the leg's end; closed loop, after a 90 deg turn onto a 2 m leg it ends on the stop
   line facing along the leg, and it never drives on towards the person once it has stopped; beside the leg it stops
-  at the line where the circle around the end would have let it drive past it.
+  at the line where the circle around the end would have let it drive past it; a leg that ends where it starts takes
+  the direction of the path's end.
 
 numpy only (runs in env_isaaclab with ``python tests/test_teaming_follower.py`` or under pytest).
 """
 
 from __future__ import annotations
 
-import hashlib
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -168,14 +171,13 @@ def test_closed_loop_tracks_an_s_curve_to_the_goal():
 
 
 # --------------------------------------------------------------------------- outputs recorded before final legs
-RECORDED_SHA256 = {
-    "line": "73050591cb98d551a6a99b41e68c65d9f273a723651bd08fb408f0e94cace0c5",
-    "corner": "7a75eb4a3eb5144aeaa62c5a4f1f00d1fe223cbb582ad9b84dadeacb39fa0fa2",
-    "u_turn": "26e8711cc72946631fa0e617516a4ca114708c964f17b8e16372f010b2c795a7",
-    "s_curve": "233a6d9b37fb69ca9a34c65655da2d47f357627ed1b57bcc1c5fba91055fbfd0",
-}
-"""SHA-256 of :func:`_recorded_walk` on each of :func:`_recorded_paths`, recorded with the follower as it was before
-it knew final legs (commit bd88398)."""
+RECORDED = Path(__file__).resolve().parent / "data" / "follower_outputs.json"
+"""The outputs of :func:`_recorded_walk` on each of :func:`_recorded_paths`, recorded without a final leg (the file
+says with which follower)."""
+
+TOLERANCE = 1e-9
+"""Largest difference from a recorded output [m, m/s, rad, rad/s]: the outputs go through the C library's sin, cos
+and atan2, which another platform may round differently in the last bit."""
 
 SIDE_M = (0.0, 0.1875, -0.25, 0.125, -0.0625, 0.3125, -0.125, 0.0)
 """Sideways offsets of the recorded poses from the path, in turn [m]."""
@@ -209,17 +211,18 @@ def _recorded_paths() -> dict[str, np.ndarray]:
     }
 
 
-def _recorded_walk(path: np.ndarray, **final_leg) -> bytes:
-    """The follower's outputs at a fixed sequence of poses along ``path``, as little-endian float64 bytes.
+def _recorded_walk(path: np.ndarray, cfg=None, **final_leg) -> np.ndarray:
+    """The follower's outputs at a fixed sequence of poses along ``path``, ``(poses, 11)``.
 
     A pose every 0.25 m along the path, pushed sideways and turned in the patterns of :data:`SIDE_M` and
     :data:`TURN_RAD`; facing backwards for two poses halfway (the robot turns on the spot), then at the end of the
     path (it stops), pushed back from there (it stays done), and two poses halfway after a reset to there. The poses
-    lie on a 1/64 grid [m, rad] and the paths' points on a 1/1024 m grid, so the follower's norms and dot products
-    are exact and the bytes do not depend on how a machine's BLAS or SIMD code rounds (only sin, cos and atan2 come
-    from the C library). Per pose 11 values: the command, progress, cross-track and heading errors, distance to the
-    goal, target point, done and mode. ``final_leg``: keyword arguments for the follower (none: the call as it was
-    before final legs).
+    lie on a 1/64 grid [m, rad] and the paths' points on a 1/1024 m grid, so the poses are the same on every machine
+    and the follower's norms and dot products are exact; only its sin, cos and atan2 come from the C library
+    (:data:`TOLERANCE`). Per pose 11 values: the command, progress, cross-track and heading errors, distance to the
+    goal, target point, done and mode. ``cfg``: the follower's settings (default:
+    :class:`~drone_lab.teaming.follower.FollowerCfg`); ``final_leg``: keyword arguments for the follower (none: the
+    call as it was before final legs).
     """
     from drone_lab.teaming.follower import FollowerCfg, PurePursuitFollower
 
@@ -241,7 +244,7 @@ def _recorded_walk(path: np.ndarray, **final_leg) -> bytes:
     pushed = _on_grid([x_end - 0.5 * math.cos(yaw_end), y_end - 0.5 * math.sin(yaw_end) + 0.25], grid)
     poses += [(x_end, y_end, yaw_end), (*pushed, yaw_end)]
 
-    f = PurePursuitFollower(path, FollowerCfg(), **final_leg)
+    f = PurePursuitFollower(path, cfg or FollowerCfg(), **final_leg)
     rows = []
     for k, (x, y, yaw) in enumerate([*poses, poses[half - 1], poses[half + 2]]):
         if k == len(poses):
@@ -251,20 +254,37 @@ def _recorded_walk(path: np.ndarray, **final_leg) -> bytes:
             [o.vx, o.vy, o.wz, o.progress_m, o.cross_track_m, o.heading_error_rad, o.distance_to_goal_m, *o.target_xy]
             + [float(o.done), float(MODES.index(o.mode))]
         )
-    return np.asarray(rows, dtype="<f8").tobytes()
+    return np.asarray(rows, dtype=float)
 
 
 def test_without_a_final_leg_every_output_is_as_recorded_before_final_legs():
     from drone_lab.teaming.follower import FollowerCfg
 
+    recorded = json.loads(RECORDED.read_text())["paths"]
+    assert sorted(recorded) == sorted(_recorded_paths())
     lookahead = FollowerCfg().lookahead_m
     for name, path in _recorded_paths().items():
-        rows = np.frombuffer(_recorded_walk(path), dtype="<f8").reshape(-1, 11)
+        expected = np.array(recorded[name], dtype=float)
         # the walk goes through every mode: driving, turning on the spot, stopped
-        assert set(rows[:, 10]) == {0.0, 1.0, 2.0}, name
+        assert expected.shape[1] == 11 and set(expected[:, 10]) == {0.0, 1.0, 2.0}, name
         for final_leg in ({}, {"final_leg_m": 0.0}, {"final_leg_m": 0.5}, {"final_leg_m": lookahead - 1e-9}):
-            digest = hashlib.sha256(_recorded_walk(path, **final_leg)).hexdigest()
-            assert digest == RECORDED_SHA256[name], (name, final_leg)
+            rows = _recorded_walk(path, **final_leg)
+            assert rows.shape == expected.shape, (name, final_leg)
+            # done and the mode exactly, every other output within the tolerance
+            assert np.array_equal(rows[:, 9:], expected[:, 9:]), (name, final_leg)
+            error = float(np.abs(rows - expected).max())
+            assert error <= TOLERANCE, (name, final_leg, error)
+
+
+def test_a_final_leg_of_0_m_is_no_leg_with_any_look_ahead():
+    from drone_lab.teaming.follower import FollowerCfg, PurePursuitFollower
+
+    for lookahead in (0.0, 0.3):
+        cfg = FollowerCfg(lookahead_m=lookahead)
+        assert not PurePursuitFollower(_line(6.0), cfg, final_leg_m=0.0).stops_at_line, lookahead
+        assert PurePursuitFollower(_line(6.0), cfg, final_leg_m=0.5).stops_at_line, lookahead
+        for name, path in _recorded_paths().items():
+            assert np.array_equal(_recorded_walk(path, cfg, final_leg_m=0.0), _recorded_walk(path, cfg)), name
 
 
 # --------------------------------------------------------------------------------------------------- final leg
@@ -404,6 +424,36 @@ def test_beside_a_final_leg_the_robot_stops_at_the_line_without_turning_towards_
         assert np.all(walk.command[walk.stop :] == 0.0)
     plain = _walk_to_stop(path, 5.7, 0.6, 0.0, progress_m=5.7)
     assert "turn" in plain.modes and plain.leg_frame(path[-1], (1.0, 0.0))[2][-1] > 45.0
+
+
+def test_a_final_leg_that_ends_where_it_starts_runs_on_along_the_end_of_the_path():
+    """A leg whose start and end coincide, or lie less than a millimetre apart (here a path that ends going once
+    round a 1 m square), has no direction of its own: it takes the direction of the path's last segment, and the
+    target point runs on along that."""
+    from drone_lab.teaming.follower import MIN_LEG_CHORD_M, FollowerCfg, PurePursuitFollower
+
+    lead_in = np.column_stack([np.linspace(-3.0, 0.0, 31), np.zeros(31)])
+    side = np.linspace(0.1, 1.0, 10)
+    square = np.vstack(
+        [
+            np.column_stack([side, np.zeros(10)]),
+            np.column_stack([np.ones(10), side]),
+            np.column_stack([1.0 - side, np.ones(10)]),
+            np.column_stack([np.zeros(10), 1.0 - side]),
+        ]
+    )
+    path = np.vstack([lead_in, square])  # 3 m along +x to the origin, then 4 m round the square back to it
+    cfg = FollowerCfg()
+    for leg_m in (4.0, 4.0 - 0.5 * MIN_LEG_CHORD_M):
+        f = PurePursuitFollower(path, cfg, final_leg_m=leg_m)
+        assert f.stops_at_line and np.allclose(f.leg_direction, (0.0, -1.0), atol=1e-12), (leg_m, f.leg_direction)
+        f.reset(f.length - 0.3)
+        out = f.compute(0.0, 0.3, -math.pi / 2)
+        assert np.all(np.isfinite([out.vx, out.vy, out.wz, *out.target_xy])) and not out.done
+        assert np.allclose(out.target_xy, (0.0, -0.5)), out.target_xy
+    # 2 mm apart, the leg keeps the direction from its start to its end
+    f = PurePursuitFollower(path, cfg, final_leg_m=4.0 - 2.0 * MIN_LEG_CHORD_M)
+    assert np.allclose(f.leg_direction, (-1.0, 0.0))
 
 
 if __name__ == "__main__":

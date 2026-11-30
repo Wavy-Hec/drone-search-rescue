@@ -32,7 +32,9 @@ differs in three ways:
   goal is a line across the leg's end, not a circle around its last point, so a robot beside the leg does not drive
   on past the line to reach that point.
 
-A final leg shorter than ``lookahead_m`` is ignored: the follower works exactly as without one.
+The leg runs from the point ``final_leg_m`` before the end of the path to the end; where those two points (nearly)
+coincide, as for a path that ends in a loop, the leg takes the direction of the path's last segment. A final leg
+shorter than ``lookahead_m``, or of 0 m with any look-ahead, is ignored: the follower works exactly as without one.
 """
 
 from __future__ import annotations
@@ -43,7 +45,11 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["FollowerCfg", "FollowerOutput", "PurePursuitFollower", "VelocityLimits"]
+__all__ = ["MIN_LEG_CHORD_M", "FollowerCfg", "FollowerOutput", "PurePursuitFollower", "VelocityLimits"]
+
+MIN_LEG_CHORD_M = 1e-3
+"""Shortest distance between the start and the end of a final leg that gives the leg its direction [m]; below it
+the direction of the path's last segment is taken."""
 
 
 @dataclass(frozen=True)
@@ -141,9 +147,9 @@ class PurePursuitFollower:
         Args:
             path_xy: The path ``(N, 2)`` [m, world].
             cfg: Settings (default: :class:`FollowerCfg`).
-            final_leg_m: Length of the straight leg the path ends in [m] (0: none). From ``cfg.lookahead_m`` up, the
-                robot stops at the line across the leg's end (see the module docstring); a leg longer than the
-                path is taken as the whole path.
+            final_leg_m: Length of the straight leg the path ends in [m] (0: none, whatever the look-ahead). From
+                ``cfg.lookahead_m`` up, the robot stops at the line across the leg's end (see the module docstring);
+                a leg longer than the path is taken as the whole path.
         """
         self.cfg = cfg or FollowerCfg()
         p = np.asarray(path_xy, dtype=float).reshape(-1, 2)
@@ -162,11 +168,17 @@ class PurePursuitFollower:
         self.final_leg_m = float(final_leg_m)
         """Length of the straight leg the path ends in, as given [m]."""
         self.leg_direction: np.ndarray | None = None
-        """Unit direction of the final leg (from its start to the end of the path) when the robot stops at the line
-        across it, else None."""
-        if len(p) > 1 and self.final_leg_m >= self.cfg.lookahead_m:
+        """Unit direction of the final leg (from its start to the end of the path, or the direction of the path's last
+        segment where those lie less than :data:`MIN_LEG_CHORD_M` apart) when the robot stops at the line across it,
+        else None."""
+        if len(p) > 1 and self.final_leg_m > 0.0 and self.final_leg_m >= self.cfg.lookahead_m:
             chord = p[-1] - self.point_at(self.length - min(self.final_leg_m, self.length))
-            self.leg_direction = chord / np.linalg.norm(chord)
+            chord_m = float(np.linalg.norm(chord))
+            if chord_m >= MIN_LEG_CHORD_M:
+                self.leg_direction = chord / chord_m
+            else:  # the leg ends where it starts (a loop): the direction the path ends in
+                tangent = self.tangent_at(self.length)
+                self.leg_direction = np.array([math.cos(tangent), math.sin(tangent)])
         self.reset()
 
     @property
