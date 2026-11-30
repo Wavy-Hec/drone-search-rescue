@@ -1066,9 +1066,9 @@ def test_rescue_finale_hands_the_final_leg_to_the_command_and_to_new_routes():
 
 
 def test_rescue_finale_measures_each_stop_against_the_real_person():
-    """A robot's stop is measured against the outline of the real person the strict rule measures it against: their
-    exact footprint on a site, the goal's pose-sized circle on the plain terrain. Rows the walk logged without a
-    position, a heading or a speed count for none of the measures that need them."""
+    """A robot's stop is measured against the outline of the real person it was sent to, even where another person
+    stands nearer to it: their exact footprint on a site, the goal's pose-sized circle on the plain terrain. Rows the
+    walk logged without a position, a heading or a speed count for none of the measures that need them."""
     _walk_requirements()
     import math
 
@@ -1112,6 +1112,13 @@ def test_rescue_finale_measures_each_stop_against_the_real_person():
     ]  # fmt: skip
     assert mod.stop_metrics(sorted([*rows, *unknown]), tmap, 4.75, 7.25, pin) == m
     assert mod.stop_metrics(rows, tmap, 4.75, 7.25, None)["stand_off_m"] is None
+    # site 9's person_04, marked by a pin 0.3 m off, with person_10 standing 1.34 m from the stop the approach leaves
+    # the robot at (1.44 m from person_04's centre): the stop is person_04's
+    person_04, person_10 = Pin("person_04", "person", -4.645, -12.445), Pin("person_10", "person", -5.795, -10.367)
+    drone_pin = Pin("pin_7", "person", -4.4, -12.6)
+    assert mod.sent_to([person_10, person_04], drone_pin) is person_04
+    assert mod.nearest_person([person_10, person_04], np.array([-5.882, -11.705])) is person_10
+    assert mod.sent_to([], drone_pin) is None
 
 
 def _perfect_survey_map():

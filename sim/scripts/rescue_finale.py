@@ -1346,6 +1346,13 @@ def nearest_person(people: list[Pin], xy: np.ndarray) -> Pin | None:
     return min(people, key=lambda q: float(np.linalg.norm(q.xy - xy)))
 
 
+def sent_to(real_people: list[Pin], goal: Pin) -> Pin | None:
+    """The real person of ``real_people`` the robots were sent to: the one nearest to the goal (a drone pin is off
+    the person's true centre). A robot's stop is measured against them, even where another person stands nearer to
+    it (None without people)."""
+    return nearest_person(real_people, goal.xy)
+
+
 def nearest_true_person(true_people: list[Pin], xy: np.ndarray) -> tuple[str, float] | None:
     """Id of the real person nearest to ``xy`` and the distance to their centre [m] (None without a site)."""
     p = nearest_person(true_people, xy)
@@ -1787,6 +1794,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                 fh.write(",".join(f"{v:.4f}" if isinstance(v, float | np.floating) else str(v) for v in r) + "\n")
         # the people the simulator spawned: the site's, or on the plain terrain the one placed at the goal
         real_people = ctx["true_people"] or ([goal] if args_cli.plain_terrain else [])
+        target = sent_to(real_people, goal)
         outlines = object_outlines(ctx["site_objects"])  # what a robot can run into (none on the plain terrain)
         envs = []
         for e in range(n):
@@ -1841,10 +1849,8 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                     "objects_touched": contacts(xy, outlines, CONTACT_DISTANCE_M),
                 }
             )
-            # how it stopped next to the real person the strict rule measures it against (nearest to its last row); a
-            # last row without a position (a blown-up step) has no such person, so the stop gets no distances
-            person = nearest_person(real_people, xy[-1]) if len(xy) and np.isfinite(xy[-1]).all() else None
-            envs[-1].update(stop_metrics(er, tmap, float(reached_t[e]), float(held_t[e]), person))
+            # how it stopped next to the real person it was sent to (whoever else stands nearer)
+            envs[-1].update(stop_metrics(er, tmap, float(reached_t[e]), float(held_t[e]), target))
             if sensing is not None:  # what the robot sensed, up to its last step in the walk
                 envs[-1].update(sensing.robot_summary(e, until_t=er[-1][0] if er else None))
         e0 = envs[0]

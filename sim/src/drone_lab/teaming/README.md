@@ -97,15 +97,16 @@ has `surface_obstacle_cells` (the cells the surface map marks, before the inflat
 `traversability` the `surface_obstacle_fraction`; `plan.png` shows those cells as no-go on the cost panel.
 
 **The stop next to the person.** Every robot's summary (robot 0's also at the top) says how it stopped next to the
-real person the strict rule judges it by (their outline on a site, the goal's pose-sized circle on
-`--plain_terrain`; `outcome.approach_walk_metrics`): `stand_off_m` (its centre to the outline at the end of the
-hold), `closing_m` (how much closer it came during the hold), `facing_error_deg` (its heading against the bearing to
-the person's centre), `hold_drift_m`, and over the whole walk `body_gap_min_m` (the closest its 0.89 m x 0.47 m body
-came to the outline), `top_speed_mps` and `steep_yaw_rate_max` (the largest yaw-rate command on ground of 17 deg or
-steeper). Rows without a position, heading or speed are left out, so none of them is ever NaN. The summary's
-`approach` is the plan's (null without one); `plan.json` has it in `plan`, with its settings in `approach_cfg`, and
-`plan.png` and the video's minimap draw its leg, the stop and the heading there; `summary.txt` prints the stand-off,
-the heading error and the closest body gap, and their range over the robots.
+real person it was sent to, the one nearest to the goal, even where another person stands nearer to its stop (their
+outline on a site, the goal's pose-sized circle on `--plain_terrain`; `outcome.approach_walk_metrics`): `stand_off_m`
+(its centre to the outline at the end of the hold), `closing_m` (how much closer it came during the hold),
+`facing_error_deg` (its heading against the bearing to the person's centre), `hold_drift_m`, and over the whole walk
+`body_gap_min_m` (the closest its 0.89 m x 0.47 m body came to the outline), `top_speed_mps` and `steep_yaw_rate_max`
+(the largest yaw-rate command on ground of 17 deg or steeper). Rows without a position, heading or speed are left out,
+so none of them is ever NaN. The summary's `approach` is the plan's (null without one); `plan.json` has it in `plan`,
+with its settings in `approach_cfg`, and `plan.png` and the video's minimap draw its leg, the stop and the heading
+there; `summary.txt` prints the stand-off, the heading error and the closest body gap, and their range over the
+robots.
 
 A tour (`--tour`) writes `tour.png` (the cost map with every leg, the stops numbered in visiting order), `tour.json`
 (the order as pin ids, the unreachable pins, the method, and per leg: pin, start, stop, distance from the stop to the
