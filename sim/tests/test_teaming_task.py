@@ -12,7 +12,13 @@
   new episodes on the planned one; final legs: the robot stops at the line across the leg's end, a new route keeps
   its leg through a fall, a route file gives the leg of its approach;
 * the robot profiles; the default plan; the script's CPU plan mode on the ground truth, a drone_lab survey map and a
-  drone_gcs mission report.
+  drone_gcs mission report;
+* the final approach (``--standoff``): plan mode on the ground truth of site 2 (a straight leg to a stop 1 m from the
+  person, facing them) and of site 0 (no stop passes its rules: the route of before); the script's walk with the
+  simulator replaced by kinematic robots under the task's own command (the planned leg reaches the command, the
+  robots stop at the line across it, every robot's summary measures its stop as ``walk.csv`` gives it, every key of
+  before kept); the leg and the new routes of a robot that maps on its own; the outline a stop is measured against,
+  and rows without a pose.
 
 Needs env_isaaclab (Isaac Lab configs, no simulator): ``CUDA_VISIBLE_DEVICES= python tests/test_teaming_task.py``.
 Skipped elsewhere.
@@ -718,6 +724,15 @@ def test_rescue_finale_plan_only_cli():
         assert len(plan["path_xy"]) == len(plan["path_z"]) > 100
         assert (out / "plan.png").stat().st_size > 50_000 and (out / "traversability.npz").is_file()
         assert not (out / "summary.json").exists()  # no walk in plan-only mode
+        assert plan["plan"]["approach"] is None and plan["approach_cfg"] is None
+
+        # every stop within 2.5 m of person_08 lies on ground steeper than 17 deg: no approach, and the route is the
+        # one above, point for point
+        r, fallback = _cli(Path(tmp) / "standoff", "--standoff", "1")
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        assert fallback["goal_pin"] == goal and fallback["plan"]["approach"] is None
+        assert fallback["approach_cfg"]["stand_off_m"] == 1.0 and "approach: none of the stops 1 m" in r.stdout
+        assert fallback["path_xy"] == plan["path_xy"] and fallback["plan"] == plan["plan"]
 
         out = Path(tmp) / "go2"
         r, plan = _cli(out, "--robot", "go2", "--plain_terrain", "--goal", "-16", "5", "--person_pose", "standing")
@@ -725,6 +740,378 @@ def test_rescue_finale_plan_only_cli():
         assert plan["robot"] == "go2" and plan["sar_seed"] is None and plan["pins_source"] == "none"
         assert plan["plan"]["success"] and plan["person_xy"] == [-16.0, 5.0]
         assert plan["traversability_cfg"] == ROBOTS["go2"].traversability.to_dict()
+
+
+def test_rescue_finale_cli_plans_the_final_approach():
+    """``--standoff 1`` on the ground truth of site 2: the route to its default person (person_04, sitting) ends in a
+    straight 2 m leg to a stop 1 m from the person's outline, facing their centre; without it the route to the same
+    person stops at the free cell nearest them, closer to their outline."""
+    require("isaaclab")
+    require("trimesh")
+    from drone_lab.teaming.outcome import outline_distance
+
+    with tempfile.TemporaryDirectory() as tmp:
+        r, plan = _cli(Path(tmp) / "approach", "--sar_seed", "2", "--standoff", "1")
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        a, goal = plan["plan"]["approach"], plan["goal_pin"]
+        assert a is not None and a["flaws"] == [] and a["leg_m"] == 2.0 and "approach: stops 1.00 m" in r.stdout
+        assert plan["approach_cfg"]["stand_off_m"] == 1.0 and goal["class"] == "person" and goal["pose"]
+        path, stop = np.array(plan["path_xy"]), np.array(a["stop_xy"])
+        centre, outline = np.array([goal["x"], goal["y"]]), np.array(goal["footprint_xy"])
+        assert np.allclose(path[-1], stop, atol=1e-4) and abs(outline_distance(stop, outline)[0] - 1.0) < 0.01
+        # the last 2 m of the route are straight, along the heading at the stop, which looks at the person's centre
+        heading = np.array([np.cos(a["yaw"]), np.sin(a["yaw"])])
+        assert heading @ (centre - stop) / np.linalg.norm(centre - stop) > np.cos(np.radians(0.5))
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+        leg = path[s >= s[-1] - a["leg_m"] - 1e-6]
+        assert len(leg) >= 20 and np.abs((leg - stop) @ np.array([-heading[1], heading[0]])).max() < 1e-3
+        assert np.allclose(leg[0], a["leg_start_xy"], atol=0.01)
+
+        r, today = _cli(Path(tmp) / "today", "--sar_seed", "2")
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+        assert today["goal_pin"]["id"] == goal["id"] and today["plan"]["approach"] is None
+        assert outline_distance(np.array(today["path_xy"][-1]), outline)[0] < 0.9
+
+
+# ------------------------------------------------------------------------------- the walk, without a simulator
+STOP_KEYS = (
+    "stand_off_m",
+    "closing_m",
+    "body_gap_min_m",
+    "facing_error_deg",
+    "hold_drift_m",
+    "top_speed_mps",
+    "steep_yaw_rate_max",
+)
+"""What a walk's summary measures of each robot's stop next to the person (``outcome.approach_walk_metrics``)."""
+
+
+def _load_finale(*argv: str):
+    """``scripts/rescue_finale.py`` as a module, its command line ``argv`` (nothing runs until ``main()``)."""
+    import importlib.util
+
+    old = sys.argv
+    sys.argv = ["rescue_finale.py", *argv]
+    try:
+        spec = importlib.util.spec_from_file_location("rescue_finale_offline", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.argv = old
+    return mod
+
+
+class _WalkEnv:
+    """The rescue env as far as ``rescue_finale.walk`` uses it, without a simulator: the task's own path-following
+    command (as the script configured it) drives kinematic robots that do what it commands after a velocity lag
+    (``_world.Walker``), side by side 0.2 m apart at the start of the route. No step ends in a fall or a time-out."""
+
+    def __init__(self, env_cfg):
+        from types import SimpleNamespace
+
+        import torch
+
+        from drone_lab.tasks.rescue.mdp.commands import PathFollowCommand
+
+        class FlatGroundCommand(PathFollowCommand):
+            def terrain_height(self, xy):
+                return np.zeros(len(np.asarray(xy, dtype=float).reshape(-1, 2)))
+
+        n = self.num_envs = env_cfg.scene.num_envs
+        self.device = "cpu"
+        self.step_dt = env_cfg.sim.dt * env_cfg.decimation
+        self.unwrapped = self
+        data = SimpleNamespace(
+            **{k: SimpleNamespace(torch=torch.zeros(n, 3)) for k in ("root_pos_w", "root_lin_vel_b", "root_ang_vel_b")},
+            heading_w=SimpleNamespace(torch=torch.zeros(n)),
+        )
+        self.robot = SimpleNamespace(cfg=SimpleNamespace(init_state=SimpleNamespace(pos=(0.0, 0.0, 0.7))), data=data)
+        self.scene = {"robot": self.robot}
+        registry = SimpleNamespace(clear_debug_vis_callback=lambda term: None, add_debug_vis_callback=lambda t: None)
+        self.sim = SimpleNamespace(vis_marker_registry=registry)
+        self.termination_manager = SimpleNamespace(active_terms=[], terminated=torch.zeros(n, dtype=torch.bool))
+        env_cfg.commands.base_velocity.debug_vis = False
+        self.term = FlatGroundCommand(env_cfg.commands.base_velocity, self)
+        self.command_manager = SimpleNamespace(get_term=lambda name: self.term)
+        self.walkers = []
+        self.closed = False
+
+    def _publish(self):
+        import torch
+
+        d = self.robot.data
+        d.root_pos_w.torch[:] = torch.tensor([[*w.xy, 0.7] for w in self.walkers])
+        d.heading_w.torch[:] = torch.tensor([w.yaw for w in self.walkers])
+        d.root_lin_vel_b.torch[:] = torch.tensor([[w.velocity[0], w.velocity[1], 0.0] for w in self.walkers])
+        d.root_ang_vel_b.torch[:] = torch.tensor([[0.0, 0.0, w.velocity[2]] for w in self.walkers])
+
+    def _obs(self):
+        import torch
+
+        return {"policy": torch.zeros(self.num_envs, 1)}
+
+    def reset(self):
+        from _world import Walker
+
+        x, y, _, yaw = self.term.route_pose(0.0)
+        side = np.array([-np.sin(yaw), np.cos(yaw)])
+        self.walkers = [Walker(np.array([x, y]) + 0.2 * (k - 0.5) * side, yaw) for k in range(self.num_envs)]
+        self._publish()
+        self.term.reset()
+        return self._obs(), {}
+
+    def step(self, actions):
+        import torch
+
+        for w, command in zip(self.walkers, self.term.command.numpy().astype(float), strict=True):
+            w.step(tuple(command), self.step_dt)
+        self._publish()
+        self.term.compute(self.step_dt)  # as in the env: the command follows the robots after the physics
+        none = torch.zeros(self.num_envs, dtype=torch.bool)
+        return self._obs(), torch.zeros(self.num_envs), none, none.clone(), {}
+
+    def close(self):
+        self.closed = True
+
+
+def _walk_offline(mod) -> list[_WalkEnv]:
+    """Run ``mod.main()`` (a loaded rescue_finale) with :class:`_WalkEnv` in place of the simulator; returns the envs
+    it made."""
+    import contextlib
+
+    import gymnasium
+    import torch
+
+    envs: list[_WalkEnv] = []
+
+    @contextlib.contextmanager
+    def no_app(env_cfg, args):
+        yield None
+
+    def make(task, cfg=None, **kwargs):
+        envs.append(_WalkEnv(cfg))
+        return envs[-1]
+
+    saved = (mod.launch_simulation, mod.load_policy, gymnasium.make)
+    mod.launch_simulation = no_app
+    mod.load_policy = lambda checkpoint, env, device, task: (lambda obs: torch.zeros(obs.shape[0], 12), "stand-in")
+    gymnasium.make = make
+    try:
+        assert mod.main() == 0
+    finally:
+        mod.launch_simulation, mod.load_policy, gymnasium.make = saved
+    return envs
+
+
+def _walk_requirements():
+    for module in ("isaaclab.app", "isaaclab_tasks", "gymnasium", "torch", "trimesh", RUBBLE_CFG):
+        require(module)
+
+
+def test_rescue_finale_walk_measures_the_stop_next_to_the_person():
+    """The walk of ``--sar_seed 2 --standoff 1`` with two robots, the simulator replaced by :class:`_WalkEnv`: the
+    command gets the planned leg and the robots stop at the line across its end; every robot's summary measures its
+    stop against the real person (person_04's outline and centre), the same numbers as from ``walk.csv``, with every
+    key of before kept; the summary has the planned approach, and ``summary.txt`` the stops."""
+    _walk_requirements()
+    from drone_lab.teaming.outcome import approach_walk_metrics
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "walk"
+        mod = _load_finale("--sar_seed", "2", "--standoff", "1", "--num_envs", "2", "--out", str(out))
+        (env,) = _walk_offline(mod)
+        plan = json.loads((out / "plan.json").read_text())
+        summary_text = (out / "summary.json").read_text()
+        s = json.loads(summary_text)
+        approach = plan["plan"]["approach"]
+        assert env.closed and approach is not None and s["approach"] == approach
+        assert env.term.planned_route.final_leg_m == approach["leg_m"] == 2.0
+        assert all(f.stops_at_line for f in env.term.followers)
+        assert (s["robots"], s["arrivals"], s["strict_successes"]) == (2, 2, 2) and "NaN" not in summary_text
+        before = [  # every key of a robot's summary from before the stops were measured, in their order
+            "env", "success", "arrived", "strict_success", "strict_failure", "hold_completed", "falls_after_arrival",
+            "success_distance_m", "outcome", "time_s", "walked_length_m", "falls", "fall_events",
+            "final_distance_to_person_m", "final_distance_to_goal_m", "final_distance_to_true_person_m", "progress_m",
+            "cross_track_mean_m", "cross_track_max_m", "mean_speed_mps", "min_clearance_m", "closest_object",
+            "closest_object_m", "objects_touched",
+        ]  # fmt: skip
+        assert all(list(e) == [*before, *STOP_KEYS] for e in s["envs"])
+        assert all(s[k] == s["envs"][0][k] for k in (*before, *STOP_KEYS))  # robot 0 at the top, as before
+        # stopped a few centimetres short of the line, 1 m from the outline, facing the person's centre
+        goal = plan["goal_pin"]
+        for e in s["envs"]:
+            assert 1.0 < e["stand_off_m"] < 1.1 and e["facing_error_deg"] < 3.0 and 0.0 <= e["closing_m"] < 0.06, e
+            assert e["body_gap_min_m"] > 0.4 and e["top_speed_mps"] < 0.75 and e["hold_drift_m"] < 0.06
+        # the same from walk.csv (positions to 0.1 mm), the person's outline and the planning map's slope
+        rows = np.genfromtxt(out / "walk.csv", delimiter=",", names=True, dtype=None, encoding="utf-8")
+        layers = np.load(out / "traversability.npz")
+        x0, y0, res, nx, ny = layers["grid"]
+        outline, centre = np.array(goal["footprint_xy"]), [goal["x"], goal["y"]]
+        for e in s["envs"]:
+            r = rows[rows["env"] == e["env"]]
+            ix = np.clip(((r["x"] - x0) / res).astype(int), 0, int(nx) - 1)
+            iy = np.clip(((r["y"] - y0) / res).astype(int), 0, int(ny) - 1)
+            m = approach_walk_metrics(
+                r["t"], np.column_stack([r["x"], r["y"]]), r["yaw"], np.hypot(r["vx_b"], r["vy_b"]), r["cmd_wz"],
+                layers["slope_deg"][iy, ix], e["time_s"], r["t"][-1], outline, centre,
+            )  # fmt: skip
+            for k in STOP_KEYS:
+                assert abs(m[k] - e[k]) < (0.05 if k == "facing_error_deg" else 2e-3), (k, m[k], e[k])
+        text = (out / "summary.txt").read_text()
+        assert "approach         : a 2.0 m straight leg to a stop 1.00 m from the person's footprint" in text
+        assert f"next to person   : stand-off {s['stand_off_m']:.2f} m from their outline" in text
+        assert "stops            : stand-off 1.0" in text and "(2 robots)" in text
+
+
+def _approach_world():
+    """A person lying on the back along x at (16, 6) on 20 m x 12 m of flat ground, their footprint, the route the
+    custom quadruped plans to a stop 1 m from them, and the planning inputs: ``(grid, elevation, traversability
+    settings, footprint, plan)``."""
+    import math
+
+    from _world import World, flat
+
+    from drone_lab.mapping import GridSpec
+    from drone_lab.teaming.approach import plan_approach
+    from drone_lab.teaming.robots import ROBOTS
+    from drone_lab.teaming.traversability import Footprint, compute_traversability
+
+    grid = GridSpec(0.0, 0.0, 0.25, 80, 48)
+    corners = ((15.1, 5.7), (16.9, 5.7), (16.9, 6.3), (15.1, 6.3))
+    person = Footprint(16.0, 6.0, math.hypot(0.9, 0.3), "person", polygon=corners)
+    tcfg = ROBOTS["custom_rubble"].traversability
+    z = World(flat).drone_map(grid)
+    plan = plan_approach(compute_traversability(z, grid, tcfg, [person]), (2.0, 6.0), person)
+    assert plan.approach is not None, plan.message
+    return grid, z, tcfg, person, plan
+
+
+def test_rescue_finale_hands_the_final_leg_to_the_command_and_to_new_routes():
+    """With an approach, the path-following command gets the planned leg (none without one), and so does the
+    replanner of a robot that maps on its own (``--replan``), which plans nothing on it. The robot plans its new
+    routes with plan_approach to the same footprint, face and settings: with a box on the route 5 m ahead, its new
+    route goes round the box to a stop 1 m from the person, and the leg of that route reaches the command with it."""
+    _walk_requirements()
+    from types import SimpleNamespace
+
+    import torch
+    from _world import World, flat
+
+    from drone_lab.tasks.rescue.rescue_env_cfg import MAPPING_SENSOR
+    from drone_lab.teaming.approach import footprint_distance, plan_approach
+    from drone_lab.teaming.inputs import Pin
+    from drone_lab.teaming.planner import plan_path
+    from drone_lab.teaming.traversability import compute_traversability
+
+    mod = _load_finale("--standoff", "1", "--replan")
+    grid, z, tcfg, person, plan = _approach_world()
+    tmap = compute_traversability(z, grid, tcfg, [person])
+    pin = Pin("person_00", "person", person.x, person.y, pose="lying_back")
+    today = plan_path(tmap, (2.0, 6.0), pin.xy, max_goal_snap_m=2.5)
+    for planned, leg in ((plan, plan.approach.leg_m), (today, 0.0)):
+        env_cfg = _parse(RESCUE_RUBBLE)
+        ctx = {"plan": planned, "tmap": tmap, "goal_pin": pin, "site_objects": []}
+        mod.configure_env(env_cfg, ctx, mod.robot_profile(), 60.0)
+        assert env_cfg.commands.base_velocity.final_leg_m == leg
+
+    ctx = {
+        "plan": plan, "tmap": tmap, "elevation": z, "traversability_cfg": tcfg, "footprints": [person],
+        "obstacles": None, "goal_pin": pin, "goal_footprint": person, "approach_cfg": mod.approach_settings(),
+    }  # fmt: skip
+    plan_fn = mod.new_route_planner(ctx)
+    cfg = ctx["approach_cfg"]
+    same = plan_approach(tmap, (4.0, 7.0), person, cfg=cfg, max_goal_snap_m=2.5, max_start_snap_m=2.0)
+    assert cfg.stand_off_m == 1.0 and plan_fn(tmap, np.array([4.0, 7.0])).to_dict() == same.to_dict()
+    assert mod.new_route_planner({**ctx, "approach_cfg": None}) is None and _load_finale().approach_settings() is None
+
+    # the robot at the start of the route, its range sensor (the simulator's pattern: 24 rings, a ray every 1.5 deg)
+    # seeing a box 5 m ahead on it
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(plan.path_xy, axis=0), axis=1))])
+    cx, cy = plan.path_xy[int(np.searchsorted(s, 5.0))]
+    world = World(flat, [(cx - 0.5, cx + 0.5, cy - 0.5, cy + 0.5, 0.6)])
+    hits = torch.tensor(world.lidar(np.array([*plan.path_xy[0], 0.6]), channels=24, horizontal_step_deg=1.5)[None])
+    mapper = SimpleNamespace(
+        num_rays=hits.shape[1],
+        cfg=SimpleNamespace(mesh_prim_paths=["/World/ground", "/World/box"], max_distance=8.0),
+        data=SimpleNamespace(ray_hits_w=SimpleNamespace(torch=hits)),
+    )
+    base = SimpleNamespace(num_envs=1, step_dt=0.02, scene={MAPPING_SENSOR: mapper})
+    sensing, sensor, scanner = mod.start_sensing(ctx, base, None, None)
+    replanner = sensing.robots[0].replanner
+    assert sensor is mapper and scanner is None and replanner.final_leg_m == plan.approach.leg_m
+
+    class Command:
+        """The path-following command's side of a new route."""
+
+        progress_s = np.zeros(1)
+
+        def __init__(self):
+            self.routes = []
+
+        def set_route(self, env_id, path_xy, path_z=None, final_leg_m=0.0):
+            self.routes.append((env_id, np.asarray(path_xy), final_leg_m))
+
+    term = Command()
+    heading = plan.path_xy[5] - plan.path_xy[0]
+    pose = np.array([[*plan.path_xy[0], 0.7]]), np.array([np.arctan2(heading[1], heading[0])])
+    walking = np.zeros(1, dtype=bool)
+    assert mod.feed_sensing(sensing, 0, 0.02, *pose, term, mapper, None, walking) == []  # seen once: not yet
+    assert mod.feed_sensing(sensing, 10, 0.22, *pose, term, mapper, None, walking) == [0]
+    ((env_id, route, leg),) = term.routes
+    assert env_id == 0 and np.array_equal(route, replanner.route_xy) and leg == replanner.final_leg_m >= 0.8
+    assert replanner.events[-1].reason == "blocked" and "approach: stops 1.00 m" in replanner.events[-1].message
+    assert abs(footprint_distance(person, route[-1:])[0] - 1.0) < 1e-6
+    box_gap = np.hypot(np.maximum(np.abs(route[:, 0] - cx) - 0.5, 0.0), np.maximum(np.abs(route[:, 1] - cy) - 0.5, 0.0))
+    assert box_gap.min() > 0.3
+
+
+def test_rescue_finale_measures_each_stop_against_the_real_person():
+    """A robot's stop is measured against the outline of the real person the strict rule measures it against: their
+    exact footprint on a site, the goal's pose-sized circle on the plain terrain. Rows the walk logged without a
+    position, a heading or a speed count for none of the measures that need them."""
+    _walk_requirements()
+    import math
+
+    from drone_lab.teaming.inputs import Pin
+    from drone_lab.teaming.outcome import approach_walk_metrics
+    from drone_lab.teaming.traversability import compute_traversability
+
+    plain = _load_finale("--plain_terrain", "--person_pose", "standing")
+    goal = Pin("goal", "person", 3.0, -2.0)
+    circle = plain.person_outline(goal)
+    assert circle.shape == (72, 2)
+    assert np.allclose(np.linalg.norm(circle - goal.xy, axis=1), plain.PERSON_RADIUS["standing"])
+    lying = Pin("goal", "person", 3.0, -2.0, pose="lying_face_up")  # a pose of its own counts first
+    assert np.allclose(np.linalg.norm(plain.person_outline(lying) - goal.xy, axis=1), plain.PERSON_RADIUS["lying"])
+
+    mod = _load_finale()
+    grid, z, tcfg, person, _ = _approach_world()
+    tmap = compute_traversability(z, grid, tcfg, [person])
+    pin = Pin("person_00", "person", person.x, person.y, polygon=person.polygon)
+    assert np.array_equal(mod.person_outline(pin), np.array(person.polygon))
+    # walk.csv's rows (t, env, x, y, z, yaw, vx_b, vy_b, wz_b, the command, progress, cross-track, distances, falls,
+    # mode): up x = 16 to 1.2 m short of the person's outline at 0.7 m/s, then a 2 s hold, every 0.25 s
+    t = 0.25 * np.arange(30)
+    y = np.concatenate([np.linspace(1.0, 4.5, 20), np.full(10, 4.5)])
+    speed = np.where(np.arange(30) < 20, 0.7, 0.0)
+    rows = [
+        (ti, 0, 16.0, yi, 0.7, math.pi / 2, vi, 0.0, 0.0, vi, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0, "track")
+        for ti, yi, vi in zip(t, y, speed, strict=True)
+    ]  # fmt: skip
+    m = mod.stop_metrics(rows, tmap, 4.75, 7.25, pin)
+    xy = np.column_stack([np.full(30, 16.0), y])
+    slope = tmap.sample(tmap.slope_deg, xy)
+    direct = approach_walk_metrics(
+        t, xy, np.full(30, math.pi / 2), speed, np.full(30, 0.1), slope, 4.75, 7.25, person.polygon, pin.xy
+    )
+    assert m == direct and math.isclose(m["stand_off_m"], 1.2) and m["facing_error_deg"] == 0.0
+    nan = math.nan
+    unknown = [
+        (1.1, 0, nan, nan, 0.7, nan, nan, nan, 0.0, 0.7, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0, "track"),
+        (7.2, 0, 16.0, 5.5, 0.7, nan, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, "goal"),
+    ]  # fmt: skip
+    assert mod.stop_metrics(sorted([*rows, *unknown]), tmap, 4.75, 7.25, pin) == m
+    assert mod.stop_metrics(rows, tmap, 4.75, 7.25, None)["stand_off_m"] is None
 
 
 def _perfect_survey_map():

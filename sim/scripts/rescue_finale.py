@@ -10,10 +10,12 @@
    robot-radius inflation, then cost-weighted A* with start/goal snapping and smoothing (``drone_lab.teaming``).
    With a ``drone_gcs`` report that has a surface map (``maps/surface_max.npy``, from the camera's depth), anything
    standing more than ``--obstacle_height`` above the terrain map is a no-go area too, pinned or not
-   (``--no_surface_obstacles``: the pins only). Writes ``plan.png`` and ``plan.json``. ``--plan_only`` stops here
-   (no simulator). ``--tour [N]`` plans one route past the N nearest reachable people instead (all of them without
-   N), in the cheapest order, writes ``tour.png``, ``tour.json`` and ``tour_legs.sh`` (one command per leg, to walk
-   them one after another) and stops there too.
+   (``--no_surface_obstacles``: the pins only). ``--standoff S`` also plans the final approach: the route ends in a
+   straight leg to a stop S m from the person, beside them and facing them (``drone_lab.teaming.approach``; where no
+   stop passes its rules, the route ends at the free cell nearest the person, as without it). Writes ``plan.png``
+   and ``plan.json``. ``--plan_only`` stops here (no simulator). ``--tour [N]`` plans one route past the N nearest
+   reachable people instead (all of them without N), in the cheapest order, writes ``tour.png``, ``tour.json`` and
+   ``tour_legs.sh`` (one command per leg, to walk them one after another) and stops there too.
 3. **Walk (GPU):** ``--robot custom_rubble`` (default): the custom quadruped (``quadruped_lab``) with sphere feet and
    its rubble policy (the converted 2.x height-scan policy, fine-tuned) on Isaac Sim PhysX, the drone mission's
    backend; ``--robot custom``: the same robot with the converted 2.x policy, also on PhysX; ``--robot go2``: the
@@ -28,7 +30,8 @@
    the ground against the surface map's obstacles (``--localize odometry``: odometry alone; ``--no_object_match``:
    the height scan alone). See ``drone_lab.teaming.onboard``.
 5. **Outputs** (``runs/<out>/``): ``plan.png``, ``plan.json``, ``walk.csv``, ``walk.png``, ``summary.json`` /
-   ``summary.txt`` (success, time, path lengths, falls, the closest object, ...), and with ``--video``
+   ``summary.txt`` (success, time, path lengths, falls, the closest object, how each robot stopped next to the
+   person, ...), and with ``--video``
    ``rescue.mp4``: a title card with the plan, the follow-cam walk with a minimap and a HUD, and an end card with
    the result; plus ``rescue_share.mp4``, a ~5x smaller copy for sharing. With ``--replan`` / ``--localize`` also
    ``sensing.png`` (robot 0's own map, its new routes, its pose error) and their results in the summary.
@@ -36,6 +39,7 @@
 Examples (env_isaaclab, from the project root)::
 
     python scripts/rescue_finale.py --plan_only                                 # CPU: plan on the ground truth
+    python scripts/rescue_finale.py --plan_only --standoff 1 --sar_seed 2       # CPU: stop 1 m away, facing them
     python scripts/rescue_finale.py --tour 4 --out tour                         # CPU: one route past 4 people
     python scripts/rescue_finale.py --video --out finale                        # walk it, follow-cam video
     python scripts/rescue_finale.py --num_envs 8 --out finale_x8                # 8 robots at once: success rate
@@ -165,6 +169,17 @@ plan_g.add_argument(
     default=2.5,
     help="The robot must get within this distance of the person's centre [m]; a person who cannot be reached that "
     "close counts as unreachable (the default selection then tries the next one).",
+)
+plan_g.add_argument(
+    "--standoff",
+    type=float,
+    default=0.0,
+    metavar="S",
+    help="Stop S m from the person, beside them and facing their centre, at the end of a straight leg (0, the "
+    "default: at the free cell nearest them, wherever it is and facing wherever the robot came from). S counts from "
+    "the person's planning footprint: the exact outline on the ground truth, the pose-sized circle of a drone pin. "
+    "Where no stop passes its rules (the ground at the stop and along the leg, a free leg the robot can reach, the "
+    "turn onto it), the route ends as with 0. A tour keeps its stops: not with --tour.",
 )
 plan_g.add_argument(
     "--person_pose",
@@ -299,6 +314,7 @@ from datetime import datetime
 
 import numpy as np
 
+from drone_lab.teaming.approach import ApproachCfg, plan_approach
 from drone_lab.teaming.inputs import (
     DEFAULT_FOOTPRINT_RADII,
     Pin,
@@ -318,6 +334,7 @@ from drone_lab.teaming.inputs import (
 )
 from drone_lab.teaming.outcome import (
     CONTACT_DISTANCE_M,
+    approach_walk_metrics,
     closest_approach,
     contacts,
     falls_after,
@@ -325,6 +342,7 @@ from drone_lab.teaming.outcome import (
     strict_success,
 )
 from drone_lab.teaming.planner import PlanResult, plan_path
+from drone_lab.teaming.replan import PlanFn
 from drone_lab.teaming.tour import TourResult, plan_tour
 from drone_lab.teaming.traversability import Footprint, TraversabilityCfg, TraversabilityMap, compute_traversability
 
@@ -457,6 +475,61 @@ def goal_footprints(pins: list[Pin], goal_pins: Sequence[Pin]) -> list[Footprint
             pose = "lying" if (goal_pin.pose or args_cli.person_pose).startswith("lying") else "standing"
             footprints.append(Footprint(goal_pin.x, goal_pin.y, PERSON_RADIUS[pose], "person (goal)"))
     return footprints
+
+
+def goal_footprint(footprints: Sequence[Footprint], goal_pin: Pin) -> Footprint:
+    """``goal_pin``'s entry of :func:`goal_footprints`: the exact outline of a ground-truth person, the pose-sized
+    circle of a pin without one."""
+    for f in reversed(footprints):  # a pin's pose-sized circle comes last
+        if abs(f.x - goal_pin.x) < 1e-6 and abs(f.y - goal_pin.y) < 1e-6:
+            return f
+    raise ValueError(f"no footprint of {goal_pin.label} {goal_pin.id} among the {len(footprints)} footprints")
+
+
+def approach_settings() -> ApproachCfg | None:
+    """The final approach ``--standoff`` asks for; None for 0 (the route ends at the free cell nearest the person)."""
+    return ApproachCfg(stand_off_m=float(args_cli.standoff)) if args_cli.standoff > 0.0 else None
+
+
+def log_approach(plan: PlanResult) -> None:
+    """Say where the route's final approach stops, or that no stop passed its rules."""
+    a = plan.approach
+    if a is None:
+        log(
+            f"approach: none of the stops {args_cli.standoff:g} m from the person passes the rules (the ground at the "
+            "stop and along the leg, a free leg the robot can reach, the turn onto it): the route ends at the free "
+            "cell nearest them, as with --standoff 0"
+        )
+        return
+    log(
+        f"approach: stops {a.stand_off_m:.2f} m from the person's footprint at {a.bearing_deg:.0f} deg from their "
+        f"centre (side cost {a.side_cost:.2f}), facing them at the end of a {a.leg_m:.1f} m straight leg; flaws: "
+        + (", ".join(a.flaws) or "none")
+    )
+
+
+def new_route_planner(ctx: dict) -> PlanFn | None:
+    """How a robot that maps on its own (``--replan``) plans a new route: the way the first route was planned. With
+    ``--standoff``, :func:`plan_approach` on the robot's own map to the same footprint, face and settings, from where
+    the robot is (with the start and goal snapping of every new plan); else None, A* to the person."""
+    cfg: ApproachCfg | None = ctx["approach_cfg"]
+    if cfg is None:
+        return None
+    snapping = onboard_cfg().replanning
+    goal, face_xy = ctx["goal_footprint"], ctx["goal_pin"].face_xy
+
+    def plan_fn(tmap: TraversabilityMap, start_xy: np.ndarray) -> PlanResult:
+        return plan_approach(
+            tmap,
+            start_xy,
+            goal,
+            face_xy=face_xy,
+            cfg=cfg,
+            max_goal_snap_m=snapping.max_goal_snap_m,
+            max_start_snap_m=snapping.max_start_snap_m,
+        )
+
+    return plan_fn
 
 
 def traversability_cfg(profile: RobotProfile) -> TraversabilityCfg:
@@ -637,13 +710,24 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
             candidates = [goal]
 
     tcfg = traversability_cfg(profile)
+    approach_cfg = approach_settings()
     t0 = time.time()
     people = [p for p in pins if p.label == "person"]  # a tour gives all of them a goal's footprint
     for goal_pin in candidates:
         sized = people if a.tour_footprints else [goal_pin]
         footprints = goal_footprints(pins, sized)
         tmap = compute_traversability(z, grid, tcfg, footprints=footprints, obstacles=obstacles)
-        plan: PlanResult = plan_path(tmap, start, goal_pin.xy, max_goal_snap_m=a.max_goal_snap)
+        if approach_cfg is None:
+            plan: PlanResult = plan_path(tmap, start, goal_pin.xy, max_goal_snap_m=a.max_goal_snap)
+        else:  # a stop next to the person's planning footprint, else the route above as it is
+            plan = plan_approach(
+                tmap,
+                start,
+                goal_footprint(footprints, goal_pin),
+                face_xy=goal_pin.face_xy,
+                cfg=approach_cfg,
+                max_goal_snap_m=a.max_goal_snap,
+            )
         if plan.success:
             break
         if plan.start_failed:  # the start's problem, not this person's: no other person is reachable either
@@ -659,6 +743,8 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
         f"start {start.round(2).tolist()}"
     )
     log(f"plan ({time.time() - t0:.2f} s): {plan.message}")
+    if approach_cfg is not None and plan.success:
+        log_approach(plan)
 
     # a drone pin against the truth: which real person it marks, and how far off it is
     goal_check = None
@@ -702,6 +788,7 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
         "pins": [p.to_dict() for p in pins],
         "traversability_cfg": tcfg.to_dict(),
         "traversability": tmap.summary(),
+        "approach_cfg": None if approach_cfg is None else approach_cfg.to_dict(),
         "plan": plan.to_dict(),
         "path_xy": np.round(plan.path_xy, 4).tolist(),
         "path_z": np.round(plan.path_z, 4).tolist(),
@@ -721,11 +808,14 @@ def build_plan(run_dir: Path, profile: RobotProfile) -> dict:
         "start": start,
         "mode": mode,
         "source": src_label,
-        # what the plan was made from: a robot that maps on its own starts from the same map
+        # what the plan was made from: a robot that maps on its own starts from the same map, and plans its new
+        # routes the same way
         "elevation": z,
         "obstacles": obstacles,
         "footprints": footprints,
+        "goal_footprint": None if approach_cfg is None else goal_footprint(footprints, goal_pin),
         "traversability_cfg": tcfg,
+        "approach_cfg": approach_cfg,
     }
 
 
@@ -763,12 +853,15 @@ def leg_options() -> list[str]:
 
 def leg_commands(run_dir: Path, tour: TourResult, people: list[Pin]) -> list[str]:
     """One command per leg of the tour: this script from the leg's start to its person, with this run's options.
-    Every command ends with ``"$@"``, so options given to ``tour_legs.sh`` (``--video``, ...) reach every leg."""
+    Every leg stops where the tour does (``--standoff 0``: at the free cell nearest the person, as ``tour.png`` shows
+    it, whatever the default). Every command ends with ``"$@"``, so options given to ``tour_legs.sh`` (``--video``,
+    ...) reach every leg."""
     commands = []
     for k, (leg, person) in enumerate(zip(tour.legs, people, strict=True), start=1):
         x, y = leg.start_xy
         words = ["python", str(Path(__file__).resolve()), "--start", f"{x:.3f}", f"{y:.3f}"]
-        words += ["--goal_pin", str(person.id), "--tour_footprints", "--out", f"{run_dir}_leg{k}", *leg_options()]
+        words += ["--goal_pin", str(person.id), "--tour_footprints", "--standoff", "0"]
+        words += ["--out", f"{run_dir}_leg{k}", *leg_options()]
         commands.append(shlex.join(words) + ' "$@"')
     return commands
 
@@ -783,6 +876,8 @@ def build_tour(run_dir: Path, profile: RobotProfile) -> int:
         sys.exit("[rescue] --tour visits the person pins: drop --goal / --goal_pin (or the flag)")
     if a.tour < 0:
         sys.exit("[rescue] --tour N: N is a number of people (0 or no N: all of them)")
+    if a.standoff > 0.0:
+        sys.exit("[rescue] a tour stops at the free cell nearest each person: drop --standoff (or --tour)")
     site = load_map_and_pins()
     grid, pins, start = site["grid"], site["pins"], site["start"]
     people = sorted((p for p in pins if p.label == "person"), key=lambda p: float(np.linalg.norm(p.xy - start)))
@@ -900,8 +995,8 @@ def build_tour(run_dir: Path, profile: RobotProfile) -> int:
         "#!/usr/bin/env bash",
         f"# The legs of the tour in {run_dir}, to walk one after another in the simulator.",
         "# Each command plans its own leg again, from the tour's stop to the next person, with the tour's footprints",
-        "# (--tour_footprints), so it finds the leg of tour.png. Options given to this script go to every leg, e.g.:",
-        "# bash tour_legs.sh --video",
+        "# (--tour_footprints) and its stops (--standoff 0), so it finds the leg of tour.png. Options given to this",
+        "# script go to every leg, e.g.: bash tour_legs.sh --video",
         *leg_commands(run_dir, tour, visited),
     ]
     (run_dir / "tour_legs.sh").write_text("\n".join(lines) + "\n")
@@ -920,6 +1015,8 @@ def configure_env(env_cfg, ctx: dict, profile: RobotProfile, max_time: float) ->
     cmd = env_cfg.commands.base_velocity
     cmd.path_xy = np.round(plan.path_xy, 4).tolist()
     cmd.path_z = None  # heights come from the simulated terrain itself (exact), not from the planning map
+    # the straight leg the route ends in, as planned: the robot stops at the line across its end, facing the person
+    cmd.final_leg_m = 0.0 if plan.approach is None else float(plan.approach.leg_m)
     cmd.person_xy = (float(goal.x), float(goal.y))
     cmd.cruise_speed = float(profile.cruise_speed)
     cmd.lookahead_m = float(profile.lookahead_m)
@@ -1242,19 +1339,62 @@ def card_frames(png: Path, size: tuple[int, int], seconds: float, fps: int) -> l
     return [frame] * max(1, int(round(seconds * fps)))
 
 
+def nearest_person(people: list[Pin], xy: np.ndarray) -> Pin | None:
+    """The person of ``people`` nearest to ``xy`` (None without people)."""
+    if not people:
+        return None
+    return min(people, key=lambda q: float(np.linalg.norm(q.xy - xy)))
+
+
 def nearest_true_person(true_people: list[Pin], xy: np.ndarray) -> tuple[str, float] | None:
     """Id of the real person nearest to ``xy`` and the distance to their centre [m] (None without a site)."""
-    if not true_people:
-        return None
-    p = min(true_people, key=lambda q: float(np.linalg.norm(q.xy - xy)))
-    return p.id, float(np.linalg.norm(p.xy - xy))
+    p = nearest_person(true_people, xy)
+    return None if p is None else (p.id, float(np.linalg.norm(p.xy - xy)))
+
+
+def person_outline(person: Pin) -> np.ndarray | None:
+    """The outline ``(K, 2)`` [m] a robot's stop is measured against: the real person's exact footprint; on
+    ``--plain_terrain``, where the simulator puts a person at the goal, the goal's pose-sized circle of
+    :data:`PERSON_RADIUS` (a corner every 5 deg); None for a person without an outline."""
+    if args_cli.plain_terrain:
+        pose = "lying" if (person.pose or args_cli.person_pose).startswith("lying") else "standing"
+        a = np.radians(np.arange(0.0, 360.0, 5.0))
+        return person.xy + PERSON_RADIUS[pose] * np.column_stack([np.cos(a), np.sin(a)])
+    return None if person.polygon is None else np.asarray(person.polygon, dtype=float).reshape(-1, 2)
+
+
+def stop_metrics(
+    rows: Sequence[tuple], tmap: TraversabilityMap, arrival_t: float, hold_end_t: float, person: Pin | None
+) -> dict:
+    """How one robot stopped next to the person (``outcome.approach_walk_metrics``), from its rows of ``walk.csv``
+    (time, position, heading, planar speed, commanded yaw rate) and the planning map's slope under it, against the
+    outline (:func:`person_outline`) and the centre of ``person`` (None: no real person, so none of the distances).
+    ``arrival_t`` / ``hold_end_t``: when the robot arrived and when its hold ended [s] (NaN: it did not)."""
+    xy = np.array([(r[2], r[3]) for r in rows], dtype=float).reshape(-1, 2)
+    slope = np.full(len(xy), np.nan)  # unknown where the position is
+    known = np.isfinite(xy).all(axis=1)
+    slope[known] = tmap.sample(tmap.slope_deg, xy[known])
+    return approach_walk_metrics(
+        [r[0] for r in rows],
+        xy,
+        [r[5] for r in rows],
+        [math.hypot(r[6], r[7]) for r in rows],
+        [r[11] for r in rows],
+        slope,
+        arrival_t,
+        hold_end_t,
+        None if person is None else person_outline(person),
+        np.full(2, np.nan) if person is None else person.xy,
+    )
 
 
 # ------------------------------------------------------------------------------------------ own sensing
 def start_sensing(ctx: dict, base, term, robot):
     """The robots' own sensing for the walk (``--replan`` / ``--localize``): the onboard state of every robot, the
     range sensor (with ``--replan``, or for the object match of ``--localize map``), the height scanner (with
-    ``--localize map``); with a pose estimate, the path followers steer by it from the first step on.
+    ``--localize map``); with a pose estimate, the path followers steer by it from the first step on. A robot plans
+    its new routes the way the first one was planned (:func:`new_route_planner`), and none once it is on the planned
+    route's final leg.
 
     Returns:
         ``(OnboardSensing, range sensor or None, height scanner or None)``.
@@ -1274,6 +1414,8 @@ def start_sensing(ctx: dict, base, term, robot):
         goal_xy=ctx["goal_pin"].xy,
         num_robots=base.num_envs,
         step_dt=base.step_dt,
+        final_leg_m=0.0 if plan.approach is None else plan.approach.leg_m,
+        plan_fn=new_route_planner(ctx),
     )
     mapper = base.scene[MAPPING_SENSOR] if args_cli.replan or sensing.matching_objects else None
     scanner = base.scene["height_scanner"] if args_cli.localize == "map" else None
@@ -1294,6 +1436,7 @@ def start_sensing(ctx: dict, base, term, robot):
             f"range sensor of {mapper.num_rays} rays against {targets} meshes (the terrain and {targets - 1} objects), "
             f"mapped every {c.map_period_s:g} s within {c.map.max_range_m:g} m, obstacles above "
             f"{c.map.obstacle_height_m:g} m, a new route when the next {c.replanning.horizon_m:g} m are blocked"
+            + (", ending in an approach to the person" if ctx["approach_cfg"] is not None else "")
         )
     if c.localize:
         how = " alone"
@@ -1342,12 +1485,15 @@ def feed_sensing(sensing, step: int, t: float, pos, yaw, term, mapper, scanner, 
         object_hits=hits if matching else None,
     )
     for e, route in new_routes.items():
-        term.set_route(e, route)
-        event = sensing.robots[e].replanner.events[-1]
+        replanner = sensing.robots[e].replanner
+        leg_m = replanner.final_leg_m  # the straight leg the new route ends in (its plan's approach; 0: none)
+        term.set_route(e, route, final_leg_m=leg_m)
+        event = replanner.events[-1]
         ahead = f" {event.blocked_at_m:.1f} m ahead" if event.blocked_at_m is not None else ""
         log(
             f"robot {e} planned again at t={t:.1f} s at ({event.xy[0]:.1f}, {event.xy[1]:.1f}): route {event.reason}"
             f"{ahead}; new route {event.length_m:.1f} m"
+            + (f", ending in a {leg_m:.1f} m leg to a stop next to the person" if leg_m > 0.0 else "")
         )
     if step == 0 and mapping and hits is not None:
         log_first_scan(sensing, hits)
@@ -1486,6 +1632,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
         fall_causes: list[list[str]] = [[] for _ in range(n)]
         reached_t = np.full(n, np.nan)
         held = np.zeros(n, dtype=bool)  # stood at the goal for the whole --hold
+        held_t = np.full(n, np.nan)  # when that hold ended
         failed = np.array([""] * n, dtype=object)
         finished = np.zeros(n, dtype=bool)
         best_progress = np.zeros(n)
@@ -1563,6 +1710,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                             )
                         if not np.isnan(reached_t[e]) and t - reached_t[e] >= args_cli.hold:
                             held[e] = True
+                            held_t[e] = t
                             finished[e] = True
                     prev_pos = pos.copy()
                     if sensing is not None:
@@ -1693,6 +1841,11 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                     "objects_touched": contacts(xy, outlines, CONTACT_DISTANCE_M),
                 }
             )
+            # how it stopped next to the real person the strict rule measures it against (nearest to where it was
+            # last known to be)
+            known = np.isfinite(xy).all(axis=1)
+            person = nearest_person(real_people, xy[known][-1]) if known.any() else None
+            envs[-1].update(stop_metrics(er, tmap, float(reached_t[e]), float(held_t[e]), person))
             if sensing is not None:  # what the robot sensed, up to its last step in the walk
                 envs[-1].update(sensing.robot_summary(e, until_t=er[-1][0] if er else None))
         e0 = envs[0]
@@ -1701,6 +1854,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             **e0,
             "robot": profile.name,
             "planned_length_m": round(plan.length_m, 2),
+            "approach": None if plan.approach is None else plan.approach.to_dict(),
             "robots": n,
             "success_rate": round(len(reached) / n, 3),
             "strict_success_rate": round(sum(e["strict_success"] for e in envs) / n, 3),
@@ -1806,6 +1960,51 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
     return exit_code
 
 
+def _value(v: float | None, digits: int, unit: str) -> str:
+    return "-" if v is None else f"{v:.{digits}f}{unit}"
+
+
+def stop_lines(s: dict) -> list[str]:
+    """The lines of ``summary.txt`` on the stop next to the person: the planned approach, and robot 0's stand-off
+    from the person's outline, heading error and closest body gap (empty for a summary without them)."""
+    lines = []
+    if "approach" in s:
+        a = s["approach"]
+        if a:
+            flaws = f" ({', '.join(a['flaws'])})" if a.get("flaws") else ""
+            lines.append(
+                f"  approach         : a {a['leg_m']:.1f} m straight leg to a stop {a['stand_off_m']:.2f} m from the "
+                f"person's footprint, facing them{flaws}"
+            )
+        else:
+            lines.append("  approach         : none, the route ends at the free cell nearest the person")
+    if "stand_off_m" in s:
+        lines.append(
+            f"  next to person   : stand-off {_value(s['stand_off_m'], 2, ' m')} from their outline, heading "
+            f"{_value(s.get('facing_error_deg'), 1, ' deg')} off their centre, closest body gap "
+            f"{_value(s.get('body_gap_min_m'), 2, ' m')}"
+        )
+    return lines
+
+
+def pooled_stop_line(envs: list[dict]) -> str | None:
+    """The robots' stand-offs, heading errors and closest body gap in one line of ``summary.txt`` (None when no robot
+    has them)."""
+
+    def values(key: str) -> list[float]:
+        return [float(e[key]) for e in envs if e.get(key) is not None]
+
+    stand_off, facing, gaps = values("stand_off_m"), values("facing_error_deg"), values("body_gap_min_m")
+    parts = []
+    if stand_off:
+        parts.append(f"stand-off {min(stand_off):.2f}-{max(stand_off):.2f} m ({len(stand_off)} robots)")
+    if facing:
+        parts.append(f"heading error at most {max(facing):.1f} deg")
+    if gaps:
+        parts.append(f"closest body gap {min(gaps):.2f} m")
+    return "  stops            : " + ", ".join(parts) if parts else None
+
+
 def format_summary(s: dict) -> str:
     falls = f"{s['falls']}" + (f" at {[(f['x'], f['y']) for f in s['fall_events']]}" if s["falls"] else "")
     stopped = "-"
@@ -1826,6 +2025,7 @@ def format_summary(s: dict) -> str:
         f"  path length      : planned {s['planned_length_m']:.1f} m, walked {s['walked_length_m']:.1f} m",
         f"  falls            : {falls}",
         f"  stopped          : {stopped}",
+        *stop_lines(s),
         f"  cross-track      : mean {s['cross_track_mean_m']} m, max {s['cross_track_max_m']} m",
         f"  mean speed       : {s['mean_speed_mps']} m/s (cruise {s['cruise_speed_mps']} m/s)",
         f"  min clearance    : {s['min_clearance_m']} m to the nearest no-go cell (planning map)",
@@ -1869,6 +2069,9 @@ def format_summary(s: dict) -> str:
                 f"  strict successes : {100 * s['strict_success_rate']:.0f} % "
                 f"({s['strict_successes']}/{s['robots']})" + (f"; not: {why}" if why else "")
             )
+        pooled = pooled_stop_line(s.get("envs") or [])
+        if pooled is not None:
+            lines.append(pooled)
         if s.get("contact_distance_m") is not None:
             lines.append(
                 f"  touching objects : {s['robots_touching_objects']} of {s['robots']} robots came within "
@@ -1891,6 +2094,8 @@ def format_summary(s: dict) -> str:
 
 
 def main() -> int:
+    if not args_cli.standoff >= 0.0:
+        sys.exit("[rescue] --standoff S: S is how far from the person to stop [m] (0: at the free cell nearest them)")
     profile = robot_profile()
     run_dir = resolve_run_dir(args_cli.out)
     run_dir.mkdir(parents=True, exist_ok=True)

@@ -5,7 +5,8 @@
 * a wall changes the order, unreachable goals are left out and reported, the legs connect, the totals are the sums;
 * nearest neighbour + 2-opt (above 12 goals) is never worse than nearest neighbour alone;
 * ``scripts/rescue_finale.py --tour`` on the ground truth and on a drone_gcs report (needs env_isaaclab; skipped
-  elsewhere).
+  elsewhere): every command of ``tour_legs.sh`` keeps the tour's stops (``--standoff 0``), and a tour refuses a
+  stand-off of its own.
 
 numpy + scipy (+ matplotlib for the figure): ``python tests/test_teaming_tour.py`` or under pytest.
 """
@@ -441,6 +442,7 @@ def _check_tour_files(out: Path, tour: dict, start: list[float], speed: float) -
         assert np.allclose([float(v) for v in _option(words, "--start", 2)], leg_start, atol=1e-3)
         assert _option(words, "--goal_pin") == [leg["pin"]["id"]]
         assert _option(words, "--out") == [f"{out}_leg{k}"]
+        assert _option(words, "--standoff") == ["0"]  # every leg stops where the tour does, whatever the default
         assert "--tour" not in words and "--plan_only" not in words
 
 
@@ -465,14 +467,16 @@ def test_rescue_finale_cli_tour_on_the_ground_truth():
         nearest = [p.id for p in people if p.id not in tour["unreachable"]][:3]
         assert sorted(tour["order"]) == sorted(nearest) and len(tour["legs"]) == 3
         _check_tour_files(out, tour, [-23.0, -18.0], 0.7)
-        # no option of this run to hand on: the start, the person, the tour's footprints, the output, "$@"
-        assert all(len(words) == 11 and "--tour_footprints" in words for words in _leg_commands(out))
+        # no option of this run to hand on: the start, the person, the tour's footprints and stops, the output, "$@"
+        assert all(len(words) == 13 and "--tour_footprints" in words for words in _leg_commands(out))
         assert " leg  person" in r.stdout and r.stdout.count("\n   ") >= 3  # the table of legs
         assert "tour.json and tour_legs.sh" in r.stdout
 
-        # a tour visits the pins: it does not go with a goal of its own
+        # a tour visits the pins: it does not go with a goal of its own, nor with stops of its own
         r, _ = _cli(Path(tmp) / "both", "--tour", "--goal_pin", "person_04")
         assert r.returncode != 0 and "--tour visits the person pins" in r.stderr
+        r, tour = _cli(Path(tmp) / "standoff", "--tour", "--standoff", "1")
+        assert r.returncode != 0 and "drop --standoff" in r.stderr and tour is None
 
 
 def _tour_report(tmp: Path) -> Path:
