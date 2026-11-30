@@ -240,6 +240,19 @@ def test_stop_columns_and_pooled():
         shutil.rmtree(root)
 
 
+def test_a_fall_after_arriving_leaves_the_end_of_hold_measures():
+    agg = _load()
+    fell = _stopped(_robot(1, strict=False, reason="fell", falls=1, after=1), 3.4, 0.0, 0.4, 80.0, 1.15)
+    robots = [_stopped(_robot(0), stand=1.0, closing=0.02, gap=0.55, facing=4.0, top=0.9), fell]
+    # where the fallen robot was at the end of the hold says nothing about its stop
+    assert agg.values_of(robots, "stand_off_m") == [1.0]
+    assert agg.values_of(robots, "closing_m") == [0.02]
+    assert agg.count_faced(robots) == (1, 1)
+    # the measures over the whole walk keep it
+    assert agg.values_of(robots, "body_gap_min_m") == [0.55, 0.4]
+    assert agg.values_of(robots, "top_speed_mps") == [0.9, 1.15]
+
+
 def test_approach_from_the_plan():
     agg = _load()
     root = Path(tempfile.mkdtemp())

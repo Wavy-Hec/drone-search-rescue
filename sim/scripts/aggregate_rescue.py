@@ -123,9 +123,19 @@ def approach_of(summary: dict) -> str | None:
     return None
 
 
+# taken where the robot was at the end of its hold: a robot that fell after arriving was respawned back on the route
+# by then, so these say nothing about its stop and are left out
+END_OF_HOLD_KEYS = frozenset({"stand_off_m", "closing_m", "facing_error_deg"})
+
+
 def values_of(robots: list[dict], key: str) -> list[float]:
-    """The robots' values of ``key``, leaving out the robots without one (older summaries, no arrival)."""
-    return [float(r[key]) for r in robots if r.get(key) is not None]
+    """The robots' values of ``key``, leaving out the robots without one (older summaries, no arrival) and, for the
+    measures taken at the end of the hold (:data:`END_OF_HOLD_KEYS`), the robots that fell after arriving."""
+    return [
+        float(r[key])
+        for r in robots
+        if r.get(key) is not None and not (key in END_OF_HOLD_KEYS and (r.get("falls_after_arrival") or 0) > 0)
+    ]
 
 
 def count_faced(robots: list[dict]) -> tuple[int, int]:

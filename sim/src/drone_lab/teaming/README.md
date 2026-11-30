@@ -133,6 +133,8 @@ the columns `approach` (the walk's route ended in an approach leg), `stand_off_m
 `body_gap_min_m`, `closing_max_m`, `facing_max_deg`, `faced` of `faced_n` (robots facing the person within 15 deg,
 with a Wilson interval; pooled also over the walks with an approach leg alone) and `top_speed_max_mps`, and in a
 second table of `benchmark.md`, "Stops next to the person"; summaries from before these measures leave them empty.
+The stand-off, the closing and the heading error are taken at the end of the hold, so a robot that fell after
+arriving (and was set back on the route) is left out of them; the body gap and the top speed keep every robot.
 
 **Inputs.** `--report` takes a `drone_gcs` mission report (`maps/elevation_mean.npy` + `maps/grid.json`, pins from
 `detections.json`, confirmed ones only) or a `drone_lab` survey run (`elevation_map.npy`; such a run has no pins, so
