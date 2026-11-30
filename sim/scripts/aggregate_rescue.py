@@ -6,6 +6,12 @@ This script reads many of them (other sites, other people) and reports, per walk
 robots arrived, how many were a strict success (arrived, held without a fall, stopped within the success radius
 of a real person), the falls, the arrival times and how far from the person's centre the robots stopped.
 
+It also reports how the robots stopped next to the person, where the summaries measured it: whether the walk's
+route ended in an approach leg facing the person (the summary's ``approach``), and from the robots' records
+(``drone_lab.teaming.outcome.approach_walk_metrics``) the stand-off of their centre from the person's outline and
+how much closer they came during the hold, their heading error to the person's centre and how many faced the person
+(within 15 deg), the closest gap between their body and the outline, and their top speed.
+
 The pooled rates come with a 95 % Wilson score interval that counts every robot as one trial. The robots of one
 walk follow the same route from nearly the same spot, so they are far from independent: read the interval as a
 lower bound on the uncertainty, next to the per-walk rates and the number of walks.
@@ -13,7 +19,7 @@ lower bound on the uncertainty, next to the per-walk rates and the number of wal
 Writes ``benchmark.csv`` (one row per walk), ``benchmark.json`` (the rows and the aggregate) and ``benchmark.md``
 (both as tables) into ``--out`` (default: a folder ``benchmark`` next to the first run), and prints the tables.
 Summaries written before the strict rule existed still count for arrivals, falls and times; their strict columns
-stay empty.
+stay empty. So do the stop columns of summaries written before the walks measured the stop.
 
 Example (after ``scripts/run_rescue_benchmark.sh --seeds 0-4`` at the repository root)::
 
@@ -33,6 +39,10 @@ from pathlib import Path
 
 Z95 = 1.959964
 """Normal quantile of a two-sided 95 % interval."""
+
+FACED_DEG = 15.0
+"""A robot faces the person when its heading at the end of the hold is at most this far off the bearing to their
+centre [deg]."""
 
 COLUMNS = (
     "run",
@@ -56,6 +66,18 @@ COLUMNS = (
     "stop_mean_m",
     "stop_min_m",
     "stop_max_m",
+    "approach",
+    "stand_off_min_m",
+    "stand_off_max_m",
+    "body_gap_min_m",
+    "closing_max_m",
+    "facing_max_deg",
+    "faced",
+    "faced_n",
+    "faced_rate",
+    "faced_low95",
+    "faced_high95",
+    "top_speed_max_mps",
     "interrupted",
 )
 """Columns of ``benchmark.csv``, in order."""
@@ -91,6 +113,28 @@ def robots_of(summary: dict) -> list[dict]:
     return envs if isinstance(envs, list) and envs else [summary]
 
 
+def approach_of(summary: dict) -> str | None:
+    """``"yes"`` when the walk's route ended in an approach leg facing the person (a dict under the summary's
+    ``approach``, or its plan's), ``"no"`` when it stopped at the free cell nearest the person (None there), None for a
+    summary from before the key."""
+    for record in (summary, summary.get("plan") or {}):
+        if "approach" in record:
+            return "yes" if record["approach"] else "no"
+    return None
+
+
+def values_of(robots: list[dict], key: str) -> list[float]:
+    """The robots' values of ``key``, leaving out the robots without one (older summaries, no arrival)."""
+    return [float(r[key]) for r in robots if r.get(key) is not None]
+
+
+def count_faced(robots: list[dict]) -> tuple[int, int]:
+    """``(k, n)``: of the ``n`` robots with a heading error at the end of the hold, the ``k`` that faced the
+    person (:data:`FACED_DEG`)."""
+    errors = values_of(robots, "facing_error_deg")
+    return sum(e <= FACED_DEG for e in errors), len(errors)
+
+
 def read_run(run_dir: Path) -> tuple[dict, list[dict]] | None:
     """One row of the table and the run's robots from ``run_dir/summary.json``; None without a usable summary."""
     try:
@@ -112,6 +156,9 @@ def read_run(run_dir: Path) -> tuple[dict, list[dict]] | None:
     stops = [float(r["success_distance_m"]) for r in arrived if r.get("success_distance_m") is not None]
     goal = summary.get("goal_pin") or {}
     t, d = spread(times), spread(stops)
+    stand_off, closing = values_of(robots, "stand_off_m"), values_of(robots, "closing_m")
+    faced, faced_n = count_faced(robots)
+    faced_interval = wilson_interval(faced, faced_n)
     row = {
         "run": run_dir.name,
         "sar_seed": summary.get("sar_seed"),
@@ -134,6 +181,18 @@ def read_run(run_dir: Path) -> tuple[dict, list[dict]] | None:
         "stop_mean_m": None if d is None else d["mean"],
         "stop_min_m": None if d is None else d["min"],
         "stop_max_m": None if d is None else d["max"],
+        "approach": approach_of(summary),
+        "stand_off_min_m": min(stand_off, default=None),
+        "stand_off_max_m": max(stand_off, default=None),
+        "body_gap_min_m": min(values_of(robots, "body_gap_min_m"), default=None),
+        "closing_max_m": max(closing, default=None),
+        "facing_max_deg": max(values_of(robots, "facing_error_deg"), default=None),
+        "faced": faced if faced_n else None,
+        "faced_n": faced_n or None,
+        "faced_rate": faced / faced_n if faced_n else None,
+        "faced_low95": None if faced_interval is None else faced_interval[0],
+        "faced_high95": None if faced_interval is None else faced_interval[1],
+        "top_speed_max_mps": max(values_of(robots, "top_speed_mps"), default=None),
         "interrupted": summary.get("interrupted"),
     }
     return row, robots
@@ -148,7 +207,8 @@ def pooled(k: int, n: int) -> dict | None:
 
 def aggregate(rows: list[dict], robots: list[list[dict]]) -> dict:
     """The benchmark's numbers over the walks that ran to the end; walks without the strict rule are left out of its
-    counts. An interrupted walk (Ctrl+C, an error) is listed but not counted: its robots did not get the chance."""
+    counts, robots without a stop measure out of that measure's. An interrupted walk (Ctrl+C, an error) is listed but
+    not counted: its robots did not get the chance."""
     stopped = [row["run"] for row in rows if row.get("interrupted")]
     kept = [(row, rs) for row, rs in zip(rows, robots, strict=True) if not row.get("interrupted")]
     rows = [row for row, _ in kept]
@@ -158,6 +218,8 @@ def aggregate(rows: list[dict], robots: list[list[dict]]) -> dict:
     strict_rows = [row for row in rows if row["strict"] is not None]
     strict_robots = [r for rs, row in zip(robots, rows, strict=True) if row["strict"] is not None for r in rs]
     reasons = Counter(r.get("strict_failure") for r in strict_robots if r.get("strict_failure"))
+    approach = [row["approach"] for row in rows]
+    leg_robots = [r for rs, row in zip(robots, rows, strict=True) if row["approach"] == "yes" for r in rs]
     return {
         "walks": len(rows),
         "interrupted_walks": stopped,
@@ -173,6 +235,14 @@ def aggregate(rows: list[dict], robots: list[list[dict]]) -> dict:
         "falls_after_arrival": int(sum(row["falls_after_arrival"] or 0 for row in strict_rows)),
         "time_s": spread([float(r["time_s"]) for r in arrived if r.get("time_s") is not None]),
         "stop_m": spread([float(r["success_distance_m"]) for r in arrived if r.get("success_distance_m") is not None]),
+        "approach_walks": {"yes": approach.count("yes"), "no": approach.count("no"), "unknown": approach.count(None)},
+        "stand_off_m": spread(values_of(every, "stand_off_m")),
+        "body_gap_min_m": spread(values_of(every, "body_gap_min_m")),
+        "closing_m": spread(values_of(every, "closing_m")),
+        "facing_error_deg": spread(values_of(every, "facing_error_deg")),
+        "faced": pooled(*count_faced(every)),
+        "faced_with_approach": pooled(*count_faced(leg_robots)),
+        "top_speed_mps": spread(values_of(every, "top_speed_mps")),
     }
 
 
@@ -198,10 +268,21 @@ def _range(s: dict | None, digits: int, unit: str) -> str:
     )
 
 
+def _run_name(row: dict) -> str:
+    return row["run"] + (" (interrupted)" if row.get("interrupted") else "")
+
+
 def markdown(rows: list[dict], agg: dict, failed: list[str]) -> str:
-    """The benchmark as Markdown: the aggregate, then one line per walk."""
+    """The benchmark as Markdown: the aggregate, then one line per walk, then how each walk's robots stopped."""
     per_walk = agg["strict_per_walk"]
     reasons = ", ".join(f"{c} {k}" for k, c in agg["strict_failures"].items()) or "none"
+    walks = agg["approach_walks"]
+    known = walks["yes"] + walks["no"]
+    approach = "-"
+    if known:
+        approach = f"{walks['yes']} / {known}" + (
+            f"; not recorded for {walks['unknown']} (older summaries)" if walks["unknown"] else ""
+        )
     summary = [
         (
             "Walks",
@@ -225,13 +306,23 @@ def markdown(rows: list[dict], agg: dict, failed: list[str]) -> str:
         ),
         ("Time to arrive", _range(agg["time_s"], 1, " s")),
         ("Stop distance to the real person's centre", _range(agg["stop_m"], 2, " m")),
+        ("Walks whose route ends in an approach leg", approach),
+        ("Stand-off of the robot's centre from the person's outline", _range(agg["stand_off_m"], 2, " m")),
+        ("Closing in on the outline during the hold", _range(agg["closing_m"], 2, " m")),
+        ("Heading error to the person's centre", _range(agg["facing_error_deg"], 1, " deg")),
+        (f"Facing the person (within {FACED_DEG:g} deg)", _rate(agg["faced"])),
+        ("Facing the person, walks with an approach leg", _rate(agg["faced_with_approach"])),
+        ("Closest gap between the body and the person's outline", _range(agg["body_gap_min_m"], 2, " m")),
+        ("Top speed", _range(agg["top_speed_mps"], 2, " m/s")),
     ]
     lines = [f"# Rescue benchmark: {agg['walks']} walks", "", "| | |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in summary]
     lines += [
         "",
         "Rates pool every robot as one trial (Wilson score interval); the robots of one walk share its route, so the "
-        "interval understates the uncertainty. Times and stop distances are over the robots that arrived.",
+        "interval understates the uncertainty. Times and stop distances are over the robots that arrived. So are the "
+        "stand-off, the heading error and facing the person, taken at the end of the hold, and the closing from the "
+        "arrival to then; the body gap and the top speed are over each robot's whole walk.",
         "",
         "## Walks",
         "",
@@ -246,11 +337,30 @@ def markdown(rows: list[dict], agg: dict, failed: list[str]) -> str:
         person = _cell(r["goal"]) + (f" ({r['goal_pose']})" if r["goal_pose"] else "")
         time_cell = "-" if r["time_mean_s"] is None else f"{r['time_min_s']:.1f}-{r['time_max_s']:.1f}"
         stop_cell = "-" if r["stop_mean_m"] is None else f"{r['stop_min_m']:.2f}-{r['stop_max_m']:.2f}"
-        run = r["run"] + (" (interrupted)" if r.get("interrupted") else "")
         lines.append(
-            f"| {run} | {_cell(r['sar_seed'])} | {person} | {_cell(r['planned_length_m'], 1)} | "
+            f"| {_run_name(r)} | {_cell(r['sar_seed'])} | {person} | {_cell(r['planned_length_m'], 1)} | "
             f"{r['arrived']} / {r['robots']} | {strict} | {r['falls']} ({_cell(r['falls_after_arrival'])}) | "
             f"{time_cell} | {stop_cell} | {_cell(r['strict_failures'])} |"
+        )
+    lines += [
+        "",
+        "## Stops next to the person",
+        "",
+        "| Run | Approach leg | Stand-off [m] | Body gap, min [m] | Closing, max [m] | Heading error, max [deg] | "
+        f"Faced within {FACED_DEG:g} deg (95 % interval) | Top speed, max [m/s] |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        stand_off = "-"
+        if r["stand_off_min_m"] is not None:
+            stand_off = f"{r['stand_off_min_m']:.2f}-{r['stand_off_max_m']:.2f}"
+        faced = "-"
+        if r["faced"] is not None:
+            faced = f"{r['faced']} / {r['faced_n']} ({100 * r['faced_low95']:.0f}-{100 * r['faced_high95']:.0f} %)"
+        lines.append(
+            f"| {_run_name(r)} | {_cell(r['approach'])} | {stand_off} | {_cell(r['body_gap_min_m'], 2)} | "
+            f"{_cell(r['closing_max_m'], 2)} | {_cell(r['facing_max_deg'], 1)} | {faced} | "
+            f"{_cell(r['top_speed_max_mps'], 2)} |"
         )
     if failed:
         lines += ["", f"Without a summary (left out): {', '.join(failed)}."]
