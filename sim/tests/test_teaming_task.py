@@ -20,7 +20,6 @@ Skipped elsewhere.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -640,10 +639,8 @@ def test_robot_profiles():
     assert (custom.task, custom.physics) == (RESCUE_QUAD, "isaacsim_physx")
     assert (rubble.task, rubble.physics) == (RESCUE_RUBBLE, "isaacsim_physx")
     assert (go2.task, go2.physics) == (RESCUE_GO2, "newton_mjwarp")
+    # both policies are release assets (scripts/download_assets.sh), not files of the repository: only their places
     assert Path(custom.checkpoint) == quadruped_lab_dir() / "checkpoints_2x" / "height_scanner_model_rslrl5.pt"
-    if importlib.util.find_spec("quadruped_lab") is not None:
-        assert Path(custom.checkpoint).is_file()
-    # the rubble policy is trained in this project (quadruped/README.md): no file before its training run
     assert Path(rubble.checkpoint) == quadruped_lab_dir() / "checkpoints" / "rubble_policy.pt"
     # both custom-quadruped policies walk at the same speed with the same limits, except that the rubble policy may
     # climb steeper ground
