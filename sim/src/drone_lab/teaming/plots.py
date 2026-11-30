@@ -8,7 +8,8 @@ Colour roles follow :mod:`drone_lab.plotting` (same validated palette and ink to
 * no-go cells (lethal after inflation): primary ink, semi-opaque; unknown cells: surface colour + outline;
 * identity: planned route = categorical slot 2 (orange), walked path = slot 1 (blue), each with a surface halo;
   the raw A* path is a thin dashed muted line; the stops of a tour are rings in the route's colour with the visiting
-  number in primary ink;
+  number in primary ink; a planned approach (:mod:`.approach`) draws the final leg bolder in the route's colour and
+  the heading at the stop as a short arrow in primary ink;
 * the robot's own sensing (:func:`plot_sensing`): the cells it found blocked that the drone's map had open =
   slot 3 (green); the first plan dashed, every route it planned on the way solid in the route's colour, the places
   it planned again as numbered rings; where the robot thought it walked = the walked colour, dashed;
@@ -41,6 +42,7 @@ from .traversability import TraversabilityMap  # noqa: E402
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike
 
+    from .approach import Approach
     from .inputs import Pin
 
 __all__ = [
@@ -241,6 +243,22 @@ def _cost_colorbar(fig, im, cax, th: Theme):
     cb.ax.tick_params(colors=th.ink_muted, labelcolor=th.ink_secondary, labelsize=7.5)
 
 
+def _draw_approach(ax, th: Theme, approach: Approach, *, lw: float = 2.4, halo: bool = True):
+    """The final leg of a planned approach, bolder than the route, the stop, and a short arrow of the heading there
+    (three quarters of the way to the person's footprint)."""
+    stop = np.asarray(approach.stop_xy, dtype=float)
+    _route(ax, th, np.vstack([approach.leg_start_xy, stop]), th.series[1], lw=lw + 1.6, zorder=7, halo=halo)
+    ax.plot(*stop, marker="o", ms=6, color=th.series[1], mec=th.surface, mew=1.0, zorder=10)
+    tip = stop + 0.75 * approach.stand_off_m * np.array([np.cos(approach.yaw), np.sin(approach.yaw)])
+    arrow = ax.annotate(
+        "",
+        xy=tuple(tip),
+        xytext=tuple(stop),
+        arrowprops={"arrowstyle": "-|>", "color": th.ink, "lw": 1.3, "mutation_scale": 9, "shrinkA": 0, "shrinkB": 0},
+    )
+    arrow.set_zorder(11)
+
+
 def _draw_start(ax, th: Theme, xy):
     ax.plot(*xy, marker="o", ms=9, mfc=th.surface, mec=th.ink, mew=1.8, zorder=10)
     ax.annotate(
@@ -304,7 +322,9 @@ def plot_plan(
             _route(ax, th, plan.path_xy, th.series[1], lw=2.4, zorder=6)
         _draw_pins(ax, th, pins, goal_pin, labels=(ax is axes[0]))
         _draw_start(ax, th, plan.start_xy)
-        if plan.goal_snapped_xy is not None:
+        if plan.approach is not None:
+            _draw_approach(ax, th, plan.approach)
+        elif plan.goal_snapped_xy is not None:
             ax.plot(*plan.goal_snapped_xy, marker="o", ms=6, color=th.series[1], mec=th.surface, mew=1.0, zorder=10)
         if goal_pin is None:
             ax.plot(*plan.goal_xy, marker="*", ms=13, color=th.ink, mec=th.surface, mew=1.0, zorder=9)
@@ -336,6 +356,8 @@ def plot_plan(
         Line2D([], [], marker="*", ls="", ms=11, color=th.ink, label="person (goal)"),
         Patch(facecolor=th.ink, alpha=0.82, label="no-go (slope, step, roughness or object, + robot radius)"),
     ]
+    if plan.approach is not None:
+        handles.insert(1, Line2D([], [], color=th.series[1], lw=4.0, label="final leg, then facing the person (arrow)"))
     if tmap.footprints:
         handles.append(Line2D([], [], color=th.ink_secondary, lw=0.8, ls=(0, (2, 1.5)), label="object footprint"))
     if np.any(tmap.unknown):
@@ -358,7 +380,13 @@ def plot_plan(
         title = "Rescue route: no safe route found"
     sub1 = _limits_text(tmap, robot)
     sub2 = source
-    if plan.success and plan.goal_snap_m > 0.05:
+    if plan.approach is not None:
+        a = plan.approach
+        sub2 += (
+            f"  |  stops {a.stand_off_m:.1f} m from the person ({plan.goal_snap_m:.1f} m from the centre), facing "
+            f"them, at the end of a {a.leg_m:.1f} m straight leg"
+        )
+    elif plan.success and plan.goal_snap_m > 0.05:
         sub2 += f"  |  stops {plan.goal_snap_m:.1f} m from the person's centre"
     if not plan.success:
         sub2 += f"  |  {plan.message}"
@@ -830,6 +858,8 @@ def render_minimap(
     _draw_pins(ax, th, pins, goal_pin, labels=False)
     if goal_pin is None:
         ax.plot(*plan.goal_xy, marker="*", ms=12, color=th.ink, mec=th.surface, mew=1.0)
+    if plan.approach is not None:
+        _draw_approach(ax, th, plan.approach, lw=2.0)
     ax.set_xlim(view[0], view[1])
     ax.set_ylim(view[2], view[3])
     ax.set_aspect("equal")

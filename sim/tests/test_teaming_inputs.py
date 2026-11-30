@@ -1,6 +1,7 @@
 """Finale inputs and figures: pins in the drone_gcs / plain formats, drone_lab and drone_gcs elevation maps, the flat
 apron added around a survey map (the landing pad lies outside it), footprints, goal selection, the direction a
-ground-truth person faces, and the plan / walk / minimap figures (numpy + matplotlib, no simulator)."""
+ground-truth person faces, and the plan / walk / minimap figures, with a planned approach too (numpy + matplotlib, no
+simulator)."""
 
 from __future__ import annotations
 
@@ -385,6 +386,32 @@ def test_plan_walk_and_minimap_figures():
     assert img.shape == (200, 200, 3) and img.dtype == np.uint8
     c, r = to_px(np.array([plan.path_xy[0, 0]]), np.array([plan.path_xy[0, 1]]))
     assert 0 <= c[0] < 200 and 0 <= r[0] < 200
+
+
+def test_plan_figure_and_minimap_show_the_approach():
+    from dataclasses import replace
+
+    from drone_lab.mapping import GridSpec
+    from drone_lab.teaming.approach import plan_approach
+    from drone_lab.teaming.inputs import Pin
+    from drone_lab.teaming.plots import plot_plan, render_minimap
+    from drone_lab.teaming.traversability import Footprint, compute_traversability
+
+    g = GridSpec(0.0, 0.0, 0.2, 80, 60)
+    outline = ((11.65, 5.7), (12.35, 5.7), (12.35, 6.3), (11.65, 6.3))
+    person = Pin("person_01", "person", 12.0, 6.0, pose="sitting", polygon=outline, face_xy=(-1.0, 0.0))
+    fp = Footprint(12.0, 6.0, 0.46, "person", polygon=outline)
+    t = compute_traversability(np.zeros(g.shape), g, footprints=[fp])
+    plan = plan_approach(t, (2.0, 3.0), fp, face_xy=person.face_xy)
+    assert plan.approach is not None
+    with tempfile.TemporaryDirectory() as tmp:
+        for theme in ("light", "dark"):
+            out = plot_plan(t, plan, Path(tmp) / f"plan_{theme}.png", pins=[person], goal_pin=person, theme=theme)
+            assert out.stat().st_size > 20_000
+    # the leg, the stop and the heading are drawn on the minimap; without an approach it is the plain route's
+    drawn, _ = render_minimap(t, plan, pins=[person], goal_pin=person, size_px=200)
+    plain, _ = render_minimap(t, replace(plan, approach=None), pins=[person], goal_pin=person, size_px=200)
+    assert drawn.shape == plain.shape and np.any(drawn != plain)
 
 
 if __name__ == "__main__":
