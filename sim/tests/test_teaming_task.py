@@ -965,6 +965,9 @@ def test_rescue_finale_stops_a_metre_from_the_person_unless_told_otherwise():
         mod = _load_finale(*argv)
         assert mod.args_cli.standoff == 0.0 and mod.approach_settings() is None, argv
     assert _load_finale("--tour", "--standoff", "1").args_cli.standoff == 1.0
+    # the legs follow the walk's look-ahead: the follower stops at the line across a leg at least that long
+    wide = _load_finale("--lookahead", "1.0").approach_settings()
+    assert (wide.stand_off_m, wide.lookahead_m, wide.leg_min_m, wide.leg_m) == (1.0, 1.0, 1.0, 2.2)
     # summary.txt tells a stop that was asked for and not found from one that was not asked for
     none = "  approach         : none, the route ends at the free cell nearest the person"
     asked = "  approach         : none, no stop 1 m or more from the person's footprint passes the rules: the planned "
@@ -1073,6 +1076,25 @@ def test_rescue_finale_walk_says_when_no_stop_passed():
         assert env.term.planned_route.final_leg_m == 0.0 and not any(f.stops_at_line for f in env.term.followers)
         text = (out / "summary.txt").read_text()
         assert "approach         : none, no stop 1 m or more from the person's footprint passes the rules" in text
+
+
+def test_rescue_finale_walk_plans_its_legs_for_the_look_ahead():
+    """``--lookahead 1.0`` on site 8, whose default route ends in a 0.8 m leg: the follower takes a leg only from its
+    look-ahead up, so the leg is planned at least that long, and the robot stops at the line across it."""
+    _walk_requirements()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        short = _load_finale("--sar_seed", "8", "--plan_only", "--out", str(Path(tmp) / "short"))
+        assert short.main() == 0
+        assert json.loads((Path(tmp) / "short" / "plan.json").read_text())["plan"]["approach"]["leg_m"] == 0.8
+        out = Path(tmp) / "walk"
+        (env,) = _walk_offline(_load_finale("--sar_seed", "8", "--lookahead", "1.0", "--out", str(out)))
+        plan = json.loads((out / "plan.json").read_text())
+        s = json.loads((out / "summary.json").read_text())
+        leg = plan["plan"]["approach"]["leg_m"]
+        assert plan["approach_cfg"]["lookahead_m"] == plan["approach_cfg"]["leg_min_m"] == 1.0 and leg >= 1.0
+        assert env.term.planned_route.final_leg_m == leg and all(f.cfg.lookahead_m == 1.0 for f in env.term.followers)
+        assert all(f.stops_at_line for f in env.term.followers) and s["strict_successes"] == 1
 
 
 def _approach_world():

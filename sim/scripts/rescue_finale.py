@@ -51,7 +51,8 @@ Examples (env_isaaclab, from the project root)::
     python scripts/rescue_finale.py --report <report> --replan --localize       # its own map, route and pose
 
 Trailing ``key=value`` tokens are Hydra overrides of the task config, e.g.
-``env.commands.base_velocity.lookahead_m=1.0``.
+``env.commands.base_velocity.lateral_gain=0.8`` (the cruise speed and the look-ahead have options of their own,
+``--speed`` and ``--lookahead``, which the script sets after the overrides).
 """
 
 from __future__ import annotations
@@ -244,7 +245,12 @@ walk_g.add_argument(
     help="Physics backend (default: the one the robot's policy walks on).",
 )
 walk_g.add_argument("--speed", type=float, default=None, help="Cruise speed [m/s] (policy range 0..1).")
-walk_g.add_argument("--lookahead", type=float, default=None, help="Pure-pursuit look-ahead [m].")
+walk_g.add_argument(
+    "--lookahead",
+    type=float,
+    default=None,
+    help="Pure-pursuit look-ahead [m]; the legs of the final approach are planned for it (--standoff).",
+)
 walk_g.add_argument(
     "--retries", type=int, default=2, help="Falls allowed (respawn where it fell); 0 = stop at the first."
 )
@@ -497,8 +503,14 @@ def goal_footprint(footprints: Sequence[Footprint], goal_pin: Pin) -> Footprint:
 def approach_settings() -> ApproachCfg | None:
     """The final approach ``--standoff`` asks for (not given: the robot's own
     :attr:`~drone_lab.teaming.robots.RobotProfile.stand_off_m`, and 0 on a tour); None for 0 (the route ends at the
-    free cell nearest the person)."""
-    return ApproachCfg(stand_off_m=float(args_cli.standoff)) if args_cli.standoff > 0.0 else None
+    free cell nearest the person). The leg lengths follow the walk's look-ahead (``--lookahead``): the follower
+    stops at the line across a leg only when the leg is at least that long."""
+    if not args_cli.standoff > 0.0:
+        return None
+    cfg = ApproachCfg(stand_off_m=float(args_cli.standoff))
+    lookahead = float(robot_profile().lookahead_m)
+    leg = round(cfg.goal_slowdown_m + lookahead, 9)
+    return replace(cfg, lookahead_m=lookahead, leg_m=leg, leg_min_m=lookahead, leg_max_m=max(cfg.leg_max_m, leg))
 
 
 def log_approach(plan: PlanResult) -> None:
