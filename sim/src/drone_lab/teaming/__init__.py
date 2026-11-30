@@ -6,6 +6,8 @@ Newton) gets the drone's elevation map and the pins of what it found, and walks 
 * :mod:`.traversability` -- slope / step / roughness costs from the elevation grid, unknown cells, object
   footprints, obstacle cells, inflation by the robot radius -> a cost map.
 * :mod:`.planner` -- cost-weighted 8-connected A* with start/goal snapping and path smoothing.
+* :mod:`.approach` -- the end of the route: a stop next to the person, on the side to approach them from, facing
+  them at the end of a straight leg.
 * :mod:`.tour` -- one route past several people: the cheapest visiting order and the route of every leg.
 * :mod:`.outcome` -- the strict success rule of a walk (arrived, held, no fall after arriving, near the real
   person).
@@ -27,12 +29,15 @@ Everything here is CPU-only (numpy + scipy; matplotlib for the figures). The sim
 ``scripts/rescue_finale.py``.
 """
 
+from .approach import Approach, ApproachCfg, plan_approach
 from .follower import FollowerCfg, FollowerOutput, PurePursuitFollower, VelocityLimits
-from .planner import PlanResult, astar, plan_path
+from .planner import PlanResult, astar, cost_to_come, plan_path
 from .tour import TourResult, plan_tour
 from .traversability import Footprint, TraversabilityCfg, TraversabilityMap, compute_traversability
 
 __all__ = [
+    "Approach",
+    "ApproachCfg",
     "Footprint",
     "FollowerCfg",
     "FollowerOutput",
@@ -44,6 +49,8 @@ __all__ = [
     "VelocityLimits",
     "astar",
     "compute_traversability",
+    "cost_to_come",
+    "plan_approach",
     "plan_path",
     "plan_tour",
 ]

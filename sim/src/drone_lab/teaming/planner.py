@@ -17,7 +17,8 @@
   the A* path they replace (plus a small tolerance), then a corner-rounding pass (Chaikin) that is kept only where
   it stays on free cells; finally the path is resampled at a fixed spacing for the follower.
 * **Cost to come:** :func:`cost_to_come` gives the least cost from the start to every cell of the same graph at
-  once (one Dijkstra), for choosing among many goals.
+  once (one Dijkstra), for choosing among many goals, e.g. the stops around a person
+  (:func:`~drone_lab.teaming.approach.plan_approach`).
 
 Cells are ``(iy, ix)``; world points are ``(x, y)`` [m]. numpy + scipy only.
 """
@@ -28,6 +29,7 @@ import heapq
 import math
 from collections import deque
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -36,6 +38,9 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
 from .traversability import TraversabilityMap
+
+if TYPE_CHECKING:
+    from .approach import Approach
 
 __all__ = [
     "PlanResult",
@@ -74,9 +79,9 @@ class PlanResult:
     goal_snap_m: float = 0.0
     """Distance between the requested goal and the reachable cell the robot is sent to [m]."""
     cells: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), dtype=int))
-    """A* path, cells (K, 2) as (iy, ix)."""
+    """A* path, cells (K, 2) as (iy, ix) (with an :attr:`approach`, to the cell of the leg's start)."""
     raw_xy: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
-    """A* path through the cell centres [m]."""
+    """A* path through the cell centres [m] (with an :attr:`approach`, then the leg's start and the stop)."""
     shortcut_xy: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
     """After line-of-sight shortcuts [m]."""
     path_xy: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))
@@ -84,7 +89,8 @@ class PlanResult:
     path_z: np.ndarray = field(default_factory=lambda: np.zeros(0))
     """Terrain height along :attr:`path_xy` [m]."""
     graph_cost: float = math.inf
-    """A* path cost on the grid graph (metres weighted by cell cost)."""
+    """A* path cost on the grid graph (metres weighted by cell cost); with an :attr:`approach`, the A* cost to the
+    leg's start plus the leg's :func:`path_cost`."""
     path_cost: float = math.inf
     """Cost of the final path, integrated along it [m-equivalents]."""
     expanded: int = 0
@@ -93,6 +99,10 @@ class PlanResult:
     """Why planning failed (empty on success): ``start_outside`` / ``start_blocked`` (the start's problem, see
     :attr:`start_failed`), ``goal_outside``, ``unreachable`` (the closest reachable cell is farther from the goal
     than allowed) or ``no_path``."""
+    approach: Approach | None = None
+    """The planned final approach (:func:`~drone_lab.teaming.approach.plan_approach`): the stop next to the person,
+    the heading there and the straight leg the route ends on. None for a route that ends at the free cell nearest
+    the goal (:func:`plan_path`)."""
 
     @property
     def start_failed(self) -> bool:
@@ -131,6 +141,7 @@ class PlanResult:
             "path_cost": None if not math.isfinite(self.path_cost) else round(self.path_cost, 3),
             "num_points": int(len(self.path_xy)),
             "expanded": int(self.expanded),
+            "approach": None if self.approach is None else self.approach.to_dict(),
         }
 
 
