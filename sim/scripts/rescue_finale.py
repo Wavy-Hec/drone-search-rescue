@@ -1841,10 +1841,9 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
                     "objects_touched": contacts(xy, outlines, CONTACT_DISTANCE_M),
                 }
             )
-            # how it stopped next to the real person the strict rule measures it against (nearest to where it was
-            # last known to be)
-            known = np.isfinite(xy).all(axis=1)
-            person = nearest_person(real_people, xy[known][-1]) if known.any() else None
+            # how it stopped next to the real person the strict rule measures it against (nearest to its last row); a
+            # last row without a position (a blown-up step) has no such person, so the stop gets no distances
+            person = nearest_person(real_people, xy[-1]) if len(xy) and np.isfinite(xy[-1]).all() else None
             envs[-1].update(stop_metrics(er, tmap, float(reached_t[e]), float(held_t[e]), person))
             if sensing is not None:  # what the robot sensed, up to its last step in the walk
                 envs[-1].update(sensing.robot_summary(e, until_t=er[-1][0] if er else None))
