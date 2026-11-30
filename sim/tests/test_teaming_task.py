@@ -965,6 +965,14 @@ def test_rescue_finale_stops_a_metre_from_the_person_unless_told_otherwise():
         mod = _load_finale(*argv)
         assert mod.args_cli.standoff == 0.0 and mod.approach_settings() is None, argv
     assert _load_finale("--tour", "--standoff", "1").args_cli.standoff == 1.0
+    # summary.txt tells a stop that was asked for and not found from one that was not asked for
+    none = "  approach         : none, the route ends at the free cell nearest the person"
+    asked = "  approach         : none, no stop 1 m or more from the person's footprint passes the rules: the planned "
+    assert default.stop_lines({"approach": None, "approach_cfg": ApproachCfg().to_dict()}) == [
+        asked + "route ends at the free cell nearest them"
+    ]
+    assert default.stop_lines({"approach": None, "approach_cfg": None}) == [none]
+    assert default.stop_lines({"approach": None}) == [none]  # a summary written before the key
 
 
 def test_rescue_finale_walk_measures_the_stop_next_to_the_person():
@@ -985,6 +993,7 @@ def test_rescue_finale_walk_measures_the_stop_next_to_the_person():
         s = json.loads(summary_text)
         approach = plan["plan"]["approach"]
         assert env.closed and approach is not None and s["approach"] == approach
+        assert s["approach_cfg"] == plan["approach_cfg"] and s["approach_cfg"]["stand_off_m"] == 1.0
         assert env.term.planned_route.final_leg_m == approach["leg_m"] == 2.0
         assert all(f.stops_at_line for f in env.term.followers)
         assert (s["robots"], s["arrivals"], s["strict_successes"]) == (2, 2, 2) and "NaN" not in summary_text
@@ -1036,7 +1045,7 @@ def test_rescue_finale_walk_with_standoff_0_stops_at_the_free_cell_nearest_the_p
         plan = json.loads((out / "plan.json").read_text())
         s = json.loads((out / "summary.json").read_text())
         assert env.closed and plan["plan"]["approach"] is None and plan["approach_cfg"] is None
-        assert "approach" in s and s["approach"] is None
+        assert "approach" in s and s["approach"] is None and s["approach_cfg"] is None
         assert env.term.planned_route.final_leg_m == 0.0 and not any(f.stops_at_line for f in env.term.followers)
         assert (s["robots"], s["arrivals"], s["strict_successes"]) == (1, 1, 1)
         # the route ends 0.77 m from person_04's outline; the robot stops up to 0.35 m short of its end
@@ -1046,6 +1055,24 @@ def test_rescue_finale_walk_with_standoff_0_stops_at_the_free_cell_nearest_the_p
         text = (out / "summary.txt").read_text()
         assert "approach         : none, the route ends at the free cell nearest the person" in text
         assert f"next to person   : stand-off {s['stand_off_m']:.2f} m from their outline" in text
+
+
+def test_rescue_finale_walk_says_when_no_stop_passed():
+    """The default walk on site 0, where a stop was looked for and none passes: the route to the free cell nearest
+    the person and no leg, and the summary keeps what was asked for, which ``summary.txt`` tells from a walk that
+    asked for no approach."""
+    _walk_requirements()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "walk"
+        (env,) = _walk_offline(_load_finale("--out", str(out)))
+        plan = json.loads((out / "plan.json").read_text())
+        s = json.loads((out / "summary.json").read_text())
+        assert env.closed and plan["plan"]["approach"] is None and s["approach"] is None
+        assert s["approach_cfg"] == plan["approach_cfg"] and s["approach_cfg"]["stand_off_m"] == 1.0
+        assert env.term.planned_route.final_leg_m == 0.0 and not any(f.stops_at_line for f in env.term.followers)
+        text = (out / "summary.txt").read_text()
+        assert "approach         : none, no stop 1 m or more from the person's footprint passes the rules" in text
 
 
 def _approach_world():

@@ -1876,6 +1876,7 @@ def walk(ctx: dict, run_dir: Path, profile: RobotProfile) -> int:
             "robot": profile.name,
             "planned_length_m": round(plan.length_m, 2),
             "approach": None if plan.approach is None else plan.approach.to_dict(),
+            "approach_cfg": None if ctx["approach_cfg"] is None else ctx["approach_cfg"].to_dict(),
             "robots": n,
             "success_rate": round(len(reached) / n, 3),
             "strict_success_rate": round(sum(e["strict_success"] for e in envs) / n, 3),
@@ -1996,6 +1997,11 @@ def stop_lines(s: dict) -> list[str]:
             lines.append(
                 f"  approach         : a {a['leg_m']:.1f} m straight leg to a stop {a['stand_off_m']:.2f} m from the "
                 f"person's footprint, facing them{flaws}"
+            )
+        elif s.get("approach_cfg"):  # asked for, but no stop passed the rules
+            lines.append(
+                f"  approach         : none, no stop {s['approach_cfg']['stand_off_m']:g} m or more from the person's "
+                "footprint passes the rules: the planned route ends at the free cell nearest them"
             )
         else:
             lines.append("  approach         : none, the route ends at the free cell nearest the person")
