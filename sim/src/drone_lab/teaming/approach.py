@@ -105,8 +105,8 @@ class ApproachCfg:
     (:attr:`~drone_lab.teaming.follower.FollowerCfg.goal_slowdown_m`)."""
     turn_slope_deg: float = 17.0
     """Ground this steep or steeper within ``lookahead_m`` of the leg's start makes it a steep start [deg]: turning
-    on ground of 17 deg and steeper is what makes the policy run away downhill (sim README, "Steep ground along the
-    fall line")."""
+    on ground of 17 deg and steeper is what makes the policy run away downhill (the teaming README, "Steep ground
+    along the fall line")."""
     max_stop_slope_deg: float = 17.0
     """Steepest ground at the stop [deg] (the same threshold): the robot stands and holds there."""
     max_descent_deg: float = 10.0
@@ -115,7 +115,7 @@ class ApproachCfg:
     max_cross_slope_deg: float = 15.0
     """Steepest slope across the leg over its last ``goal_slowdown_m`` [deg]: where the robot slows down across a
     slope it drifts downhill (on a drone map's route that ran across the crater wall the robots ended beside the
-    person's legs, sim README)."""
+    person's legs: the teaming README, "The robots")."""
     max_junction_deg: float = 90.0
     """Largest turn from the route onto the leg [deg]: the robot makes it while it walks, never on the spot."""
     max_steep_turn_deg: float = 20.0
@@ -125,8 +125,9 @@ class ApproachCfg:
     more to get to. On the people of SAR sites 0-9 it moves 13 of 59 stops, none of them by more than 1 m of route
     (a weight of 10: 18 stops, up to 1.8 m)."""
     w_flaw: float = 20.0
-    """Cost of each flaw (:data:`STEEP_START`, :data:`SHORT_LEG`) [m of flat walking]: a flawed leg must save this
-    much to be chosen over a clean one."""
+    """Cost of each flaw (:data:`STEEP_START`, :data:`SHORT_LEG`) [m of flat walking]: among the stops of one ring, a
+    flawed leg must save this much to be chosen over a clean one. The rings do not compete: the innermost ring with a
+    stop that passes is taken, so a flawed leg there wins over every clean one further out."""
 
     def to_dict(self) -> dict:
         """Settings as plain JSON types."""
