@@ -8,6 +8,8 @@ __pycache__/
 .venv/
 build/
 dist/
+install/
+log/
 .ipynb_checkpoints/
 
 # Run outputs: sim/ and gcs/ write runs/ next to their scripts, Isaac Lab training writes logs/

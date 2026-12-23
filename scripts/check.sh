@@ -3,7 +3,8 @@
 #
 #   python -m pip install -r .github/requirements-ci.txt   # Python 3.12
 #   scripts/check.sh                                       # every step
-#   scripts/check.sh lint gcs                              # selected steps: lint, sim, gcs, quadruped, indoor
+#   scripts/check.sh lint gcs                              # selected steps: lint, sim, gcs, quadruped, indoor,
+#                                                          # lidar_slam
 #
 # Isaac Lab, PyTorch and Ultralytics are optional: the tests that need them skip when they cannot be imported,
 # and run in the full environments of the README.
@@ -35,13 +36,22 @@ run_quadruped() {
 # indoor/ finds drone_lab (the A*) in ../sim/src by itself (indoor/tests/conftest.py).
 run_indoor() { (cd indoor && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
 
+# The C++ SLAM without its ROS 2 node, which colcon builds and tests (indoor/README.md). Needs CMake, a C++17 compiler
+# and two packages: sudo apt install libeigen3-dev libgtest-dev
+run_lidar_slam() {
+  local build=indoor/lidar_slam/build
+  cmake -S indoor/lidar_slam -B "$build" -DCMAKE_DISABLE_FIND_PACKAGE_ament_cmake=ON > /dev/null &&
+    cmake --build "$build" -j 4 &&
+    ctest --test-dir "$build" --output-on-failure -j 4
+}
+
 steps=("$@")
-((${#steps[@]})) || steps=(lint sim gcs quadruped indoor)
+((${#steps[@]})) || steps=(lint sim gcs quadruped indoor lidar_slam)
 failed=()
 for step in "${steps[@]}"; do
   case $step in
-    lint | sim | gcs | quadruped | indoor) ;;
-    *) echo "unknown step '$step' (choose from: lint sim gcs quadruped indoor)" >&2 && exit 2 ;;
+    lint | sim | gcs | quadruped | indoor | lidar_slam) ;;
+    *) echo "unknown step '$step' (choose from: lint sim gcs quadruped indoor lidar_slam)" >&2 && exit 2 ;;
   esac
   printf '\n== %s\n' "$step"
   if "run_$step"; then

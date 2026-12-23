@@ -1,0 +1,44 @@
+// Poses, points and laser scans in the plane.
+#pragma once
+
+#include <Eigen/Core>
+#include <cmath>
+#include <vector>
+
+namespace lidar_slam {
+
+using Point = Eigen::Vector2d;
+
+/// The same angle in [-pi, pi].
+inline double wrap_angle(double angle) { return std::remainder(angle, 2.0 * M_PI); }
+
+/// Where something is and which way it faces: metres and radians. Also the transform from its own frame to the
+/// frame the pose is given in, so `a * b` chains two poses and `a * p` moves a point.
+struct Pose {
+  double x = 0.0;
+  double y = 0.0;
+  double yaw = 0.0;
+
+  Point operator*(const Point& p) const {
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    return {x + c * p.x() - s * p.y(), y + s * p.x() + c * p.y()};
+  }
+
+  Pose operator*(const Pose& other) const {
+    const Point p = *this * Point(other.x, other.y);
+    return {p.x(), p.y(), wrap_angle(yaw + other.yaw)};
+  }
+
+  Pose inverse() const {
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    return {-c * x - s * y, s * x - c * y, wrap_angle(-yaw)};
+  }
+};
+
+/// One turn of the laser, in the robot's frame.
+struct Scan {
+  Point sensor = Point::Zero();  ///< where the laser sits on the robot
+  std::vector<Point> hits;       ///< where its rays ended on something
+};
+
+}  // namespace lidar_slam

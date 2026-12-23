@@ -209,7 +209,7 @@ gcs/          drone_gcs: the ground-control station. Link and wire protocol, liv
               sensor noise, benchmark table, detector robustness and real-image scoring
 quadruped/    quadruped_lab: the custom quadruped's walking tasks, ported to Isaac Lab 3.0
 indoor/       indoor_sar: indoor search and rescue with SLAM, in progress. So far: frontier exploration on an
-              occupancy grid, and a 2-D stand-in to test it (no ROS 2 or Isaac Sim needed)
+              occupancy grid with a 2-D stand-in to test it, and a LiDAR SLAM in C++ with a ROS 2 node
 scripts/      check.sh (lint and CPU tests), download_assets.sh, run_demo.sh (one mission, optionally the finale),
               run_benchmark.sh (the mission over many site and terrain seeds, then the benchmark table),
               run_rescue_benchmark.sh (the finale over many sites, then its table),
