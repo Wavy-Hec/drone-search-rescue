@@ -84,6 +84,10 @@ if ((!DRY)); then
   fi
 fi
 
+# the ground station takes NAME_2, NAME_3, ... when there is a run of this name already, and the later steps read its run
+base=$NAME k=2
+while [[ -n $(ls -A "$ROOT/gcs/runs/$NAME" 2>/dev/null) ]]; do NAME=${base}_$((k++)); done
+
 gcs_cmd=(python scripts/gcs.py --name "$NAME" --weights "$WEIGHTS" --exit-on-end)
 sim_cmd=(python scripts/sar_mission.py --checkpoint "$POLICY" --seed "$SEED" --out "$NAME")
 if ((HEADLESS)); then gcs_cmd+=(--headless); else sim_cmd+=(--viz kit); fi
