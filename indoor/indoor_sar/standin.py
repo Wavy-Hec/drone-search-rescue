@@ -5,6 +5,7 @@
 * :func:`explore`: the whole loop: look, pick a frontier, plan to it with drone_lab's A*, drive a few cells, look
   again, until no frontier is left.
 * :func:`coverage`: how much of the floor the robot could stand on ended up in its map.
+* :func:`exploration_path` and :func:`legs`: the way it took, for a robot in a simulator to follow.
 
 The robot knows its own cell exactly here, and the sensor makes no mistakes. That is on purpose: this checks the
 exploration logic alone. Wrong poses and a noisy map are what SLAM brings, in the simulator.
@@ -19,8 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
-
-from drone_lab.teaming.planner import astar
+from scipy.ndimage import distance_transform_edt
 
 from .frontier import (
     FREE,
@@ -35,7 +35,7 @@ from .frontier import (
     traversable_mask,
 )
 
-__all__ = ["ExplorationRun", "coverage", "explore", "make_floor", "sense"]
+__all__ = ["ExplorationRun", "coverage", "exploration_path", "explore", "legs", "make_floor", "sense"]
 
 
 # --------------------------------------------------------------------------------------------- floor plan
@@ -161,6 +161,7 @@ def explore(
     sensor_range_m: float = 6.0,
     replan_cells: int = 5,
     max_decisions: int = 5000,
+    room_m: float = 0.0,
     on_decision: Callable[[np.ndarray, tuple[int, int], Frontier, np.ndarray], None] | None = None,
 ) -> ExplorationRun:
     """Explore the floor ``occupied`` from ``start`` until no frontier is left.
@@ -169,8 +170,13 @@ def explore(
     robot's own map, drive at most ``replan_cells`` cells of that path, looking around after every cell. The
     robot stops early when its map now says that the next cell is too close to an obstacle.
 
+    ``room_m`` is for a robot that needs room to turn: closer than this to a wall a metre of the way counts up to four
+    times, so the way keeps to the middle of rooms and doors where it can. 0: the shortest way.
+
     ``on_decision(known, robot_cell, frontier, path)`` is called after every plan (for figures).
     """
+    from drone_lab.teaming.planner import astar  # here, so that the training task does without drone_lab
+
     cfg = cfg or FrontierCfg()
     radius_cells = cfg.robot_radius_m / resolution
     range_cells = sensor_range_m / resolution
@@ -191,6 +197,12 @@ def explore(
         free, occupied_known, _ = classify(known, cfg)
         return traversable_mask(free, occupied_known, radius_cells)
 
+    def cost_per_metre() -> np.ndarray | float:
+        if room_m <= cfg.robot_radius_m:
+            return 1.0
+        clear = distance_transform_edt(known < cfg.occupied_min) * resolution
+        return 1.0 + 3.0 * np.clip((room_m - clear) / (room_m - cfg.robot_radius_m), 0.0, 1.0)
+
     for _ in range(max_decisions):
         target = explorer.update(known, robot, resolution)
         if target is None:
@@ -200,7 +212,7 @@ def explore(
 
         mask = traversable()
         at = nearest_cell(mask, robot, cfg.max_start_snap_m / resolution)
-        path, _, _ = astar(np.where(mask, 1.0, np.inf), at, target.goal, resolution=resolution)
+        path, _, _ = astar(np.where(mask, cost_per_metre(), np.inf), at, target.goal, resolution=resolution)
         if len(path) == 0:
             run.gave_up.append(target.goal)
             explorer.give_up()
@@ -218,6 +230,30 @@ def explore(
     run.trail = np.asarray(trail, dtype=int)
     run.target_changes = explorer.switches
     return run
+
+
+def exploration_path(
+    occupied: np.ndarray, start: tuple[int, int], resolution: float, cfg: FrontierCfg | None = None, room_m: float = 0.0
+) -> np.ndarray:
+    """The way :func:`explore` takes as points ``(N, 2)``: x, y [m] from the corner of the floor, with the corners
+    between the cells rounded as a robot would."""
+    trail = explore(occupied, start, resolution, cfg, room_m=room_m).trail
+    path = (trail[:, ::-1] + 0.5) * resolution
+    kernel = np.ones(5) / 5
+    padded = np.pad(path, ((2, 2), (0, 0)), mode="edge")
+    return np.column_stack([np.convolve(padded[:, i], kernel, mode="valid") for i in range(2)])
+
+
+def legs(path: np.ndarray, reach: int = 5) -> list[np.ndarray]:
+    """A way of :func:`exploration_path` cut into pieces where it turns back on itself, as at a dead end. A robot that
+    steers for a point ahead of it on the way needs that point to be ahead, not under its feet. Pieces shorter than
+    half a metre are left out."""
+    before, after = path[reach:-reach] - path[: -2 * reach], path[2 * reach :] - path[reach:-reach]
+    back = (before * after).sum(axis=1) < 0.0  # turns by more than 90 degrees within `reach` points
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], back, [False]]).astype(int)))
+    cuts = [reach + (first + end) // 2 for first, end in edges.reshape(-1, 2)]
+    pieces = np.split(path, cuts)
+    return [p for p in pieces if len(p) > 1 and np.hypot(*np.diff(p, axis=0).T).sum() >= 0.5]
 
 
 # ------------------------------------------------------------------------------------------------ scoring

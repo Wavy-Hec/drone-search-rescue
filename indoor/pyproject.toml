@@ -8,14 +8,18 @@ version = "0.1.0"
 description = "Indoor search and rescue with SLAM: frontier exploration, and a 2-D stand-in to test it without a simulator"
 requires-python = ">=3.10"
 authors = [{ name = "Hector Lugo" }]
-# indoor_sar.standin also needs drone_lab (../sim) for the A*:  pip install --no-deps -e ../sim
+# The exploration and the drive logs also need drone_lab (../sim), the training task needs quadruped_lab (../quadruped).
+# The scripts find both by themselves.
 dependencies = ["numpy>=1.24", "scipy>=1.10"]
 
 [project.optional-dependencies]
 figures = ["matplotlib>=3.8"]
 
+[project.entry-points."isaaclab.tasks"]
+indoor_sar = "indoor_sar.isaac"
+
 [tool.setuptools]
-packages = ["indoor_sar"]
+packages = ["indoor_sar", "indoor_sar.isaac"]
 
 [tool.ruff]
 line-length = 120

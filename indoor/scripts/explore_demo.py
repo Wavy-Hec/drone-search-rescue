@@ -1,6 +1,6 @@
 """Draw one exploration of a stand-in floor: the robot's map at six moments, with the frontiers it chose between.
 
-    python scripts/explore_demo.py --seed 1 --out explore_seed1.png
+    python indoor/scripts/explore_demo.py --seed 1 --out explore_seed1.png
 
 Needs matplotlib, and ``drone_lab`` (the ``sim/`` project) on the path for the A*.
 """

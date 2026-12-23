@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How far off is a trajectory? Compare it with the truth of ``make_lidar_log.py``.
 
-    python scripts/evaluate_trajectory.py /tmp/logs/floor_100.truth.tum mine.tum other.tum
+    python indoor/scripts/evaluate_trajectory.py logs/floor_100.truth.tum mine.tum other.tum
 
 prints for every trajectory the position error over all scans (root mean square, largest, at the end) and the largest
 heading error. Nothing is aligned first: both files start in the same frame, so the error is what the robot itself

@@ -1,0 +1,170 @@
+"""The building, the laser and the training task in Isaac Lab. Skipped without Isaac Lab, as in CI; the two tests that
+walk also need Isaac Sim and take a few minutes."""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("isaaclab")
+pytest.importorskip("quadruped_lab")
+
+import torch  # noqa: E402
+
+from indoor_sar.building import block_of_floors  # noqa: E402
+from indoor_sar.isaac.navigation import CHECKPOINT, COLUMNS, FLOOR_SIZE, RAYS, NavigationEnvCfg  # noqa: E402
+from indoor_sar.isaac.scene import LASER_RANGE, RESOLUTION, WALL_HEIGHT, building_mesh, building_terrain  # noqa: E402
+from indoor_sar.isaac.walking import exported_policy, mlp_policy  # noqa: E402
+from indoor_sar.standin import make_floor  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+needs_policy = pytest.mark.skipif(not CHECKPOINT.is_file(), reason="run scripts/download_assets.sh")
+needs_isaac_sim = pytest.mark.skipif(not importlib.util.find_spec("isaacsim"), reason="needs Isaac Sim")
+DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
+
+
+def exact_ranges(grid: np.ndarray, at: np.ndarray, heading: float, rays: int) -> np.ndarray:
+    """What a perfect laser would measure on the floor plan."""
+    spec = importlib.util.spec_from_file_location("make_lidar_log", ROOT / "indoor" / "scripts" / "make_lidar_log.py")
+    maker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(maker)
+    return maker.cast(grid, RESOLUTION, at, heading - math.pi + 2 * math.pi * np.arange(rays) / rays, LASER_RANGE)
+
+
+def test_the_mesh_has_a_wall_where_the_floor_plan_has_one():
+    cfg = building_terrain((5, 6), columns=2, floor_size=(12.0, 12.0)).sub_terrains["building"]
+    cfg.size = (24.0, 12.0)
+    meshes, origin = building_mesh(0.0, cfg)
+    np.testing.assert_allclose(origin, [12.0, 6.0, 0.0])
+    grid = block_of_floors([5, 6], 2)
+    height = np.zeros(grid.shape)
+    for mesh in meshes[1:]:  # the first is the ground
+        (x0, y0, z0), (x1, y1, z1) = mesh.bounds
+        assert (z0, z1) == pytest.approx((0.0, WALL_HEIGHT))
+        a, b, c, d = (round(v / RESOLUTION) for v in (y0, y1, x0, x1))
+        height[a:b, c:d] = z1
+    np.testing.assert_array_equal(height > 0, grid)
+    assert meshes[0].bounds[1][2] == pytest.approx(0.0)
+
+
+@needs_policy
+def test_the_exported_policy_is_the_trained_one():
+    policy, exported = mlp_policy(CHECKPOINT), torch.jit.load(exported_policy(CHECKPOINT))
+    seen = torch.randn(4, 235)
+    with torch.inference_mode():
+        torch.testing.assert_close(exported(seen), policy(seen))
+        assert policy(seen).shape == (4, 12)
+
+
+@needs_policy
+def test_play_uses_floors_that_were_not_trained_on():
+    cfg = NavigationEnvCfg()
+    trained = set(cfg.commands.goal.seeds)
+    assert cfg.decimation * cfg.sim.dt == pytest.approx(0.1)
+    cfg.play_mode()
+    assert not trained & set(cfg.commands.goal.seeds)
+    assert cfg.scene.terrain.terrain_generator.sub_terrains["building"].seeds == cfg.commands.goal.seeds
+
+
+@needs_policy
+def test_nothing_loads_usd_before_isaac_sim_has_started():
+    """Isaac Sim aborts at the start when the task's settings have loaded USD (``pxr``) already."""
+    code = """
+import sys
+class NoUsd:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] == "pxr":
+            raise ImportError("USD is loaded too early")
+sys.meta_path.insert(0, NoUsd())
+import indoor_sar.isaac
+from isaaclab_tasks.utils import parse_env_cfg
+parse_env_cfg("Indoor-Navigation-Custom-Quad-v0", num_envs=4).play_mode()
+"""
+    path = os.pathsep.join(str(ROOT / part) for part in ("indoor", "sim/src", "quadruped/src"))
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": path}
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+@needs_policy
+@needs_isaac_sim
+def test_the_walk_is_recorded_as_the_robot_saw_it(tmp_path):
+    script = ROOT / "indoor" / "scripts" / "isaac_slam.py"
+    options = ["--seed", "468", "--range-noise", "0", "--device", DEVICE, "--out", tmp_path]
+    done = subprocess.run([sys.executable, script, *options], capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+
+    scans = np.loadtxt(tmp_path / "floor_468.log", skiprows=1)
+    truth = np.loadtxt(tmp_path / "floor_468.truth.tum")
+    assert len(scans) == len(truth) > 20
+    np.testing.assert_allclose(np.diff(scans[:, 0]), 0.1, atol=1e-6)
+    assert np.hypot(*(truth[-1, 1:3] - truth[0, 1:3])) > 1.0  # it did walk
+    grid = make_floor(468)[0]
+    for ranges, pose in zip(scans[:, 4:], truth, strict=True):
+        exact = exact_ranges(grid, pose[1:3], 2 * math.atan2(pose[6], pose[7]), 360)
+        both = np.isfinite(ranges) & np.isfinite(exact)
+        assert both.mean() > 0.95
+        assert np.median(np.abs(ranges[both] - exact[both])) < 0.01
+
+
+@needs_policy
+@needs_isaac_sim
+def test_a_robot_that_knows_the_way_reaches_its_goals():
+    """The whole task in a process of its own: walking, laser, ways, rewards and endings."""
+    done = subprocess.run([sys.executable, __file__], capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+
+
+def walk_down_the_shortest_way() -> None:
+    import argparse
+
+    import gymnasium as gym
+    from isaaclab.app import add_launcher_args, launch_simulation
+    from isaaclab_tasks.utils import parse_env_cfg
+
+    from indoor_sar.isaac.navigation import shortest_way
+    from indoor_sar.isaac.scene import scan
+
+    parser = argparse.ArgumentParser()
+    add_launcher_args(parser)
+    args = parser.parse_args(["--device", DEVICE])
+    task = "Indoor-Navigation-Custom-Quad-v0"
+    torch.manual_seed(0)
+    cfg = parse_env_cfg(task, device=DEVICE, num_envs=8)
+    with launch_simulation(cfg, args):
+        env = gym.make(task, cfg=cfg).unwrapped
+        goal, robot = env.command_manager.get_term("goal"), env.scene["robot"].data
+        ends, paid = dict.fromkeys(("reached", "touched", "flipped", "time_out"), 0), 0.0
+        with torch.inference_mode():
+            obs, _ = env.reset()
+            assert obs["policy"].shape == (8, 12 + RAYS)
+            grid = block_of_floors(list(goal.cfg.seeds), COLUMNS, FLOOR_SIZE)
+            middle = 0.5 * RESOLUTION * np.array(grid.shape[::-1])
+            for at, heading, ranges in zip(
+                robot.root_pos_w.torch.cpu(), robot.heading_w.torch.cpu(), scan(env, RAYS).cpu(), strict=True
+            ):
+                exact, ranges = exact_ranges(grid, at[:2].numpy() + middle, float(heading), RAYS), ranges.numpy()
+                both = np.isfinite(exact) & np.isfinite(ranges)
+                assert both.mean() > 0.9
+                assert np.median(np.abs(ranges[both] - exact[both])) < 0.02
+            for _ in range(120):
+                _, reward, _, _, _ = env.step(shortest_way(env))
+                paid += float(reward.sum())
+                for name in ends:
+                    ends[name] += int(env.termination_manager.get_term(name).sum())
+        print(ends, f"paid {paid:.1f}")
+        assert ends["reached"] >= 5 and ends["touched"] + ends["flipped"] <= 1
+        assert paid > 5.0 * ends["reached"]  # 5 for the goal, 2 for every metre on the way there
+        env.close()
+
+
+if __name__ == "__main__":
+    walk_down_the_shortest_way()
