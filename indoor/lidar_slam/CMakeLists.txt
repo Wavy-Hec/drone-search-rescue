@@ -21,7 +21,7 @@ endif()
 
 # the SLAM itself: no ROS in it
 find_package(Eigen3 REQUIRED NO_MODULE)
-add_library(${PROJECT_NAME}_core src/occupancy_grid.cpp src/scan_matcher.cpp src/slam.cpp)
+add_library(${PROJECT_NAME}_core src/nearby_walls.cpp src/occupancy_grid.cpp src/scan_matcher.cpp src/slam.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(${PROJECT_NAME}_core PUBLIC Eigen3::Eigen)
@@ -54,7 +54,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  set(core_tests test_geometry test_laser_log test_occupancy_grid test_scan_matcher test_slam)
+  set(core_tests test_geometry test_laser_log test_nearby_walls test_occupancy_grid test_scan_matcher test_slam)
   if(ament_cmake_FOUND)
     find_package(ament_cmake_gtest REQUIRED)
     find_package(ament_cmake_ros REQUIRED)

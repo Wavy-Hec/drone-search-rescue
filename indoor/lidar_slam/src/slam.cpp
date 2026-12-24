@@ -66,10 +66,7 @@ void Slam::predict(const Pose& odometry) {
 }
 
 void Slam::draw(const Scan& scan) {
-  std::vector<Point> hits;
-  hits.reserve(scan.hits.size());
-  for (const Point& p : scan.hits) hits.push_back(pose_ * p);
-  map_->insert(pose_ * scan.sensor, hits);
+  map_->insert(pose_ * scan.sensor, pose_ * scan.hits);
   last_drawn_ = pose_;
   ++keyframes_;
 }

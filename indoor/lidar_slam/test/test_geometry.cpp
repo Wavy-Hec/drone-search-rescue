@@ -19,6 +19,14 @@ TEST(Geometry, APoseMovesAPointFromTheRobotToTheMap) {
   EXPECT_NEAR(p.y(), 4.0, 1e-12);
 }
 
+TEST(Geometry, MovingManyPointsIsTheSameAsMovingEach) {
+  const Pose robot{2.0, 1.0, 0.7};
+  const std::vector<Point> points{{3.0, 0.5}, {-1.0, 2.0}, {0.0, 0.0}};
+  const std::vector<Point> moved = robot * points;
+  ASSERT_EQ(moved.size(), points.size());
+  for (std::size_t i = 0; i < points.size(); ++i) EXPECT_EQ(moved[i], robot * points[i]);
+}
+
 TEST(Geometry, ChainingPosesIsTheSameAsMovingPointsTwice) {
   const Pose a{1.0, -2.0, 0.7}, b{0.4, 3.0, -2.9};
   const Point p(0.3, -1.1);

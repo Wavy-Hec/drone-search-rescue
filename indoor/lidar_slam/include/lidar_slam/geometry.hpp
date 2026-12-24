@@ -26,6 +26,15 @@ struct Pose {
     return {x + c * p.x() - s * p.y(), y + s * p.x() + c * p.y()};
   }
 
+  /// The same for many points, with one sine and cosine for all of them.
+  std::vector<Point> operator*(const std::vector<Point>& points) const {
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    std::vector<Point> moved;
+    moved.reserve(points.size());
+    for (const Point& p : points) moved.emplace_back(x + c * p.x() - s * p.y(), y + s * p.x() + c * p.y());
+    return moved;
+  }
+
   Pose operator*(const Pose& other) const {
     const Point p = *this * Point(other.x, other.y);
     return {p.x(), p.y(), wrap_angle(yaw + other.yaw)};

@@ -162,8 +162,11 @@ After every 20 cm or 10° it also draws the scan on the map, a log-odds occupanc
 ([`occupancy_grid.cpp`](lidar_slam/src/occupancy_grid.cpp)). Drawing every scan would add the small errors of a standing
 robot again and again.
 
-A scan takes about 3 ms on one core. The [ROS 2 node](lidar_slam/src/lidar_slam_node.cpp) has the topics and frames of
-`slam_toolbox`, so either can be used. Both on the 12 walks of section 1, over ROS topics:
+A typical scan takes less than half a millisecond on one core, because the nearest walls are searched only where points
+of the scan fall ([`nearby_walls.cpp`](lidar_slam/src/nearby_walls.cpp)).
+
+The [ROS 2 node](lidar_slam/src/lidar_slam_node.cpp) has the topics and frames of `slam_toolbox`, so either can be used.
+Both on the 12 walks of section 1, over ROS topics:
 
 | | Off on average | Worst floor | Most at any moment |
 |---|---|---|---|
