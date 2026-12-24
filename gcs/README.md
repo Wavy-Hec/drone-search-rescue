@@ -313,8 +313,8 @@ detections, maps, trajectory and coverage timeline (`summary.json` differs only 
 live station whose detector skipped frames can end with other pins than its lossless replay; the maps are the same.
 Raw camera frames make the file large: that 72 s flight is 782 MB, 214 MB as `.gz`. The Isaac Sim mission sends
 8.1 GB over the link (see [Results](#results)), so expect a recording of about that size; `.gz` or
-`sar_mission.py --jpeg` (JPEG colour images; the depth stays raw) make it smaller. No Isaac Sim mission has been
-recorded and replayed yet, and no replay has run the trained detector yet.
+`sar_mission.py --jpeg` (JPEG colour images; the depth stays raw) make it smaller. One Isaac Sim mission has been
+recorded and replayed, for the GIFs of the main README.
 
 ### Sensor noise
 
@@ -699,7 +699,7 @@ lattice on one side only.
   Use `e` (max) to see roofs and canopy edges.
 * The surface map holds the camera's depth points binned on the elevation grid (no dashboard layer; it is for the
   report and the rescue planner). Unlike `--depth-elevation` it leaves the elevation map as the ray hits made it.
-  It has been checked on synthetic frames and the fake drone only; no Isaac Sim mission has written one yet.
+  It has been checked on synthetic frames and the fake drone, and one flown mission has written one.
 * The orthomosaic is a back-projection with a "most top-down view wins" rule, not a true orthophoto. With
   depth it is geometrically correct. Without depth it uses the elevation map, so cells not yet scanned use
   a ground plane.
