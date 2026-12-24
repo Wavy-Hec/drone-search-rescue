@@ -1,4 +1,7 @@
-"""Observation, event, reward and termination terms of the trajectory-tracking task."""
+"""Observations, reset, rewards and termination of the trajectory-tracking task, all in the world frame.
+
+The observations can be in the world frame because the policy is rewarded for keeping its yaw at zero.
+"""
 
 from __future__ import annotations
 
@@ -14,24 +17,16 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
 
-def _term(env: ManagerBasedRLEnv, command_name: str):
-    return env.command_manager.get_term(command_name)
-
-
-"""
-Observations (world frame; the policy is rewarded for holding yaw at zero, as in the built-in task).
-"""
-
-
 def reference_position_error(
     env: ManagerBasedRLEnv,
     command_name: str = "reference",
     clip: float = 2.0,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Drone position minus reference position [m], clipped per axis. Shape (num_envs, 3)."""
+    """Drone minus reference position [m], clipped per axis."""
     asset: Articulation = env.scene[asset_cfg.name]
-    return torch.clamp(asset.data.root_pos_w.torch - _term(env, command_name).ref_pos_w, -clip, clip)
+    term = env.command_manager.get_term(command_name)
+    return torch.clamp(asset.data.root_pos_w.torch - term.ref_pos_w, -clip, clip)
 
 
 def reference_velocity_error(
@@ -40,9 +35,10 @@ def reference_velocity_error(
     clip: float = 3.0,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Drone world linear velocity minus reference velocity [m/s], clipped per axis. Shape (num_envs, 3)."""
+    """Drone minus reference velocity [m/s], clipped per axis."""
     asset: Articulation = env.scene[asset_cfg.name]
-    return torch.clamp(asset.data.root_lin_vel_w.torch - _term(env, command_name).ref_vel_w, -clip, clip)
+    term = env.command_manager.get_term(command_name)
+    return torch.clamp(asset.data.root_lin_vel_w.torch - term.ref_vel_w, -clip, clip)
 
 
 def reference_lookahead(
@@ -51,15 +47,10 @@ def reference_lookahead(
     clip: float = 3.0,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Look-ahead reference points relative to the drone [m], clipped. Shape (num_envs, 3 * n_lookahead)."""
+    """The look-ahead points as seen from the drone [m], clipped, ``(num_envs, 3 * L)``."""
     asset: Articulation = env.scene[asset_cfg.name]
-    rel = _term(env, command_name).lookahead_w - asset.data.root_pos_w.torch.unsqueeze(1)
-    return torch.clamp(rel, -clip, clip).flatten(1)
-
-
-"""
-Events.
-"""
+    term = env.command_manager.get_term(command_name)
+    return torch.clamp(term.lookahead_w - asset.data.root_pos_w.torch.unsqueeze(1), -clip, clip).flatten(1)
 
 
 def reset_near_reference(
@@ -71,30 +62,22 @@ def reset_near_reference(
     velocity_noise: float = 0.2,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> None:
-    """Draw a new reference and place the drone near its start (position, attitude and velocity noise)."""
+    """Draw a new reference and put the drone near its start, with noise in [m], [rad] and [m/s, rad/s]."""
     asset: Articulation = env.scene[asset_cfg.name]
-    term = _term(env, command_name)
-    if isinstance(env_ids, slice):
-        env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
-    env_ids = env_ids.to(dtype=torch.long)
+    term = env.command_manager.get_term(command_name)
+    env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
     n = len(env_ids)
     term.sample_reference(env_ids)
-    p0, v0 = term.reference_at(torch.zeros(n, device=env.device), env_ids)
+    pos, vel = term.reference_at(torch.zeros(n, device=env.device), env_ids)
 
-    def noise(scale, dims):
-        return (2.0 * torch.rand(n, dims, device=env.device) - 1.0) * scale
+    def noise(scale: float) -> torch.Tensor:
+        return (2.0 * torch.rand(n, 3, device=env.device) - 1.0) * scale
 
-    att = noise(attitude_noise, 3)
-    quat = math_utils.quat_from_euler_xyz(att[:, 0], att[:, 1], att[:, 2])
-    pose = torch.cat([p0 + noise(position_noise, 3), quat], dim=-1)
-    vel = torch.cat([v0 + noise(velocity_noise, 3), noise(velocity_noise, 3)], dim=-1)
+    quat = math_utils.quat_from_euler_xyz(*noise(attitude_noise).unbind(dim=1))
+    pose = torch.cat([pos + noise(position_noise), quat], dim=-1)
+    velocity = torch.cat([vel + noise(velocity_noise), noise(velocity_noise)], dim=-1)
     asset.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
-    asset.write_root_velocity_to_sim_index(root_velocity=vel, env_ids=env_ids)
-
-
-"""
-Rewards.
-"""
+    asset.write_root_velocity_to_sim_index(root_velocity=velocity, env_ids=env_ids)
 
 
 def reference_tracking_exp(
@@ -105,7 +88,8 @@ def reference_tracking_exp(
 ) -> torch.Tensor:
     """``exp(-|p - p_ref|^2 / std^2)``."""
     asset: Articulation = env.scene[asset_cfg.name]
-    err = torch.sum(torch.square(asset.data.root_pos_w.torch - _term(env, command_name).ref_pos_w), dim=1)
+    term = env.command_manager.get_term(command_name)
+    err = torch.sum(torch.square(asset.data.root_pos_w.torch - term.ref_pos_w), dim=1)
     return torch.exp(-err / std**2)
 
 
@@ -115,15 +99,11 @@ def reference_velocity_exp(
     std: float = 1.0,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """``exp(-|v - v_ref|^2 / std^2)`` (world frame)."""
+    """``exp(-|v - v_ref|^2 / std^2)``."""
     asset: Articulation = env.scene[asset_cfg.name]
-    err = torch.sum(torch.square(asset.data.root_lin_vel_w.torch - _term(env, command_name).ref_vel_w), dim=1)
+    term = env.command_manager.get_term(command_name)
+    err = torch.sum(torch.square(asset.data.root_lin_vel_w.torch - term.ref_vel_w), dim=1)
     return torch.exp(-err / std**2)
-
-
-"""
-Terminations.
-"""
 
 
 def reference_too_far(
@@ -132,6 +112,7 @@ def reference_too_far(
     max_distance: float = 2.5,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """True when the drone is more than ``max_distance`` from the reference."""
+    """True when the drone is more than ``max_distance`` [m] from the reference."""
     asset: Articulation = env.scene[asset_cfg.name]
-    return torch.linalg.norm(asset.data.root_pos_w.torch - _term(env, command_name).ref_pos_w, dim=-1) > max_distance
+    term = env.command_manager.get_term(command_name)
+    return torch.linalg.norm(asset.data.root_pos_w.torch - term.ref_pos_w, dim=-1) > max_distance

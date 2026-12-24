@@ -1,10 +1,10 @@
 """MDP terms of the survey task.
 
-The command implementation (:mod:`.commands`) is referenced lazily by its config's ``class_type`` string, so
-importing this package (and the env config) stays cheap and works before the simulator is launched.
+``commands.py`` is not imported here. Its config names the class as a string, so the settings also load without a
+simulator.
 """
 
-from .commands_cfg import CARROT_MARKER_CFG, PATH_MARKER_CFG, SurveyCarrotCommandCfg
+from .commands_cfg import SurveyCarrotCommandCfg
 from .survey_terms import (
     position_relative_to_target,
     reset_root_to_path_start,

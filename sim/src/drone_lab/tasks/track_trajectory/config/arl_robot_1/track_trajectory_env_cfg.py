@@ -1,17 +1,8 @@
-"""Trajectory tracking for ARL-Robot-1: follow a moving reference (circle, figure-eight, Lissajous, random curve).
+"""Trajectory tracking for ARL-Robot-1.
 
-Built on the built-in position-tracking config (same robot, thruster actions, 100 Hz physics / 10 Hz policy,
-empty world), with:
-
-* Command: a reference trajectory around every env origin with randomized shape, size (0.8-2.5 m), peak speed
-  (0.3-1.5 m/s), height and vertical wave, plus two look-ahead points (0.5 s and 1.0 s ahead).
-* Policy observations (26): position error to the reference (3), velocity error (3), look-ahead points relative
-  to the drone (6), orientation quaternion x,y,z,w (4), body linear velocity (3), body angular velocity (3),
-  last action (4). Small uniform noise on the errors and body rates during training.
-* Rewards: fine and coarse position tracking, velocity tracking, upright attitude, zero yaw, low body rates,
-  smooth and small actions, termination penalty.
-* Reset: new reference, drone near its start (+-0.3 m, +-15 deg, velocity of the reference +-0.2 m/s).
-* Terminations: 12 s time-out, more than 2.5 m from the reference, falling, flipping.
+Robot, actions, timing (100 Hz physics, 10 Hz policy) and the empty world come from Isaac Lab's position-tracking task.
+The policy sees 26 numbers: its errors to the reference in position and velocity, the reference 0.5 s and 1 s ahead, its
+own orientation and velocities, and its last action.
 """
 
 from __future__ import annotations
@@ -24,7 +15,6 @@ from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.utils import configclass
 from isaaclab.utils.noise import UniformNoiseCfg as Unoise
-
 from isaaclab_tasks.contrib.drone_arl.mdp.rewards import ang_vel_xyz_exp, yaw_aligned
 from isaaclab_tasks.contrib.drone_arl.track_position_state_based.config.arl_robot_1.no_obstacle_env_cfg import (
     NoObstacleEnvCfg,
@@ -41,18 +31,18 @@ COMMAND_NAME = "reference"
 
 @configclass
 class TrajectoryCommandsCfg:
-    """Moving reference trajectory with two look-ahead points."""
+    """The moving reference."""
 
     reference = mdp.TrajectoryReferenceCommandCfg(asset_name="robot", debug_vis=True)
 
 
 @configclass
 class TrajectoryObservationsCfg:
-    """Errors to the reference and its look-ahead points, plus the drone's own state."""
+    """What the policy sees."""
 
     @configclass
     class PolicyCfg(ObsGroup):
-        """Observations for the policy group (order preserved)."""
+        """Trained policies depend on the order of the terms."""
 
         reference_error = ObsTerm(
             func=mdp.reference_position_error,
@@ -79,7 +69,7 @@ class TrajectoryObservationsCfg:
 
 @configclass
 class TrajectoryEventCfg:
-    """Reset near the start of a freshly sampled reference."""
+    """Start near the beginning of a new reference."""
 
     reset_base = EventTerm(
         func=mdp.reset_near_reference,
@@ -90,7 +80,7 @@ class TrajectoryEventCfg:
 
 @configclass
 class TrajectoryRewardsCfg:
-    """Position and velocity tracking, attitude and smoothness terms."""
+    """Follow the reference in position and velocity, upright, with yaw at zero and smooth actions."""
 
     tracking_fine = RewTerm(
         func=mdp.reference_tracking_exp, weight=15.0, params={"command_name": COMMAND_NAME, "std": 0.4}
@@ -101,8 +91,7 @@ class TrajectoryRewardsCfg:
     velocity_tracking = RewTerm(
         func=mdp.reference_velocity_exp, weight=5.0, params={"command_name": COMMAND_NAME, "std": 1.0}
     )
-    # a penalty (negative weight); the built-in tracking task uses +1.0 on this term
-    flat_orientation_l2 = RewTerm(func=base_mdp.flat_orientation_l2, weight=-1.0)
+    flat_orientation_l2 = RewTerm(func=base_mdp.flat_orientation_l2, weight=-1.0)  # +1.0 in Isaac Lab's tracking task
     yaw_aligned = RewTerm(func=yaw_aligned, weight=2.0, params={"std": 1.0})
     ang_vel_xyz_exp = RewTerm(func=ang_vel_xyz_exp, weight=2.0, params={"std": 5.0})
     action_rate_l2 = RewTerm(func=base_mdp.action_rate_l2, weight=-0.05)
@@ -112,7 +101,7 @@ class TrajectoryRewardsCfg:
 
 @configclass
 class TrajectoryTerminationsCfg:
-    """Time-out, too far from the reference, crash or flip."""
+    """Time limit, too far from the reference, crash or flip."""
 
     time_out = DoneTerm(func=base_mdp.time_out, time_out=True)
     too_far = DoneTerm(func=mdp.reference_too_far, params={"command_name": COMMAND_NAME, "max_distance": 2.5})
@@ -122,7 +111,7 @@ class TrajectoryTerminationsCfg:
 
 @configclass
 class TrackTrajectoryEnvCfg(NoObstacleEnvCfg):
-    """Trajectory tracking; see the module docstring."""
+    """Trajectory tracking with 4096 drones."""
 
     scene: ArlTrackPositionStateBasedSceneCfg = ArlTrackPositionStateBasedSceneCfg(num_envs=4096, env_spacing=6.0)
     observations: TrajectoryObservationsCfg = TrajectoryObservationsCfg()
@@ -137,6 +126,6 @@ class TrackTrajectoryEnvCfg(NoObstacleEnvCfg):
         self.sim.physics = DronePhysicsCfg()
 
     def play_mode(self) -> None:
-        """``isaaclab play``: the parent's play settings with at most 16 drones."""
+        """For ``isaaclab play``: at most 16 drones."""
         super().play_mode()
         self.scene.num_envs = min(self.scene.num_envs, 16)

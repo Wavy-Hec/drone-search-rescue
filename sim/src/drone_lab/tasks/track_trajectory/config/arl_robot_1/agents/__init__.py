@@ -1,1 +1,1 @@
-"""Agent configurations of the trajectory-tracking task."""
+"""Runner settings for the trajectory-tracking task."""

@@ -1,12 +1,7 @@
-"""Smooth reference trajectories for the tracking task (torch, batched over environments).
+"""Smooth reference trajectories for the tracking task, one per environment.
 
-Every trajectory is a sum of sinusoids per axis around an offset (all analytic, so the velocity is exact)::
-
-    p(t) = offset + sum_k amp_k * sin(freq_k * t + phase_k)        (per axis, K terms)
-    v(t) =          sum_k amp_k * freq_k * cos(freq_k * t + phase_k)
-
-which covers circles, figure-eights (lemniscate of Gerono), Lissajous curves and smooth random curves.
-Sizes and speeds are sampled per environment; the peak speed never exceeds the sampled speed.
+Each axis is a sum of two sinusoids around an offset, ``p(t) = offset + sum(amp * sin(freq * t + phase))``. That covers
+circles, figure-eights, Lissajous curves and smooth random curves, and the velocity is exact.
 """
 
 from __future__ import annotations
@@ -15,32 +10,83 @@ import math
 
 import torch
 
-SHAPES = ("circle", "figure8", "lissajous", "random")
-"""Reference shapes, in the order used for shape ids."""
+NUM_WAVES = 2  # sinusoids per axis
+
+Waves = tuple[torch.Tensor, torch.Tensor, torch.Tensor]  # amp [m], freq [rad/s] and phase [rad] of the sinusoids
+
+
+def _one_wave_per_axis(x: Waves, y: Waves) -> Waves:
+    """Horizontal waves ``(n, 2, NUM_WAVES)`` with one sinusoid ``(n,)`` for x and one for y."""
+    waves = torch.zeros(3, len(x[0]), 2, NUM_WAVES, device=x[0].device)
+    for i in range(3):
+        waves[i, :, 0, 0], waves[i, :, 1, 0] = x[i], y[i]
+    return waves[0], waves[1], waves[2]
+
+
+# Each shape turns its size [m], peak speed [m/s], phase [rad] and direction of travel (1 or -1), all (n,), into
+# horizontal waves. With ``fixed`` nothing about it is random.
+
+
+def _circle(size, speed, phase, direction, fixed) -> Waves:
+    w = speed / size
+    return _one_wave_per_axis((size, w, phase + math.pi / 2), (size * direction, w, phase))
+
+
+def _figure8(size, speed, phase, direction, fixed) -> Waves:
+    """Gerono's lemniscate; its peak speed is ``size * w * sqrt(2)``."""
+    w = speed / (size * math.sqrt(2.0))
+    return _one_wave_per_axis((size, w, phase), (0.5 * size * direction, 2 * w, 2 * phase))
+
+
+def _lissajous(size, speed, phase, direction, fixed) -> Waves:
+    n, device = len(size), size.device
+    ratios = torch.tensor([1.5, 2.0, 3.0], device=device)
+    if fixed:
+        ratio, size_y, phase_y = ratios[0], size * 0.7, torch.zeros(n, device=device)
+    else:
+        ratio = ratios[torch.randint(0, 3, (n,), device=device)]
+        size_y = size * (0.5 + 0.5 * torch.rand(n, device=device))
+        phase_y = 2 * math.pi * torch.rand(n, device=device)
+    w = speed / torch.sqrt(size**2 + (size_y * ratio) ** 2)
+    return _one_wave_per_axis((size, w, phase), (size_y, ratio * w, phase_y))
+
+
+def _random_curve(size, speed, phase, direction, fixed) -> Waves:
+    n, device = len(size), size.device
+    generator = torch.Generator(device=device).manual_seed(0) if fixed else None
+
+    def rand() -> torch.Tensor:
+        return torch.rand(n, 2, NUM_WAVES, device=device, generator=generator)
+
+    amp = 0.5 * size.view(n, 1, 1) * (0.4 + 0.6 * rand())
+    freq = 0.3 + 0.9 * rand()
+    bound = torch.sqrt(((amp * freq).sum(dim=-1) ** 2).sum(dim=-1))  # >= peak speed
+    return amp, freq * (speed / bound).view(n, 1, 1), 2 * math.pi * rand()
+
+
+_CURVES = {"circle": _circle, "figure8": _figure8, "lissajous": _lissajous, "random": _random_curve}
+SHAPES = tuple(_CURVES)
 
 
 class ReferenceBank:
-    """Per-environment sum-of-sinusoids trajectories (positions relative to the env origin)."""
+    """The current trajectory of every environment, relative to the env origin."""
 
-    def __init__(self, num_envs: int, device: str | torch.device = "cpu", num_terms: int = 2):
-        self.num_envs = num_envs
+    def __init__(self, num_envs: int, device: str | torch.device = "cpu"):
         self.device = device
-        self.num_terms = num_terms
-        self.amp = torch.zeros(num_envs, 3, num_terms, device=device)
-        self.freq = torch.zeros(num_envs, 3, num_terms, device=device)
-        self.phase = torch.zeros(num_envs, 3, num_terms, device=device)
+        self.amp = torch.zeros(num_envs, 3, NUM_WAVES, device=device)
+        self.freq = torch.zeros(num_envs, 3, NUM_WAVES, device=device)
+        self.phase = torch.zeros(num_envs, 3, NUM_WAVES, device=device)
         self.offset = torch.zeros(num_envs, 3, device=device)
-        self.shape_id = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.speed = torch.zeros(num_envs, device=device)
         self.size = torch.zeros(num_envs, device=device)
 
-    def position(self, t: torch.Tensor, env_ids: torch.Tensor | slice = slice(None)) -> torch.Tensor:
-        """Reference position at times ``t`` (n,) for ``env_ids`` -> (n, 3)."""
+    def position(self, t: torch.Tensor, env_ids: torch.Tensor) -> torch.Tensor:
+        """Positions ``(n, 3)`` of the environments ``env_ids`` ``(n,)`` at the times ``t`` ``(n,)``."""
         arg = self.freq[env_ids] * t.view(-1, 1, 1) + self.phase[env_ids]
         return self.offset[env_ids] + (self.amp[env_ids] * torch.sin(arg)).sum(dim=-1)
 
-    def velocity(self, t: torch.Tensor, env_ids: torch.Tensor | slice = slice(None)) -> torch.Tensor:
-        """Reference velocity at times ``t`` (n,) for ``env_ids`` -> (n, 3)."""
+    def velocity(self, t: torch.Tensor, env_ids: torch.Tensor) -> torch.Tensor:
+        """Velocities ``(n, 3)`` of the environments ``env_ids`` ``(n,)`` at the times ``t`` ``(n,)``."""
         arg = self.freq[env_ids] * t.view(-1, 1, 1) + self.phase[env_ids]
         return (self.amp[env_ids] * self.freq[env_ids] * torch.cos(arg)).sum(dim=-1)
 
@@ -58,93 +104,55 @@ class ReferenceBank:
         fixed_speed: float | None = None,
         fixed_z_amp: float | None = None,
     ) -> None:
-        """Draw new trajectories for ``env_ids`` (fixed_* values make them deterministic, e.g. for evaluation)."""
-        n = len(env_ids)
+        """Draw new trajectories for ``env_ids``. With ``fixed_shape`` phases and direction are not random either."""
+        n, device = len(env_ids), self.device
         if n == 0:
             return
-        dev = self.device
+        fixed = fixed_shape is not None
 
-        def uniform(lo, hi, fixed=None):
-            if fixed is not None:
-                return torch.full((n,), float(fixed), device=dev)
-            return lo + (hi - lo) * torch.rand(n, device=dev)
+        def rand() -> torch.Tensor:
+            return torch.rand(n, device=device)
 
-        if fixed_shape is not None:
-            shape = torch.full((n,), SHAPES.index(fixed_shape), dtype=torch.long, device=dev)
+        def draw(value_range: tuple[float, float], value: float | None) -> torch.Tensor:
+            if value is not None:
+                return torch.full((n,), float(value), device=device)
+            low, high = value_range
+            return low + (high - low) * rand()
+
+        if fixed:
+            shape = torch.full((n,), SHAPES.index(fixed_shape), dtype=torch.long, device=device)
         else:
-            weights = shape_weights or {s: 1.0 for s in SHAPES}
-            probs = torch.tensor([float(weights.get(s, 0.0)) for s in SHAPES], device=dev)
+            weights = shape_weights or dict.fromkeys(SHAPES, 1.0)
+            probs = torch.tensor([float(weights.get(s, 0.0)) for s in SHAPES], device=device)
             shape = torch.multinomial(probs / probs.sum(), n, replacement=True)
-        size = uniform(*size_range, fixed_size)
-        speed = uniform(*speed_range, fixed_speed)
-        deterministic = fixed_shape is not None
-        # split the speed budget: the horizontal shape gets speed*cos(alpha), the vertical wave speed*sin(alpha),
-        # so the 3D peak speed never exceeds `speed`
-        if deterministic:
-            alpha = torch.full((n,), math.radians(20.0) if (fixed_z_amp or 0.0) > 0 else 0.0, device=dev)
+        size = draw(size_range, fixed_size)
+        speed = draw(speed_range, fixed_speed)
+        # The horizontal shape gets speed * cos(alpha) and the vertical wave speed * sin(alpha), so together they
+        # never exceed the speed.
+        if fixed:
+            alpha = torch.full((n,), math.radians(20.0) if (fixed_z_amp or 0.0) > 0 else 0.0, device=device)
+            phase_xy = torch.zeros(n, device=device)
+            direction = torch.ones(n, device=device)
         else:
-            alpha = math.radians(30.0) * torch.rand(n, device=dev)
-        total_speed = speed
-        speed = total_speed * torch.cos(alpha)
-        phi = torch.zeros(n, device=dev) if deterministic else 2 * math.pi * torch.rand(n, device=dev)
-        direction = (
-            torch.ones(n, device=dev) if deterministic else torch.where(torch.rand(n, device=dev) < 0.5, -1.0, 1.0)
-        )
-        amp = torch.zeros(n, 3, self.num_terms, device=dev)
-        freq = torch.zeros(n, 3, self.num_terms, device=dev)
-        phase = torch.zeros(n, 3, self.num_terms, device=dev)
+            alpha = math.radians(30.0) * rand()
+            phase_xy = 2 * math.pi * rand()
+            direction = torch.where(rand() < 0.5, -1.0, 1.0)
+        speed_xy = speed * torch.cos(alpha)
 
-        # circle: x = r cos(w t + phi), y = dir * r sin(w t + phi); speed r * w
-        m = shape == SHAPES.index("circle")
-        if m.any():
-            w = speed[m] / size[m]
-            amp[m, 0, 0], freq[m, 0, 0], phase[m, 0, 0] = size[m], w, phi[m] + math.pi / 2
-            amp[m, 1, 0], freq[m, 1, 0], phase[m, 1, 0] = size[m] * direction[m], w, phi[m]
-        # figure-eight (Gerono): x = a sin(w t + phi), y = a/2 sin(2 (w t + phi)); peak speed a w sqrt(2)
-        m = shape == SHAPES.index("figure8")
-        if m.any():
-            w = speed[m] / (size[m] * math.sqrt(2.0))
-            amp[m, 0, 0], freq[m, 0, 0], phase[m, 0, 0] = size[m], w, phi[m]
-            amp[m, 1, 0], freq[m, 1, 0], phase[m, 1, 0] = 0.5 * size[m] * direction[m], 2 * w, 2 * phi[m]
-        # Lissajous: x = a sin(w t + phi), y = b sin(r w t + phi2), r in {1.5, 2, 3}
-        m = shape == SHAPES.index("lissajous")
-        if m.any():
-            k = int(m.sum())
-            ratios = torch.tensor([1.5, 2.0, 3.0], device=dev)
-            r = (
-                ratios[torch.zeros(k, dtype=torch.long, device=dev)]
-                if deterministic
-                else ratios[torch.randint(0, 3, (k,), device=dev)]
-            )
-            b = size[m] * (0.7 if deterministic else (0.5 + 0.5 * torch.rand(k, device=dev)))
-            w = speed[m] / torch.sqrt(size[m] ** 2 + (b * r) ** 2)
-            phi2 = torch.zeros(k, device=dev) if deterministic else 2 * math.pi * torch.rand(k, device=dev)
-            amp[m, 0, 0], freq[m, 0, 0], phase[m, 0, 0] = size[m], w, phi[m]
-            amp[m, 1, 0], freq[m, 1, 0], phase[m, 1, 0] = b, r * w, phi2
-        # smooth random: two sinusoids per horizontal axis, time-scaled so the speed bound equals `speed`
-        m = shape == SHAPES.index("random")
-        if m.any():
-            k = int(m.sum())
-            g = torch.Generator(device=dev).manual_seed(0) if deterministic else None
-            a = 0.5 * size[m].view(k, 1, 1) * (0.4 + 0.6 * torch.rand(k, 2, self.num_terms, device=dev, generator=g))
-            f = 0.3 + 0.9 * torch.rand(k, 2, self.num_terms, device=dev, generator=g)
-            p = 2 * math.pi * torch.rand(k, 2, self.num_terms, device=dev, generator=g)
-            bound = torch.sqrt(((a * f).sum(dim=-1) ** 2).sum(dim=-1))  # >= peak horizontal speed
-            f = f * (speed[m] / bound).view(k, 1, 1)
-            amp[m, :2], freq[m, :2], phase[m, :2] = a, f, p
-        # vertical: a slow oscillation on the last term (z uses no other term, so it never mixes with x/y)
-        z_amp = uniform(*z_amp_range, fixed_z_amp)
-        z_freq = (0.5 if deterministic else 0.3 + 0.4 * torch.rand(n, device=dev)) * total_speed / size
-        z_amp = torch.minimum(z_amp, total_speed * torch.sin(alpha) / z_freq.clamp(min=1e-6))
-        amp[:, 2, -1], freq[:, 2, -1] = z_amp, z_freq
-        phase[:, 2, -1] = 0.0 if deterministic else 2 * math.pi * torch.rand(n, device=dev)
-        offset = torch.zeros(n, 3, device=dev)
-        offset[:, 2] = uniform(*z_offset_range, 0.0 if deterministic else None)
+        amp, freq, phase = (torch.zeros(n, 3, NUM_WAVES, device=device) for _ in range(3))
+        for i, curve in enumerate(_CURVES.values()):
+            m = shape == i
+            if m.any():
+                amp[m, :2], freq[m, :2], phase[m, :2] = curve(size[m], speed_xy[m], phase_xy[m], direction[m], fixed)
 
-        self.amp[env_ids] = amp
-        self.freq[env_ids] = freq
-        self.phase[env_ids] = phase
-        self.offset[env_ids] = offset
-        self.shape_id[env_ids] = shape
-        self.speed[env_ids] = total_speed
+        z_amp = draw(z_amp_range, fixed_z_amp)
+        z_freq = (0.5 if fixed else 0.3 + 0.4 * rand()) * speed / size
+        amp[:, 2, -1] = torch.minimum(z_amp, speed * torch.sin(alpha) / z_freq.clamp(min=1e-6))
+        freq[:, 2, -1] = z_freq
+        phase[:, 2, -1] = 0.0 if fixed else 2 * math.pi * rand()
+
+        self.amp[env_ids], self.freq[env_ids], self.phase[env_ids] = amp, freq, phase
+        self.offset[env_ids] = 0.0
+        self.offset[env_ids, 2] = draw(z_offset_range, 0.0 if fixed else None)
+        self.speed[env_ids] = speed
         self.size[env_ids] = size

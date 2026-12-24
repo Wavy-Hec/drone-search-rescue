@@ -1,5 +1,5 @@
 {
-  "description": "Outputs of the pure-pursuit follower without a final leg, at the poses of _recorded_walk in tests/test_teaming_follower.py on each of its paths, one pose per row. Recorded with the follower of commit 3bc07cf, whose outputs without a final leg are, bit for bit, those of the follower before it knew final legs (commit bd88398).",
+  "description": "Outputs of the path follower without a final leg, one pose per row, for _recorded_walk in tests/test_teaming_follower.py on each of its paths. The numbers are those of the follower before it knew final legs.",
   "columns": ["vx [m/s]", "vy [m/s]", "wz [rad/s]", "progress [m]", "cross-track [m]", "heading error [rad]", "distance to the goal [m]", "target x [m]", "target y [m]", "done (0 or 1)", "mode (0 track, 1 turn, 2 goal)"],
   "paths": {
     "line": [

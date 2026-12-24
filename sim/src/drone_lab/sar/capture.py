@@ -1,45 +1,27 @@
-"""Drone views, lighting and ground looks for rendering a detector dataset of the SAR site (numpy only).
-
-``scripts/gen_yolo_dataset.py`` renders the site from many drone poses; this module decides what it renders:
-
-* :func:`sample_views` -- training views: 5-12 m above the ground, up to 15 deg off nadir, any heading; most of
-  them aimed at a labelled object (anywhere in the image, sometimes cut by its edge), the rest anywhere over
-  the site.
-* :func:`mission_views` -- views along the survey path at the survey height, nose along +X and the small tilts
-  of the real flight: what the drone sees during the mission.
-* :func:`sample_lighting` / :func:`sample_ground_look` -- sun azimuth and strength (the elevation stays at the
-  sky image's 43 deg), overcast skies, and swapped or re-tinted ground materials.
-* :func:`padded_spec` / :func:`crop` / :func:`unclipped_boxes` -- the camera renders a larger image with the
-  same focal length and principal point offset, so the centre crop is exactly the mission camera's image and
-  the margin shows how much of a cut-off object lies outside it.
-"""
+"""What the detector dataset shows: drone views, light and ground of every frame, and the wider camera (numpy only)."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
+from ..paths import Area, cumulative_length, lawnmower, point_at_arclength
 from .assets import CLASSES, GROUND_MATERIALS
 from .camera import SAR_CAMERA, CameraSpec
 from .scenario import Scenario, TerrainSite
 
-SUN_AZIMUTH_DEG = 136.0
-"""Azimuth of the sun inside the sky HDRI (counter-clockwise from +X), see :func:`drone_lab.sar.scene.sun_light_cfg`."""
-
-SUN_ELEVATION_DEG = 43.0
+SUN_AZIMUTH_DEG = 136.0  # of the sun in the sky image, counter-clockwise from +X
 SUN_INTENSITY = 2000.0
 SKY_INTENSITY = 800.0
-SUN_COLOR = (1.0, 0.96, 0.9)
 
-TERRAIN_LOOKS = ("grass", "soil", "gravel", "concrete")
-"""Ground materials bound to the terrain mesh (the asphalt apron is its own prim and keeps its look)."""
+TERRAIN_LOOKS = ("grass", "soil", "gravel", "concrete")  # ground materials on the terrain mesh
 
 
 @dataclass(frozen=True)
 class View:
-    """One drone pose: ``base_link`` position [m] and attitude [rad] (roll, pitch, yaw about world X, Y, Z)."""
+    """Pose of the drone (``base_link``) in the world, in metres and radians."""
 
     x: float
     y: float
@@ -47,14 +29,11 @@ class View:
     roll: float
     pitch: float
     yaw: float
-    agl: float
-    """Height of the drone above the terrain under it [m]."""
-    kind: str
-    """"object" (aimed at ``target``), "site" (anywhere over the site) or "mission" (along the survey path)."""
+    agl: float  # height above the ground under the drone
+    kind: str  # "object" (aimed at the target), "site" (anywhere) or "mission" (on the survey path)
     target: str | None = None
 
     def to_dict(self) -> dict:
-        """Fields for the frame JSON (lengths rounded to mm, angles to 1e-5 rad)."""
         d = asdict(self)
         for key in ("x", "y", "z", "agl"):
             d[key] = round(d[key], 3)
@@ -65,47 +44,41 @@ class View:
 
 @dataclass(frozen=True)
 class Lighting:
-    """Sun and sky of one frame. Turning the sky dome by ``sky_rotation_deg`` keeps its own sun on the light's."""
+    """Sun and sky of one frame. The defaults are the light of the missions."""
 
     sun_azimuth_deg: float = SUN_AZIMUTH_DEG
-    sun_elevation_deg: float = SUN_ELEVATION_DEG
+    sun_elevation_deg: float = 43.0  # as in the sky image, which can only be turned
     sun_intensity: float = SUN_INTENSITY
     sky_intensity: float = SKY_INTENSITY
-    sun_color: tuple[float, float, float] = SUN_COLOR
+    sun_color: tuple[float, float, float] = (1.0, 0.96, 0.9)
     name: str = "default"
 
     @property
     def sky_rotation_deg(self) -> float:
-        """Sky-dome rotation that turns the HDRI's own sun to ``sun_azimuth_deg`` [deg]."""
+        """Turns the sky so that the sun in its image stays where the light comes from."""
         return self.sun_azimuth_deg - SUN_AZIMUTH_DEG
 
     def to_dict(self) -> dict:
-        """Fields for the frame JSON (floats rounded)."""
-        d = asdict(self)
-        return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in d.items()}
+        return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in asdict(self).items()}
 
 
 @dataclass(frozen=True)
 class GroundLook:
-    """Material of each terrain look and per-material albedo / texture-scale multipliers."""
+    """Which material each part of the terrain gets, and factors on the materials' brightness and texture scale."""
 
     materials: dict[str, str] = field(default_factory=lambda: {k: k for k in TERRAIN_LOOKS})
-    """Terrain look (face subset ``ground_<look>``) -> ground material bound to it."""
     brightness: dict[str, float] = field(default_factory=lambda: dict.fromkeys(TERRAIN_LOOKS, 1.0))
     texture_scale: dict[str, float] = field(default_factory=lambda: dict.fromkeys(TERRAIN_LOOKS, 1.0))
     name: str = "default"
 
     def albedo_brightness(self, material: str) -> float:
-        """OmniPBR albedo multiplier of ``material`` in this look."""
         base = GROUND_MATERIALS[material].albedo_brightness
         return (1.0 if base is None else base) * self.brightness[material]
 
     def scaled_texture(self, material: str) -> float:
-        """OmniPBR texture scale of ``material`` in this look."""
         return GROUND_MATERIALS[material].texture_scale * self.texture_scale[material]
 
     def to_dict(self) -> dict:
-        """Fields for the site JSON (multipliers rounded)."""
         return {
             "name": self.name,
             "materials": dict(self.materials),
@@ -114,39 +87,33 @@ class GroundLook:
         }
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# views
-# ---------------------------------------------------------------------------------------------------------------
-
-
-def footprint_radius(agl: float, spec: CameraSpec = SAR_CAMERA) -> float:
-    """Distance from the image centre to an image corner on flat ground ``agl`` metres below a nadir camera."""
-    return agl * math.hypot(0.5 * spec.width, 0.5 * spec.height) / spec.focal_px
+def footprint_radius(agl: float) -> float:
+    """Distance on flat ground from the image centre to an image corner, ``agl`` metres below the camera."""
+    return agl * math.hypot(0.5 * SAR_CAMERA.width, 0.5 * SAR_CAMERA.height) / SAR_CAMERA.focal_px
 
 
 def random_tilt(rng: np.random.Generator, max_tilt_deg: float) -> tuple[float, float]:
-    """Roll and pitch [rad] of a tilt with a uniform magnitude in [0, max] and a uniform direction."""
+    """Roll and pitch [rad] of a tilt of at most ``max_tilt_deg`` in any direction."""
     tilt = math.radians(float(rng.uniform(0.0, max_tilt_deg)))
     direction = float(rng.uniform(-math.pi, math.pi))
     return tilt * math.cos(direction), tilt * math.sin(direction)
 
 
-def object_weights(scenario: Scenario, person_weight: float = 1.5) -> np.ndarray:
-    """Aim weights of the labelled objects: 1 / sqrt(objects of the class), so rare classes get more views."""
+def object_weights(scenario: Scenario) -> np.ndarray:
+    """How often to aim at each labelled object: rare classes and people more than their share."""
     objs = scenario.labeled()
     counts = {c: sum(1 for o in objs if o.category == c) for c in CLASSES}
     w = np.array([1.0 / math.sqrt(counts[o.category]) for o in objs])
-    w *= np.array([person_weight if o.category == "person" else 1.0 for o in objs])
+    w *= np.array([1.5 if o.category == "person" else 1.0 for o in objs])
     return w / w.sum()
 
 
-def _clear_of_trees(scenario: Scenario, x: float, y: float, z: float, margin: float = 1.5) -> float:
-    """Raise ``z`` above any tree crown the drone would sit in."""
+def _above_trees(scenario: Scenario, x: float, y: float, z: float) -> float:
+    """``z``, raised to 1.5 m above any tree the drone would be in."""
     for o in scenario.objects:
-        if o.labeled:
-            continue
-        if math.hypot(x - o.center[0], y - o.center[1]) < o.radius + 1.0:
-            z = max(z, float(o.aabb_max[2]) + margin)
+        is_tree = not o.labeled
+        if is_tree and math.hypot(x - o.center[0], y - o.center[1]) < o.radius + 1.0:
+            z = max(z, float(o.aabb_max[2]) + 1.5)
     return z
 
 
@@ -158,13 +125,11 @@ def sample_views(
     agl: tuple[float, float] = (5.0, 12.0),
     max_tilt_deg: float = 15.0,
     object_fraction: float = 0.65,
-    spec: CameraSpec = SAR_CAMERA,
 ) -> list[View]:
-    """Random training views of one site (see the module docstring).
+    """``n`` random views with any heading, ``object_fraction`` of them aimed at a labelled object.
 
-    Aimed views put the target anywhere in the image, up to 10 % past its edges (cut-off objects are part of
-    the data). The view centre stays far enough inside the site that at most the corners of a high view show
-    the void beyond the terrain.
+    The target lands anywhere in the image or up to 10 % past its edges, because the detector also has to learn
+    objects that are cut off.
     """
     objs = scenario.labeled()
     weights = object_weights(scenario) if objs else None
@@ -177,12 +142,11 @@ def sample_views(
         yaw = float(rng.uniform(-math.pi, math.pi))
         if objs and rng.uniform() < object_fraction:
             target = objs[int(rng.choice(len(objs), p=weights))]
-            # where the target lands in the image: (u, v) in [-0.6, 0.6] of the whole footprint (the image spans
-            # [-0.5, 0.5], so up to 10 % past its edges), then into the world
-            gsd = h / spec.focal_px
-            du = float(rng.uniform(-0.6, 0.6)) * spec.width * gsd
-            dv = float(rng.uniform(-0.6, 0.6)) * spec.height * gsd
-            # image up is the nose (+X body), image right the drone's right (-Y body)
+            # offset of the target from the image centre on the ground; the image itself spans -0.5 to 0.5
+            gsd = h / SAR_CAMERA.focal_px
+            du = float(rng.uniform(-0.6, 0.6)) * SAR_CAMERA.width * gsd
+            dv = float(rng.uniform(-0.6, 0.6)) * SAR_CAMERA.height * gsd
+            # image up is the drone's nose (+X), image right its right side (-Y)
             c, s = math.cos(yaw), math.sin(yaw)
             x = target.center[0] - (dv * c + du * s)
             y = target.center[1] - (dv * s - du * c)
@@ -191,11 +155,12 @@ def sample_views(
             x = float(rng.uniform(ax0 - 4.0, ax1 + 4.0))
             y = float(rng.uniform(ay0 - 4.0, ay1 + 4.0))
             kind, name = "site", None
-        inset = 0.75 * footprint_radius(h, spec)
+        # far enough inside the site that only the corners of a high view can show the void beyond the terrain
+        inset = 0.75 * footprint_radius(h)
         x = float(np.clip(x, x0 + inset, x1 - inset))
         y = float(np.clip(y, y0 + inset, y1 - inset))
         ground = site.height(x, y)
-        z = _clear_of_trees(scenario, x, y, ground + h)
+        z = _above_trees(scenario, x, y, ground + h)
         views.append(View(x, y, z, roll, pitch, yaw, z - ground, kind, name))
     return views
 
@@ -208,31 +173,22 @@ def mission_views(
     max_tilt_deg: float = 4.0,
     yaw_sigma_deg: float = 2.0,
 ) -> list[View]:
-    """Views every ``step`` metres along the default lawnmower path at the survey height (the mission's camera)."""
-    from drone_lab.paths import Area, cumulative_length, lawnmower, point_at_arclength
-
-    x0, x1, y0, y1 = scenario.area
-    path = lawnmower(Area(x0, x1, y0, y1), scenario.cfg.survey_spacing, scenario.flight_z)
+    """What a mission sees: a view every ``step`` metres of the survey, with the small tilts of a flight."""
+    path = lawnmower(Area(*scenario.area), scenario.cfg.survey_spacing, scenario.flight_z)
     s_cum = cumulative_length(path)
-    points = point_at_arclength(path, s_cum, np.arange(0.0, s_cum[-1], step))
     views = []
-    for x, y, z in points:
+    for point in point_at_arclength(path, s_cum, np.arange(0.0, s_cum[-1], step)):
+        x, y, z = (float(v) for v in point)
         roll, pitch = random_tilt(rng, max_tilt_deg)
         yaw = math.radians(float(rng.normal(0.0, yaw_sigma_deg)))
-        ground = site.height(float(x), float(y))
-        views.append(View(float(x), float(y), float(z), roll, pitch, yaw, float(z) - ground, "mission"))
+        views.append(View(x, y, z, roll, pitch, yaw, z - site.height(x, y), "mission"))
     return views
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# lighting and ground looks
-# ---------------------------------------------------------------------------------------------------------------
 
 
 def sample_lighting(
     rng: np.random.Generator, default_fraction: float = 0.3, overcast_fraction: float = 0.15
 ) -> Lighting:
-    """The mission's sun (``default_fraction``), an overcast sky, or a sun from another azimuth and strength."""
+    """The light of the missions, an overcast sky, or a sun from another side with another strength."""
     u = float(rng.uniform())
     if u < default_fraction:
         return Lighting()
@@ -240,24 +196,20 @@ def sample_lighting(
     color = (1.0, 1.0 - 0.08 * warm, 1.0 - 0.2 * warm)
     azimuth = float(rng.uniform(0.0, 360.0))
     if u < default_fraction + overcast_fraction:
-        return Lighting(
-            sun_azimuth_deg=azimuth,
-            sun_intensity=SUN_INTENSITY * float(rng.uniform(0.1, 0.3)),
-            sky_intensity=SKY_INTENSITY * float(rng.uniform(1.2, 1.6)),
-            sun_color=color,
-            name="overcast",
-        )
+        name, sun_range, sky_range = "overcast", (0.1, 0.3), (1.2, 1.6)
+    else:
+        name, sun_range, sky_range = "sun", (0.7, 1.3), (0.7, 1.3)
     return Lighting(
         sun_azimuth_deg=azimuth,
-        sun_intensity=SUN_INTENSITY * float(rng.uniform(0.7, 1.3)),
-        sky_intensity=SKY_INTENSITY * float(rng.uniform(0.7, 1.3)),
+        sun_intensity=SUN_INTENSITY * float(rng.uniform(*sun_range)),
+        sky_intensity=SKY_INTENSITY * float(rng.uniform(*sky_range)),
         sun_color=color,
-        name="sun",
+        name=name,
     )
 
 
 def sample_ground_look(rng: np.random.Generator, swap_fraction: float = 0.5) -> GroundLook:
-    """The site's own ground materials, or (``swap_fraction``) a shuffled assignment; both with random tints."""
+    """Random tints and texture scales; in ``swap_fraction`` of the cases the materials also change places."""
     looks = list(TERRAIN_LOOKS)
     swapped = bool(rng.uniform() < swap_fraction)
     order = [looks[i] for i in rng.permutation(len(looks))] if swapped else looks
@@ -269,44 +221,28 @@ def sample_ground_look(rng: np.random.Generator, swap_fraction: float = 0.5) -> 
     )
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# padded camera
-# ---------------------------------------------------------------------------------------------------------------
-
-
 def padded_spec(spec: CameraSpec, pad_x: int, pad_y: int) -> CameraSpec:
-    """Camera with ``pad`` extra pixels on every side, same focal length and centred principal point."""
-    return CameraSpec(
-        width=spec.width + 2 * pad_x,
-        height=spec.height + 2 * pad_y,
-        focal_px=spec.focal_px,
-        clip_near=spec.clip_near,
-        clip_far=spec.clip_far,
-        mount_pos=spec.mount_pos,
-        mount_rot_ros=spec.mount_rot_ros,
-    )
+    """The same camera with ``pad`` more pixels on every side: its centre crop is exactly the image of ``spec``."""
+    return replace(spec, width=spec.width + 2 * pad_x, height=spec.height + 2 * pad_y)
 
 
-def crop(image: np.ndarray, pad_x: int, pad_y: int, spec: CameraSpec = SAR_CAMERA) -> np.ndarray:
-    """Centre crop of a padded render: exactly the image of ``spec``."""
-    return image[pad_y : pad_y + spec.height, pad_x : pad_x + spec.width]
+def crop(image: np.ndarray, pad_x: int, pad_y: int) -> np.ndarray:
+    """The mission camera's image out of a padded one."""
+    return image[pad_y : pad_y + SAR_CAMERA.height, pad_x : pad_x + SAR_CAMERA.width]
 
 
-def unclipped_boxes(
-    seg_padded: np.ndarray, pad_x: int, pad_y: int, spec: CameraSpec = SAR_CAMERA
-) -> dict[int, tuple[int, int, int, int]]:
-    """Full boxes (crop pixel coordinates, inclusive, may lie outside the crop) of the instances cut by its edge.
+def unclipped_boxes(seg_padded: np.ndarray, pad_x: int, pad_y: int) -> dict[int, tuple[int, int, int, int]]:
+    """Full boxes (x0, y0, x1, y1) of the instances that the edge of the crop cuts, by instance id.
 
-    Only instances that are visible in the crop and touch its border are returned: the others are whole. An
-    instance that also touches the edge of the padded render is cut there too, so its box is a lower bound.
+    Inclusive pixels of the crop, so they may lie outside it. An instance that reaches the edge of the padded image
+    is cut there too, and its box is a lower bound.
     """
-    seg = np.asarray(seg_padded)
-    seg = seg.reshape(seg.shape[:2])
-    inner = crop(seg, pad_x, pad_y, spec)
+    seg = seg_padded.reshape(seg_padded.shape[:2])
+    inner = crop(seg, pad_x, pad_y)
     edge = np.unique(np.concatenate([inner[0], inner[-1], inner[:, 0], inner[:, -1]]))
     boxes = {}
     for i in edge.tolist():
         rows = np.flatnonzero((seg == i).any(axis=1))
         cols = np.flatnonzero((seg == i).any(axis=0))
-        boxes[int(i)] = (int(cols[0]) - pad_x, int(rows[0]) - pad_y, int(cols[-1]) - pad_x, int(rows[-1]) - pad_y)
+        boxes[i] = (int(cols[0]) - pad_x, int(rows[0]) - pad_y, int(cols[-1]) - pad_x, int(rows[-1]) - pad_y)
     return boxes

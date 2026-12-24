@@ -1,6 +1,6 @@
-"""MDP terms of the trajectory-tracking task (the command class is loaded lazily via its config)."""
+"""MDP terms of the trajectory-tracking task (``commands.py`` is loaded by its config, as in the survey task)."""
 
-from .commands_cfg import REFERENCE_MARKER_CFG, TrajectoryReferenceCommandCfg
+from .commands_cfg import TrajectoryReferenceCommandCfg
 from .track_terms import (
     reference_lookahead,
     reference_position_error,

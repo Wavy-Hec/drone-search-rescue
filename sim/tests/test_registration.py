@@ -1,107 +1,61 @@
-"""Tests for the project's task registrations (needs env_isaaclab; no simulator)."""
+"""Every task is registered with the right settings classes."""
 
 from __future__ import annotations
 
-from _runner import main_for, require
+import pytest
 
-EXPECTED = {
-    "DroneLab-Rescue-CustomQuad-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": "drone_lab.tasks.rescue.config.custom_quad.rescue_env_cfg:RescueCustomQuadEnvCfg",
-        "rsl_rl_cfg_entry_point": (
-            "quadruped_lab.tasks.locomotion.config.custom_quad.agents.rsl_rl_ppo_cfg:CustomQuadRoughPPORunnerCfg"
-        ),
-        "default_agent": "rsl_rl",
-    },
-    "DroneLab-Rescue-CustomQuad-Rubble-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": (
-            "drone_lab.tasks.rescue.config.custom_quad.rescue_rubble_env_cfg:RescueCustomQuadRubbleEnvCfg"
-        ),
-        "rsl_rl_cfg_entry_point": (
-            "quadruped_lab.tasks.locomotion.config.custom_quad.agents.rsl_rl_ppo_cfg:CustomQuadRubblePPORunnerCfg"
-        ),
-        "default_agent": "rsl_rl",
-    },
-    "DroneLab-Rescue-Go2-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": "drone_lab.tasks.rescue.config.go2.rescue_env_cfg:RescueGo2EnvCfg",
-        "rsl_rl_cfg_entry_point": (
-            "isaaclab_tasks.core.velocity.config.go2.agents.rsl_rl_ppo_cfg:UnitreeGo2RoughPPORunnerCfg"
-        ),
-        "default_agent": "rsl_rl",
-    },
-    "DroneLab-SAR-ARL-Robot-1-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": "drone_lab.tasks.sar.config.arl_robot_1.sar_env_cfg:SarEnvCfg",
-        # flown by the survey task's policy, so it shares the survey runner config
-        "rsl_rl_cfg_entry_point": "drone_lab.tasks.survey.config.arl_robot_1.agents.rsl_rl_ppo_cfg:SurveyPPORunnerCfg",
-        "default_agent": "rsl_rl",
-    },
-    "DroneLab-SAR-Trajectory-ARL-Robot-1-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": "drone_lab.tasks.sar.config.arl_robot_1.sar_trajectory_env_cfg:SarTrajectoryEnvCfg",
-        # flown by a policy of the trajectory-tracking task, so it shares that task's runner config
-        "rsl_rl_cfg_entry_point": (
-            "drone_lab.tasks.track_trajectory.config.arl_robot_1.agents.rsl_rl_ppo_cfg:TrackTrajectoryPPORunnerCfg"
-        ),
-        "default_agent": "rsl_rl",
-    },
-    "DroneLab-Survey-ARL-Robot-1-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": "drone_lab.tasks.survey.config.arl_robot_1.survey_env_cfg:SurveyEnvCfg",
-        "rsl_rl_cfg_entry_point": "drone_lab.tasks.survey.config.arl_robot_1.agents.rsl_rl_ppo_cfg:SurveyPPORunnerCfg",
-        "default_agent": "rsl_rl",
-    },
-    "DroneLab-Survey-Trajectory-ARL-Robot-1-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": (
-            "drone_lab.tasks.survey.config.arl_robot_1.survey_trajectory_env_cfg:SurveyTrajectoryEnvCfg"
-        ),
-        "rsl_rl_cfg_entry_point": (
-            "drone_lab.tasks.track_trajectory.config.arl_robot_1.agents.rsl_rl_ppo_cfg:TrackTrajectoryPPORunnerCfg"
-        ),
-        "default_agent": "rsl_rl",
-    },
-    "DroneLab-TrackTrajectory-ARL-Robot-1-v0": {
-        "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-        "env_cfg_entry_point": (
-            "drone_lab.tasks.track_trajectory.config.arl_robot_1.track_trajectory_env_cfg:TrackTrajectoryEnvCfg"
-        ),
-        "rsl_rl_cfg_entry_point": (
-            "drone_lab.tasks.track_trajectory.config.arl_robot_1.agents.rsl_rl_ppo_cfg:TrackTrajectoryPPORunnerCfg"
-        ),
-        "default_agent": "rsl_rl",
-    },
+gym = pytest.importorskip("gymnasium")
+pytest.importorskip("isaaclab_tasks")
+
+SURVEY = "drone_lab.tasks.survey.config.arl_robot_1"
+SAR = "drone_lab.tasks.sar.config.arl_robot_1"
+TRACK = "drone_lab.tasks.track_trajectory.config.arl_robot_1"
+RESCUE = "drone_lab.tasks.rescue.config"
+CUSTOM_QUAD_AGENTS = "quadruped_lab.tasks.locomotion.config.custom_quad.agents.rsl_rl_ppo_cfg"
+
+SURVEY_AGENT = f"{SURVEY}.agents.rsl_rl_ppo_cfg:SurveyPPORunnerCfg"
+TRACK_AGENT = f"{TRACK}.agents.rsl_rl_ppo_cfg:TrackTrajectoryPPORunnerCfg"
+
+# task: (settings of the environment, settings of the policy)
+TASKS = {
+    "DroneLab-Rescue-CustomQuad-v0": (
+        f"{RESCUE}.custom_quad.rescue_env_cfg:RescueCustomQuadEnvCfg",
+        f"{CUSTOM_QUAD_AGENTS}:CustomQuadRoughPPORunnerCfg",
+    ),
+    "DroneLab-Rescue-CustomQuad-Rubble-v0": (
+        f"{RESCUE}.custom_quad.rescue_rubble_env_cfg:RescueCustomQuadRubbleEnvCfg",
+        f"{CUSTOM_QUAD_AGENTS}:CustomQuadRubblePPORunnerCfg",
+    ),
+    "DroneLab-Rescue-Go2-v0": (
+        f"{RESCUE}.go2.rescue_env_cfg:RescueGo2EnvCfg",
+        "isaaclab_tasks.core.velocity.config.go2.agents.rsl_rl_ppo_cfg:UnitreeGo2RoughPPORunnerCfg",
+    ),
+    "DroneLab-SAR-ARL-Robot-1-v0": (f"{SAR}.sar_env_cfg:SarEnvCfg", SURVEY_AGENT),
+    "DroneLab-SAR-Trajectory-ARL-Robot-1-v0": (f"{SAR}.sar_trajectory_env_cfg:SarTrajectoryEnvCfg", TRACK_AGENT),
+    "DroneLab-Survey-ARL-Robot-1-v0": (f"{SURVEY}.survey_env_cfg:SurveyEnvCfg", SURVEY_AGENT),
+    "DroneLab-Survey-Trajectory-ARL-Robot-1-v0": (
+        f"{SURVEY}.survey_trajectory_env_cfg:SurveyTrajectoryEnvCfg",
+        TRACK_AGENT,
+    ),
+    "DroneLab-TrackTrajectory-ARL-Robot-1-v0": (f"{TRACK}.track_trajectory_env_cfg:TrackTrajectoryEnvCfg", TRACK_AGENT),
 }
 
 
 def test_task_registrations():
-    """The project tasks must expose valid environment and agent entry points."""
-    require("isaaclab_tasks")
-    import gymnasium as gym
-
     import drone_lab.tasks  # noqa: F401
 
     ours = {k for k, s in gym.registry.items() if str(s.kwargs.get("env_cfg_entry_point", "")).startswith("drone_lab")}
-    assert ours == set(EXPECTED), ours
-    for task_id, expected in EXPECTED.items():
-        spec = gym.spec(task_id)
-        assert spec.entry_point == expected["entry_point"]
-        for key in ("env_cfg_entry_point", "rsl_rl_cfg_entry_point", "default_agent"):
-            assert spec.kwargs[key] == expected[key], (task_id, key)
+    assert ours == set(TASKS)
+    for task, (env_cfg, agent_cfg) in TASKS.items():
+        spec = gym.spec(task)
+        assert spec.entry_point == "isaaclab.envs:ManagerBasedRLEnv", task
+        assert spec.kwargs["env_cfg_entry_point"] == env_cfg, task
+        assert spec.kwargs["rsl_rl_cfg_entry_point"] == agent_cfg, task
+        assert spec.kwargs["default_agent"] == "rsl_rl", task
 
 
 def test_external_callback_registers_tasks():
-    """``--external_callback drone_lab.register.register_tasks`` works without installing the project."""
-    require("isaaclab_tasks")
-    import gymnasium as gym
-
     from drone_lab.register import register_tasks
 
-    assert register_tasks() is None  # None = "no arguments consumed" for the isaaclab CLI
-    assert set(EXPECTED) <= set(gym.registry)
-
-
-if __name__ == "__main__":
-    main_for(globals(), "test_registration")
+    assert register_tasks() is None  # for the isaaclab command line: no argument used up
+    assert set(TASKS) <= set(gym.registry)

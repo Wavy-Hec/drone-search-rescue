@@ -1,1 +1,1 @@
-"""Learn to follow moving reference trajectories (circle, figure-eight, Lissajous, smooth random curves)."""
+"""Training task: follow a moving reference along circles, figure-eights, Lissajous and random curves."""

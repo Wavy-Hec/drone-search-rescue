@@ -3,4 +3,4 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Isaac Lab environments for the drone_lab project."""
+"""A drone that surveys and searches a disaster site in Isaac Lab, and a walking robot that goes to the people."""

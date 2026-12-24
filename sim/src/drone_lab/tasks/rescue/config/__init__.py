@@ -1,1 +1,1 @@
-"""Robot-specific configurations of the rescue task."""
+"""Rescue, per robot."""

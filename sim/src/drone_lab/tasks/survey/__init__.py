@@ -1,1 +1,1 @@
-"""Survey-mapping mission flown by the built-in ARL-Robot-1 position-tracking policy."""
+"""Mapping flight over the survey terrain, flown by Isaac Lab's position-tracking policy for ARL-Robot-1."""

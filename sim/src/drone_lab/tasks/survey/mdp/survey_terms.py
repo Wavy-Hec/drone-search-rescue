@@ -1,4 +1,4 @@
-"""Observation, event, reward and termination terms of the survey task."""
+"""Observation, reset, reward and termination of the survey task."""
 
 from __future__ import annotations
 
@@ -15,10 +15,6 @@ if TYPE_CHECKING:
     from isaaclab.assets import Articulation
     from isaaclab.envs import ManagerBasedRLEnv
 
-"""
-Observations.
-"""
-
 
 def position_relative_to_target(
     env: ManagerBasedRLEnv,
@@ -27,20 +23,13 @@ def position_relative_to_target(
     per_axis_limit: tuple[float, float, float] | None = (1.0, 1.0, 1.0),
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Drone root position minus the commanded target position, world frame, clamped [m]. Shape (num_envs, 3).
+    """Drone position minus carrot position [m], clamped to what the policy saw in training.
 
-    Drop-in replacement for ``mdp.root_pos_w`` of the built-in tracking task, which returns the root position
-    relative to the env origin, i.e. relative to that task's (fixed) goal. The clamp keeps the value inside the
-    +-1 m start box the policy was trained on.
+    Takes the place of ``root_pos_w`` in the training task, where the goal is the env origin.
     """
     asset: Articulation = env.scene[asset_cfg.name]
-    target = env.command_manager.get_command(command_name)[:, :3]
+    target = env.command_manager.get_command(command_name)
     return clamp_offset(asset.data.root_pos_w.torch - target, max_offset, per_axis_limit)
-
-
-"""
-Events.
-"""
 
 
 def reset_root_to_path_start(
@@ -51,22 +40,16 @@ def reset_root_to_path_start(
     yaw: float = 0.0,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> None:
-    """Deterministic reset: place the drone (at rest, level, given yaw) at the start of its survey path."""
+    """Put the drone at the start of its path, level and at rest."""
     asset: Articulation = env.scene[asset_cfg.name]
     term = env.command_manager.get_term(command_name)
-    if isinstance(env_ids, slice):
-        env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+    env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
     num = len(env_ids)
     pos = term.path_start_w[env_ids] + torch.tensor(position_offset, device=env.device, dtype=torch.float32)
     zeros = torch.zeros(num, device=env.device)
-    quat = math_utils.quat_from_euler_xyz(zeros, zeros, zeros + float(yaw))  # (x, y, z, w)
+    quat = math_utils.quat_from_euler_xyz(zeros, zeros, zeros + float(yaw))
     asset.write_root_pose_to_sim_index(root_pose=torch.cat([pos, quat], dim=-1), env_ids=env_ids)
     asset.write_root_velocity_to_sim_index(root_velocity=torch.zeros(num, 6, device=env.device), env_ids=env_ids)
-
-
-"""
-Rewards (only logged in play; the survey task is not meant for training).
-"""
 
 
 def target_distance_exp(
@@ -75,19 +58,14 @@ def target_distance_exp(
     std: float = 1.5,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """``exp(-|p - target|^2 / std^2)``, the survey counterpart of the built-in ``distance_to_goal_exp``."""
+    """``exp(-d^2 / std^2)`` for the distance ``d`` to the carrot."""
     asset: Articulation = env.scene[asset_cfg.name]
-    target = env.command_manager.get_command(command_name)[:, :3]
+    target = env.command_manager.get_command(command_name)
     d2 = torch.sum(torch.square(asset.data.root_pos_w.torch - target), dim=1)
     return torch.exp(-d2 / std**2)
 
 
-"""
-Terminations.
-"""
-
-
 def survey_complete(env: ManagerBasedRLEnv, command_name: str = "survey_target", hold_s: float = 5.0) -> torch.Tensor:
-    """True ``hold_s`` seconds after the carrot reached the end of the path (use as a time-out)."""
+    """True ``hold_s`` seconds after the carrot reached the end of the path."""
     term = env.command_manager.get_term(command_name)
     return term.done & (term.time_since_done >= hold_s)

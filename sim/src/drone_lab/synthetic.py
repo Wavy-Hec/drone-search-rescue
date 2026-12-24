@@ -1,9 +1,7 @@
-"""CPU-only synthetic survey: a kinematic stand-in for the RL policy, flown over a terrain mesh.
+"""A survey without a simulator: a point mass follows the carrot over the terrain mesh, in place of the trained policy.
 
-Uses the same path generators, carrot logic (:mod:`drone_lab.carrot`), mapping and file formats as the Isaac Sim
-survey (``scripts/survey_map.py``), so the whole pipeline can be checked without a GPU. The drone is a point mass
-with a PD pull towards the carrot (a crude model of the tracking policy: lag, limited acceleration and speed);
-the mapping sensor is the same 5 m x 5 m grid of vertical rays, intersected exactly with the terrain mesh.
+The path, the carrot, the mapping rays and the files are the same as in Isaac Sim, so the whole pipeline runs on the
+CPU. How closely the drone follows its path says nothing about the policy.
 """
 
 from __future__ import annotations
@@ -14,27 +12,35 @@ import numpy as np
 import torch
 
 from .carrot import advance_carrot, clamp_offset, interpolate_path, pad_paths
-from .mapping import ElevationMapper, GridSpec, MeshHeightQuery, ground_truth_map, truth_at_hits_map
+from .mapping import ElevationMapper, GridSpec, MeshHeightQuery, grid_offsets
 from .paths import Area
-from .survey_io import TrajectoryRecorder, compute_summary
+from .survey_io import TrajectoryRecorder, columns, hit_rows
+
+STEP_DT = 0.1  # [s], the policy step in the simulator
+MAX_LEAD = 1.0  # the carrot stops this far ahead of the drone [m]
+SLOW_LEAD = 0.7  # and slows down from here on [m]
+
+# crude model of the tracking policy: pulled to the carrot like a damped spring, with limits
+KP = 4.0  # [1/s^2]
+KD = 3.2  # [1/s]
+MAX_ACCEL = 4.0  # [m/s^2]
+MAX_SPEED = 3.0  # [m/s]
 
 
-def grid_offsets(size: tuple[float, float] = (5.0, 5.0), resolution: float = 0.25) -> np.ndarray:
-    """Ray start offsets of Isaac Lab's ``GridPatternCfg`` (same arange rule), shape (R, 2)."""
-    x = np.arange(-size[0] / 2, size[0] / 2 + 1e-9, resolution)
-    y = np.arange(-size[1] / 2, size[1] / 2 + 1e-9, resolution)
-    gx, gy = np.meshgrid(x, y, indexing="xy")
-    return np.column_stack([gx.ravel(), gy.ravel()])
+def _limit_norm(vectors: np.ndarray, limit: float) -> np.ndarray:
+    norm = np.linalg.norm(vectors, axis=1, keepdims=True)
+    return vectors * np.minimum(1.0, limit / np.maximum(norm, 1e-9))
 
 
-def _quat_from_euler(roll, pitch, yaw):
+def _quat_from_euler(roll: np.ndarray, pitch: np.ndarray, yaw: np.ndarray) -> np.ndarray:
+    """Quaternions (N, 4) in the order x, y, z, w."""
     cr, sr = np.cos(roll * 0.5), np.sin(roll * 0.5)
     cp, sp = np.cos(pitch * 0.5), np.sin(pitch * 0.5)
     cy, sy = np.cos(yaw * 0.5), np.sin(yaw * 0.5)
-    qw = cy * cr * cp + sy * sr * sp
     qx = cy * sr * cp - sy * cr * sp
     qy = cy * cr * sp + sy * sr * cp
     qz = sy * cr * cp - cy * sr * sp
+    qw = cy * cr * cp + sy * sr * sp
     return np.stack([qx, qy, qz, qw], axis=-1)
 
 
@@ -44,159 +50,79 @@ def simulate_survey(
     waypoints: list[np.ndarray],
     *,
     area: Area,
-    speed: float = 1.0,
-    dt: float = 0.1,
-    max_lead: float = 1.0,
-    slow_lead: float = 0.7,
-    path_resolution: float = 0.25,
-    footprint: tuple[float, float] = (5.0, 5.0),
-    ray_resolution: float = 0.25,
-    map_resolution: float = 0.25,
-    map_padding: float | None = None,
-    reducer: str = "median",
-    kp: float = 4.0,
-    kd: float = 3.2,
-    max_accel: float = 4.0,
-    max_speed: float = 3.0,
-    position_noise: float = 0.0,
-    seed: int = 0,
-    hits_every: int = 5,
-    hits_stride: int = 4,
-    max_time: float | None = None,
-    gt_supersample: int = 3,
-    extra_summary: dict | None = None,
-) -> dict:
-    """Fly every drone along its path and build the map; returns a dict with everything :func:`save_run` needs.
-
-    ``map_padding=None`` uses the same map grid as ``scripts/survey_map.py`` (:meth:`GridSpec.for_survey`, cell
-    edges midway between the ray rows); a number anchors the grid that far outside the area instead.
-    """
-    rng = np.random.default_rng(seed)
+    speed: float,
+    map_resolution: float,
+    position_noise: float,
+    max_time: float | None,
+) -> tuple[TrajectoryRecorder, ElevationMapper, list[np.ndarray]]:
+    """Fly every drone along its waypoints; returns the flight, the ray hits, and the rows for ``hits.npy``."""
+    rng = np.random.default_rng(0)
     terrain = MeshHeightQuery(vertices, faces)
     num = len(waypoints)
-    pts, arc, length = pad_paths(waypoints, path_resolution)
-    s = torch.zeros(num)
-    pos = pts[:, 0].numpy().astype(np.float64).copy()
-    vel = np.zeros((num, 3))
-    offsets = grid_offsets(footprint, ray_resolution)
-    if map_padding is None:
-        grid = GridSpec.for_survey(area, map_resolution, ray_spacing=ray_resolution)
-    else:
-        grid = GridSpec.from_area(area, map_resolution, padding=map_padding)
-    mapper = ElevationMapper(grid)
-    rec = TrajectoryRecorder()
+    path, arc, length = pad_paths(waypoints, 0.25)
+    path_end = path[:, -1].numpy()  # shorter paths are padded with their last point
+    offsets = grid_offsets()
+    mapper = ElevationMapper(GridSpec.for_survey(area, map_resolution))
+    recorder = TrajectoryRecorder()
     hits_log = []
+
+    s = torch.zeros(num)
+    pos = path[:, 0].numpy().astype(np.float64)
+    vel = np.zeros((num, 3))
+    finished = np.zeros(num, dtype=bool)
     if max_time is None:
         max_time = 2.5 * float(length.max()) / max(speed, 1e-3) + 60.0
-    n_steps = int(math.ceil(max_time / dt))
-    finished = np.zeros(num, dtype=bool)
-    for k in range(n_steps):
-        t = (k + 1) * dt
-        # carrot first (as in the env: commands update after physics, before observations)
-        s, carrot_t, gate = advance_carrot(
-            s, pts, arc, torch.as_tensor(pos, dtype=torch.float32), speed, dt, max_lead, slow_lead
+    for step in range(math.ceil(max_time / STEP_DT)):
+        t = (step + 1) * STEP_DT
+        s, carrot, gate = advance_carrot(
+            s, path, arc, torch.as_tensor(pos, dtype=torch.float32), speed, STEP_DT, MAX_LEAD, SLOW_LEAD
         )
-        carrot = carrot_t.numpy().astype(np.float64)
-        _, seg = interpolate_path(pts, arc, s)
-        # PD pull towards the carrot, acceleration and speed limited
-        acc = kp * (carrot - pos) - kd * vel
-        a_norm = np.linalg.norm(acc, axis=1, keepdims=True)
-        acc = acc * np.minimum(1.0, max_accel / np.maximum(a_norm, 1e-9))
-        vel = vel + acc * dt
-        v_norm = np.linalg.norm(vel, axis=1, keepdims=True)
-        vel = vel * np.minimum(1.0, max_speed / np.maximum(v_norm, 1e-9))
-        pos = pos + vel * dt
+        carrot = carrot.numpy().astype(np.float64)
+        _, segment = interpolate_path(path, arc, s)
+
+        acc = _limit_norm(KP * (carrot - pos) - KD * vel, MAX_ACCEL)
+        vel = _limit_norm(vel + acc * STEP_DT, MAX_SPEED)
+        pos = pos + vel * STEP_DT
         if position_noise > 0:
             pos = pos + rng.normal(0.0, position_noise, size=pos.shape)
-        # tilt that a quadrotor needs for this acceleration (small-angle, yaw held at 0)
+        # the tilt a quadrotor needs for this acceleration
         pitch = np.arctan2(acc[:, 0], 9.81)
         roll = -np.arctan2(acc[:, 1], 9.81)
-        quat = _quat_from_euler(roll, pitch, np.zeros(num))
-        # mapping rays: vertical, world-aligned footprint (ray_alignment="world")
-        active = ~finished
-        ray_xy = (pos[active, None, :2] + offsets[None, :, :]).reshape(-1, 2)
-        # float32 like the simulator's ray hits, so the stored hit is exactly the point that was measured (a
-        # float64 ray on a vertical step edge could otherwise be stored on the other side of the edge)
-        ray_xy = ray_xy.astype(np.float32).astype(np.float64)
-        z_hit = terrain(ray_xy)
-        hits = np.column_stack([ray_xy, z_hit])
+        yaw = np.zeros(num)
+
+        ids = np.nonzero(~finished)[0]
+        # float32 like the ray hits of the simulator: rounded only when stored, a ray at a vertical step could end
+        # up on the other side of it
+        ray_xy = (pos[ids, None, :2] + offsets[None]).reshape(-1, 2).astype(np.float32).astype(np.float64)
+        hits = np.column_stack([ray_xy, terrain(ray_xy)])
         mapper.add(hits)
-        if hits_every > 0 and k % hits_every == 0:
-            env_col = np.repeat(np.nonzero(active)[0], len(offsets)).astype(np.float64)
-            sub = slice(None, None, max(1, hits_stride))
-            keep = np.isfinite(hits[sub, 2])
-            hits_log.append(np.column_stack([np.full(keep.sum(), t), env_col[sub][keep], hits[sub][keep]]))
-        ground = terrain(pos[:, :2])
-        offset = clamp_offset(torch.as_tensor(pos - carrot, dtype=torch.float32), max_lead, (1.0, 1.0, 1.0)).numpy()
-        ids = np.nonzero(active)[0]
-        rec.record(
-            step=np.full(len(ids), k),
-            time=np.full(len(ids), t),
+        if step % 5 == 0:
+            hits_log.append(hit_rows(t, ids, hits, stride=4))
+
+        offset = clamp_offset(torch.as_tensor(pos - carrot, dtype=torch.float32), MAX_LEAD, 1.0).numpy()
+        recorder.record(
+            step=step,
+            time=t,
             env=ids,
-            x=pos[ids, 0],
-            y=pos[ids, 1],
-            z=pos[ids, 2],
-            qx=quat[ids, 0],
-            qy=quat[ids, 1],
-            qz=quat[ids, 2],
-            qw=quat[ids, 3],
+            **columns("x y z", pos[ids]),
+            **columns("qx qy qz qw", _quat_from_euler(roll, pitch, yaw)[ids]),
             roll=roll[ids],
             pitch=pitch[ids],
-            yaw=np.zeros(len(ids)),
-            vx=vel[ids, 0],
-            vy=vel[ids, 1],
-            vz=vel[ids, 2],
-            wx=np.zeros(len(ids)),
-            wy=np.zeros(len(ids)),
-            wz=np.zeros(len(ids)),
+            yaw=yaw[ids],
+            **columns("vx vy vz", vel[ids]),
+            wx=0.0,
+            wy=0.0,
+            wz=0.0,
             speed=np.linalg.norm(vel[ids], axis=1),
-            carrot_x=carrot[ids, 0],
-            carrot_y=carrot[ids, 1],
-            carrot_z=carrot[ids, 2],
+            **columns("carrot_x carrot_y carrot_z", carrot[ids]),
             carrot_dist=np.linalg.norm(pos[ids] - carrot[ids], axis=1),
-            path_s=s.numpy()[ids],
-            progress=(s / length).numpy()[ids],
-            path_index=seg.numpy()[ids],
-            obs_dx=offset[ids, 0],
-            obs_dy=offset[ids, 1],
-            obs_dz=offset[ids, 2],
-            gate=gate.numpy()[ids],
-            agl=pos[ids, 2] - ground[ids],
+            path_s=s[ids],
+            progress=(s / length)[ids],
+            path_index=segment[ids],
+            **columns("obs_dx obs_dy obs_dz", offset[ids]),
+            gate=gate[ids],
         )
-        end = pts[np.arange(num), -1].numpy()
-        done = (s >= length - 1e-4).numpy() & (np.linalg.norm(pos - end, axis=1) < 0.3)
-        finished |= done
+        finished |= (s >= length - 1e-4).numpy() & (np.linalg.norm(pos - path_end, axis=1) < 0.3)
         if finished.all():
             break
-    elevation, count = mapper.finalize(reducer)
-    gt, gt_range = ground_truth_map(vertices, faces, grid, gt_supersample, query=terrain)
-    # the synthetic rays are exact, so the map matches this (sensor error ~1e-7 m, float32 storage of z)
-    gt_hits = truth_at_hits_map(mapper.points(), grid, terrain, reducer)
-    traj = rec.as_dict()
-    summary = compute_summary(
-        traj,
-        waypoints,
-        grid=grid,
-        area=area,
-        elevation=elevation,
-        count=count,
-        ground_truth=gt,
-        ground_truth_range=gt_range,
-        commanded_speed=speed,
-        crashed=[False] * num,
-        extra=extra_summary,
-        ground_truth_at_hits=gt_hits,
-    )
-    return {
-        "trajectory": traj,
-        "planned": waypoints,
-        "grid": grid,
-        "area": area,
-        "elevation": elevation,
-        "count": count,
-        "ground_truth": gt,
-        "ground_truth_range": gt_range,
-        "hits": np.concatenate(hits_log) if hits_log else np.zeros((0, 5)),
-        "summary": summary,
-        "num_hits": mapper.num_points,
-    }
+    return recorder, mapper, hits_log

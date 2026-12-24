@@ -1,4 +1,4 @@
-"""Read the imported terrain mesh back from the USD stage (needs ``pxr``; works once the scene exists)."""
+"""Reads the terrain mesh back from the USD stage. Needs ``pxr`` and a scene."""
 
 from __future__ import annotations
 
@@ -6,14 +6,9 @@ import numpy as np
 
 
 def terrain_mesh_from_stage(prim_path: str = "/World/ground") -> tuple[np.ndarray, np.ndarray] | None:
-    """World-frame vertices and triangle faces of the first ``Mesh`` prim under ``prim_path``.
+    """Vertices ``(V, 3)`` in the world frame and triangles ``(F, 3)`` of the first mesh under ``prim_path``.
 
-    Mirrors how the ray caster reads its target mesh
-    (``isaaclab/sensors/ray_caster/base_ray_caster.py``, ``_initialize_warp_meshes``), so the result is exactly
-    the geometry the mapping rays hit.
-
-    Returns:
-        ``(vertices (V, 3) float64, faces (F, 3) int64)`` or None when no mesh prim exists.
+    It is the mesh Isaac Lab's ray caster hits. None if there is no mesh.
     """
     from pxr import Usd, UsdGeom
 
@@ -29,14 +24,8 @@ def terrain_mesh_from_stage(prim_path: str = "/World/ground") -> tuple[np.ndarra
     counts = np.asarray(mesh.GetFaceVertexCountsAttr().Get(), dtype=np.int64)
     indices = np.asarray(mesh.GetFaceVertexIndicesAttr().Get(), dtype=np.int64)
     if np.all(counts == 3):
-        faces = indices.reshape(-1, 3)
-    else:  # fan-triangulate polygons
-        faces_list = []
-        start = 0
-        for c in counts:
-            poly = indices[start : start + c]
-            for k in range(1, c - 1):
-                faces_list.append((poly[0], poly[k], poly[k + 1]))
-            start += c
-        faces = np.asarray(faces_list, dtype=np.int64).reshape(-1, 3)
-    return points, faces
+        return points, indices.reshape(-1, 3)
+    # cut every polygon into a fan of triangles
+    polygons = np.split(indices, np.cumsum(counts)[:-1])
+    fans = [(p[0], p[k], p[k + 1]) for p in polygons for k in range(1, len(p) - 1)]
+    return points, np.asarray(fans, dtype=np.int64).reshape(-1, 3)

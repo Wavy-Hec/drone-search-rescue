@@ -1,1 +1,1 @@
-"""Agent configurations of the survey task."""
+"""Runner settings for the survey task."""

@@ -1,10 +1,4 @@
-"""Search-and-rescue mission for ARL-Robot-1, flown by a trajectory-tracking policy.
-
-``SarTrajectoryEnvCfg`` is :class:`~.sar_env_cfg.SarEnvCfg` (the dressed site and the camera) with the policy
-observations and the carrot settings of
-:class:`~drone_lab.tasks.survey.config.arl_robot_1.survey_trajectory_env_cfg.SurveyTrajectoryEnvCfg`: the pilot is
-a policy trained on ``DroneLab-TrackTrajectory-ARL-Robot-1-v0`` (26 observations), not the built-in hover policy.
-"""
+"""The search-and-rescue task, flown by a policy trained on the trajectory-tracking task."""
 
 from __future__ import annotations
 
@@ -20,7 +14,7 @@ from .sar_env_cfg import SarEnvCfg
 
 @configclass
 class SarTrajectoryEnvCfg(SarEnvCfg):
-    """SAR mission flown by a trajectory-tracking policy; see the module docstring."""
+    """``SarEnvCfg`` with the inputs and the carrot of a trajectory-tracking policy."""
 
     observations: SurveyTrajectoryObservationsCfg = SurveyTrajectoryObservationsCfg()
 

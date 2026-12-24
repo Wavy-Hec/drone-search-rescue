@@ -1,4 +1,4 @@
-"""Survey carrot command: a target that moves along a survey path."""
+"""The survey carrot: a target that moves along the survey path."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from isaaclab.markers import VisualizationMarkers
 
 from drone_lab.carrot import advance_carrot, interpolate_path, pad_paths, path_reference
 from drone_lab.paths import Area, build_env_paths, waypoints_array
+from drone_lab.terrain import terrain_area
 
 from .terrain_utils import terrain_mesh_from_stage
 
@@ -26,24 +27,10 @@ logger = logging.getLogger(__name__)
 
 
 class SurveyCarrotCommand(CommandTerm):
-    """Moves a target along a survey path at :attr:`SurveyCarrotCommandCfg.speed` (see :mod:`drone_lab.carrot`).
+    """Moves one carrot per environment along its survey path. Positions are in the world frame.
 
-    Public state used by observations, events, terminations and the mapping script:
-
-    * :attr:`command` / :attr:`carrot_w` -- carrot position in the world frame (num_envs, 3).
-    * :attr:`ref_pos_w`, :attr:`ref_vel_w`, :attr:`lookahead_w` -- the carrot as the moving reference of a
-      trajectory-tracking policy: its position (num_envs, 3), its velocity over the last step (num_envs, 3) [m/s]
-      and the points it reaches after :attr:`SurveyCarrotCommandCfg.lookahead_times` (num_envs, L, 3), world frame.
-    * :attr:`speed` -- with :attr:`SurveyCarrotCommandCfg.max_accel`, the speed the carrot moved at in the last
-      step (num_envs,) [m/s], from which the next step may speed up by at most ``max_accel * dt``; not used
-      without ``max_accel``.
-    * :attr:`path_start_w` -- first path point, where the drone is reset (num_envs, 3).
-    * :attr:`s`, :attr:`progress`, :attr:`segment_index` -- carrot arclength [m], fraction of the path, and
-      index of the dense path segment it is on.
-    * :attr:`done`, :attr:`time_since_done` -- carrot reached the end of the path, and for how long [s].
-    * :attr:`waypoints` -- planned waypoint polylines (list of (N_i, 3) numpy arrays), and the resampled
-      tensors :attr:`path_points`, :attr:`path_arclength`, :attr:`path_length`.
-    * :attr:`area`, :attr:`terrain_z_min`, :attr:`terrain_z_max`, :attr:`flight_altitude`.
+    With its velocity ``ref_vel_w`` and its look-ahead points ``lookahead_w`` the carrot is also the reference of a
+    trajectory-tracking policy.
     """
 
     cfg: SurveyCarrotCommandCfg
@@ -52,12 +39,10 @@ class SurveyCarrotCommand(CommandTerm):
         super().__init__(cfg, env)
         self.robot = env.scene[cfg.asset_name]
 
-        # survey area and terrain height range
-        self.area = self._resolve_area(env)
-        self.terrain_z_min, self.terrain_z_max = self._terrain_height_range(self.area)
+        area = Area(*cfg.area) if cfg.area is not None else terrain_area(env.cfg.scene.terrain.terrain_generator)
+        self.area = area.inset(cfg.area_margin)
+        self.terrain_z_min, self.terrain_z_max = self._terrain_height_range()
         self.flight_altitude = self.terrain_z_max + float(cfg.altitude)
-
-        # planned paths (numpy, one per env) and their padded, resampled tensors
         custom = None
         if cfg.waypoints is not None:
             custom = waypoints_array(cfg.waypoints, default_z=self.flight_altitude)
@@ -77,31 +62,19 @@ class SurveyCarrotCommand(CommandTerm):
             self.waypoints, cfg.path_resolution, device=self.device
         )
 
-        # carrot state
-        self.s = torch.zeros(self.num_envs, device=self.device)
+        n, device = self.num_envs, self.device
+        self.s = torch.zeros(n, device=device)  # arclength of the carrot [m]
+        self.segment_index = torch.zeros(n, dtype=torch.long, device=device)
+        self.speed = torch.zeros(n, device=device)  # in the last step [m/s]
+        self.gate = torch.ones(n, device=device)  # below 1 while it slows down for the drone
         self.carrot_w = self.path_points[:, 0].clone()
-        self.speed = torch.zeros(self.num_envs, device=self.device)
-        self.ref_vel_w = torch.zeros(self.num_envs, 3, device=self.device)
+        self.ref_vel_w = torch.zeros(n, 3, device=device)
         self.lookahead_w = self.carrot_w.unsqueeze(1).repeat(1, len(cfg.lookahead_times), 1)
-        self.segment_index = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-        self.gate = torch.ones(self.num_envs, device=self.device)
-        self.done = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.time_since_done = torch.zeros(self.num_envs, device=self.device)
-
-        # metrics logged by the command manager on reset
-        self.metrics["carrot_distance"] = torch.zeros(self.num_envs, device=self.device)
-        self.metrics["progress"] = torch.zeros(self.num_envs, device=self.device)
-
-        # path markers for debug visualization
-        stride = max(1, int(round(cfg.marker_spacing / cfg.path_resolution)))
-        marker_pts, marker_env = [], []
-        for env_id in range(self.num_envs):
-            n_valid = int(torch.count_nonzero(torch.diff(self.path_arclength[env_id]) > 0).item()) + 1
-            pts = self.path_points[env_id, :n_valid:stride]
-            marker_pts.append(pts)
-            marker_env.append(torch.full((len(pts),), env_id, dtype=torch.long, device=self.device))
-        self._path_marker_points = torch.cat(marker_pts)
-        self._path_marker_env_ids = torch.cat(marker_env)
+        self.done = torch.zeros(n, dtype=torch.bool, device=device)  # at the end of the path
+        self.time_since_done = torch.zeros(n, device=device)
+        self.metrics["carrot_distance"] = torch.zeros(n, device=device)
+        self.metrics["progress"] = torch.zeros(n, device=device)
+        self._path_marker_points, self._path_marker_env_ids = self._path_markers()
 
         logger.info(str(self))
 
@@ -117,65 +90,45 @@ class SurveyCarrotCommand(CommandTerm):
             f"\tSpeed [m/s]      : {self.cfg.speed} (max lead {self.cfg.max_lead} m)"
         )
 
-    """
-    Properties
-    """
-
     @property
     def command(self) -> torch.Tensor:
-        """Carrot position in the world frame. Shape is (num_envs, 3)."""
+        """Carrot position ``(num_envs, 3)``."""
         return self.carrot_w
 
     @property
     def ref_pos_w(self) -> torch.Tensor:
-        """Reference position of a trajectory-tracking policy: the carrot, world frame. Shape is (num_envs, 3)."""
+        """The carrot, under the name the terms of the trajectory-tracking task read."""
         return self.carrot_w
 
     @property
     def path_start_w(self) -> torch.Tensor:
-        """First point of every path in the world frame. Shape is (num_envs, 3)."""
         return self.path_points[:, 0]
 
     @property
     def progress(self) -> torch.Tensor:
-        """Fraction of the path covered by the carrot, in [0, 1]. Shape is (num_envs,)."""
+        """Fraction of the path behind the carrot."""
         return self.s / self.path_length.clamp(min=1e-6)
 
-    """
-    Implementation specific functions.
-    """
-
-    def _resolve_area(self, env: ManagerBasedRLEnv) -> Area:
-        if self.cfg.area is not None:
-            area = Area(*self.cfg.area)
-        else:
-            area = None
-            terrain_cfg = getattr(env.cfg.scene, "terrain", None)
-            gen_cfg = getattr(terrain_cfg, "terrain_generator", None)
-            if terrain_cfg is not None and terrain_cfg.terrain_type == "generator" and gen_cfg is not None:
-                # the terrain generator centres its sub-terrain grid on the world origin
-                half_x = 0.5 * gen_cfg.size[0] * gen_cfg.num_rows
-                half_y = 0.5 * gen_cfg.size[1] * gen_cfg.num_cols
-                area = Area(-half_x, half_x, -half_y, half_y)
-            if area is None:
-                mesh = terrain_mesh_from_stage(self.cfg.terrain_prim_path)
-                if mesh is not None:
-                    lo, hi = mesh[0].min(axis=0), mesh[0].max(axis=0)
-                    area = Area(float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1]))
-                else:
-                    area = Area(-10.0, 10.0, -10.0, 10.0)
-        return area.inset(self.cfg.area_margin) if self.cfg.area_margin else area
-
-    def _terrain_height_range(self, area: Area) -> tuple[float, float]:
+    def _terrain_height_range(self) -> tuple[float, float]:
+        """Lowest and highest terrain point of the area and of the band around it where the drone turns."""
         mesh = terrain_mesh_from_stage(self.cfg.terrain_prim_path)
         if mesh is None:
             logger.warning("No terrain mesh under '%s'; assuming flat ground at z=0.", self.cfg.terrain_prim_path)
             return 0.0, 0.0
-        vertices = mesh[0]
-        # include the U-turn band around the area
-        inside = area.inset(-0.5 * self.cfg.spacing - 0.5).contains(vertices[:, :2])
+        vertices, _ = mesh
+        inside = self.area.inset(-0.5 * self.cfg.spacing - 0.5).contains(vertices[:, :2])
         z = vertices[inside, 2] if np.any(inside) else vertices[:, 2]
         return float(z.min()), float(z.max())
+
+    def _path_markers(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Points along all paths and the environment each one belongs to."""
+        stride = max(1, int(round(self.cfg.marker_spacing / self.cfg.path_resolution)))
+        points, env_ids = [], []
+        for env_id in range(self.num_envs):
+            unpadded = int(torch.count_nonzero(torch.diff(self.path_arclength[env_id]) > 0).item()) + 1
+            points.append(self.path_points[env_id, :unpadded:stride])
+            env_ids.append(torch.full((len(points[-1]),), env_id, dtype=torch.long, device=self.device))
+        return torch.cat(points), torch.cat(env_ids)
 
     def _update_metrics(self):
         pos = self.robot.data.root_pos_w.torch
@@ -183,64 +136,48 @@ class SurveyCarrotCommand(CommandTerm):
         self.metrics["progress"][:] = self.progress
 
     def _resample_command(self, env_ids: Sequence[int] | slice):
-        # (re)start the carrot at the beginning of the path
         self.s[env_ids] = 0.0
-        self.carrot_w[env_ids] = self.path_points[env_ids, 0]
+        self.segment_index[env_ids] = 0
         self.speed[env_ids] = 0.0
+        self.gate[env_ids] = 1.0
+        self.carrot_w[env_ids] = self.path_points[env_ids, 0]
         self.ref_vel_w[env_ids] = 0.0
         self.lookahead_w[env_ids] = self.path_points[env_ids, 0].unsqueeze(1)
-        self.segment_index[env_ids] = 0
-        self.gate[env_ids] = 1.0
         self.done[env_ids] = False
         self.time_since_done[env_ids] = 0.0
 
     def _update_command(self):
-        dt = self._env.step_dt
-        pos = self.robot.data.root_pos_w.torch
-        speed = self.cfg.speed
-        if self.cfg.max_accel is not None:
-            # move towards the configured speed by at most max_accel * dt from the speed of the last step
-            dv = self.cfg.max_accel * dt
-            speed = self.speed + torch.clamp(self.cfg.speed - self.speed, -dv, dv)
-        s, carrot, gate = advance_carrot(
-            self.s,
-            self.path_points,
-            self.path_arclength,
-            pos,
-            speed,
-            dt,
-            self.cfg.max_lead,
-            self.cfg.slow_lead,
-        )
-        _, seg = interpolate_path(self.path_points, self.path_arclength, s)
-        ref_vel, lookahead = path_reference(
-            self.path_points, self.path_arclength, self.s, s, dt, self.cfg.lookahead_times
-        )
+        cfg, dt = self.cfg, self._env.step_dt
+        path = self.path_points, self.path_arclength
+        speed = cfg.speed
+        if cfg.max_accel is not None:
+            # from the speed it really moved at, which may be lower because it waited for the drone
+            dv = cfg.max_accel * dt
+            speed = self.speed + torch.clamp(cfg.speed - self.speed, -dv, dv)
+        drone_pos = self.robot.data.root_pos_w.torch
+        s, carrot, gate = advance_carrot(self.s, *path, drone_pos, speed, dt, cfg.max_lead, cfg.slow_lead)
+        ref_vel, lookahead = path_reference(*path, self.s, s, dt, cfg.lookahead_times)
+        _, segment_index = interpolate_path(*path, s)
         self.time_since_done += self.done.float() * dt
-        if self.cfg.max_accel is not None:
-            # the speed it really moved at: the lead gate may have held it back, and the ramp starts from there
-            self.speed[:] = (s - self.s) / dt
+        self.done |= s >= self.path_length - 1e-4
+        self.speed[:] = (s - self.s) / dt
         self.s[:] = s
+        self.segment_index[:] = segment_index
+        self.gate[:] = gate
         self.carrot_w[:] = carrot
         self.ref_vel_w[:] = ref_vel
         self.lookahead_w[:] = lookahead
-        self.gate[:] = gate
-        self.segment_index[:] = seg
-        self.done |= s >= self.path_length - 1e-4
 
     def _set_debug_vis_impl(self, debug_vis: bool):
-        if debug_vis:
-            if not hasattr(self, "carrot_visualizer"):
-                self.carrot_visualizer = VisualizationMarkers(self.cfg.carrot_visualizer_cfg)
-                self.path_visualizer = VisualizationMarkers(self.cfg.path_visualizer_cfg)
-            self.carrot_visualizer.set_visibility(True)
-            self.path_visualizer.set_visibility(True)
-        elif hasattr(self, "carrot_visualizer"):
-            self.carrot_visualizer.set_visibility(False)
-            self.path_visualizer.set_visibility(False)
+        if debug_vis and not hasattr(self, "carrot_visualizer"):
+            self.carrot_visualizer = VisualizationMarkers(self.cfg.carrot_visualizer_cfg)
+            self.path_visualizer = VisualizationMarkers(self.cfg.path_visualizer_cfg)
+        if hasattr(self, "carrot_visualizer"):
+            self.carrot_visualizer.set_visibility(debug_vis)
+            self.path_visualizer.set_visibility(debug_vis)
 
     def _debug_vis_callback(self, event):
-        # the robot may be de-initialized, and the buffers exist only after __init__ finished
+        # the first call can come before __init__ has finished
         if not self.robot.is_initialized or not hasattr(self, "_path_marker_points"):
             return
         self.carrot_visualizer.visualize(translations=self.carrot_w, environment_ids=self._env.scene._ALL_INDICES)

@@ -1,23 +1,8 @@
-"""Survey-mapping mission for ARL-Robot-1, flown by the built-in position-tracking policy.
+"""Mapping flight for ARL-Robot-1 with Isaac Lab's position-tracking policy, used as it was trained.
 
-``SurveyEnvCfg`` subclasses the configuration the policy was trained with
-(``isaaclab_tasks.contrib.drone_arl.track_position_state_based.config.arl_robot_1.no_obstacle_env_cfg:NoObstacleEnvCfg``)
-and changes only what the mission needs:
-
-* Policy observations keep the same five terms, order, sizes and (absence of) scaling:
-  ``base_link_position`` (3), ``base_orientation`` (4, quaternion x,y,z,w), ``base_lin_vel`` (3, body frame),
-  ``base_ang_vel`` (3, body frame), ``last_action`` (4) -> 17 values. Only ``base_link_position`` changes: it is
-  the drone position relative to a moving carrot (clamped to at most 1 m) instead of relative to the env origin, which
-  was the training goal. Observation noise stays off (training also ran with ``enable_corruption=False``).
-* Actions (``ThrustActionCfg``: scale 3, offset 3, clip 0..6 per rotor) and the thruster model are unchanged.
-* Scene: a procedural 40 m x 40 m survey area (:data:`drone_lab.terrain.SURVEY_TERRAIN_CFG`) replaces the empty
-  world, plus a downward mapping ray caster (5 m x 5 m grid at 0.25 m, 441 rays, not observed by the policy)
-  and a contact sensor for crash detection.
-* Command: a carrot that moves along a lawnmower (or spiral / figure-8 / custom) path.
-* Events: deterministic reset at the first waypoint (at rest, level, yaw 0) instead of random starts.
-* Terminations: no time-out; crash = collision, flip or falling below the terrain; a time-out 5 s after the
-  survey is complete so ``isaaclab play`` loops the mission.
-* One environment by default (several fly side-by-side strips), one-hour episodes.
+The task builds on the policy's training task. The policy keeps its 17 inputs, but its position is measured from a
+carrot that moves along the survey path instead of from a fixed goal. New are the terrain, a ray caster that maps it,
+and terminations for crashes.
 """
 
 from __future__ import annotations
@@ -33,7 +18,6 @@ from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
 from isaaclab.terrains import TerrainGeneratorCfg, TerrainImporterCfg
 from isaaclab.utils import configclass, replace
 from isaaclab.visualizers import VisualizerCfg
-
 from isaaclab_tasks.contrib.drone_arl.track_position_state_based.config.arl_robot_1.no_obstacle_env_cfg import (
     NoObstacleEnvCfg,
 )
@@ -48,20 +32,11 @@ from drone_lab.tasks.survey import mdp as survey_mdp
 from drone_lab.terrain import SURVEY_TERRAIN_CFG, terrain_area
 
 COMMAND_NAME = "survey_target"
-"""Name of the carrot command term."""
-
-MAPPING_GRID = patterns.GridPatternCfg(resolution=0.25, size=(5.0, 5.0))
-"""Default mapping footprint: 21 x 21 = 441 parallel downward rays."""
-
-
-##
-# Scene
-##
 
 
 @configclass
 class SurveySceneCfg(ArlTrackPositionStateBasedSceneCfg):
-    """Survey area, drone (set by the parent config), mapping ray caster and contact sensor."""
+    """Survey terrain, drone (set by the parent config), mapping ray caster and contact sensor."""
 
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
@@ -75,46 +50,38 @@ class SurveySceneCfg(ArlTrackPositionStateBasedSceneCfg):
             static_friction=1.0,
             dynamic_friction=1.0,
         ),
-        # None keeps the generator's height colouring (vertex colours) visible
-        visual_material=None,
+        visual_material=None,  # shows the generator's colouring by height
         debug_vis=False,
     )
 
     mapping_scanner = RayCasterCfg(
         prim_path="{ENV_REGEX_NS}/Robot/base_link",
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, -0.1)),
-        # "world": a gimballed scanner; the footprint stays axis-aligned and the rays vertical when the drone tilts
-        ray_alignment="world",
-        pattern_cfg=MAPPING_GRID,
+        ray_alignment="world",  # like a gimbal: the rays stay vertical when the drone tilts
+        pattern_cfg=patterns.GridPatternCfg(resolution=0.25, size=(5.0, 5.0)),  # 21 x 21 rays
         mesh_prim_paths=["/World/ground"],
         max_distance=60.0,
         global_world_only=True,
         debug_vis=False,
     )
 
-    # direct child bodies only, as in the built-in drone navigation task (navigation_env_cfg.py:99-104)
     contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/[^/]*", history_length=3, debug_vis=False)
-
-
-##
-# MDP
-##
 
 
 @configclass
 class SurveyCommandsCfg:
-    """Moving target along the survey path."""
+    """The carrot on the survey path."""
 
     survey_target = survey_mdp.SurveyCarrotCommandCfg(asset_name="robot", debug_vis=True)
 
 
 @configclass
 class SurveyObservationsCfg:
-    """Same policy group as the training task, with the position measured from the carrot."""
+    """The inputs of the training task, with the position measured from the carrot."""
 
     @configclass
     class PolicyCfg(ObservationsCfg.PolicyCfg):
-        """Inherits the term order of the training config; overriding a field keeps its position."""
+        """Keeps the order of the training task, also for the term it replaces."""
 
         base_link_position = ObsTerm(
             func=survey_mdp.position_relative_to_target,
@@ -123,17 +90,16 @@ class SurveyObservationsCfg:
 
         def __post_init__(self):
             super().__post_init__()
-            self.enable_corruption = False
-            self.concatenate_terms = True
-            for name in ("base_link_position", "base_orientation", "base_lin_vel", "base_ang_vel", "last_action"):
-                getattr(self, name).noise = None
+            for term in vars(self).values():
+                if isinstance(term, ObsTerm):
+                    term.noise = None
 
     policy: PolicyCfg = PolicyCfg()
 
 
 @configclass
 class SurveyEventCfg:
-    """Deterministic start at the first waypoint."""
+    """Start at rest at the first waypoint."""
 
     reset_base = EventTerm(
         func=survey_mdp.reset_root_to_path_start,
@@ -144,7 +110,7 @@ class SurveyEventCfg:
 
 @configclass
 class SurveyRewardsCfg(RewardsCfg):
-    """Training rewards with the goal term measured to the carrot (rewards are only logged here)."""
+    """The training rewards with the distance measured to the carrot. They are only logged."""
 
     distance_to_goal_exp = RewTerm(
         func=survey_mdp.target_distance_exp,
@@ -155,7 +121,7 @@ class SurveyRewardsCfg(RewardsCfg):
 
 @configclass
 class SurveyTerminationsCfg:
-    """Crash terminations only; the survey is never cut by a time limit."""
+    """Ends on a crash or 5 s after the end of the path, but not on a time limit."""
 
     time_out = None
     crash = DoneTerm(func=base_mdp.root_height_below_minimum, params={"minimum_height": -5.0})
@@ -169,15 +135,10 @@ class SurveyTerminationsCfg:
     )
 
 
-##
-# Environment
-##
-
-
 def overview_camera(
     area_cfg: TerrainGeneratorCfg = SURVEY_TERRAIN_CFG,
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """High oblique camera (eye, lookat) that frames the whole survey area."""
+    """Eye and look-at point of a camera that shows the whole survey area from above and the side."""
     area = terrain_area(area_cfg)
     cx, cy = area.center
     size = max(area.width, area.height)
@@ -186,7 +147,7 @@ def overview_camera(
 
 @configclass
 class SurveyEnvCfg(NoObstacleEnvCfg):
-    """Survey mission; see the module docstring."""
+    """Survey flight. The parent sets the robot, 100 Hz physics and a 10 Hz policy."""
 
     scene: SurveySceneCfg = SurveySceneCfg(num_envs=1, env_spacing=2.0)
     observations: SurveyObservationsCfg = SurveyObservationsCfg()
@@ -196,13 +157,11 @@ class SurveyEnvCfg(NoObstacleEnvCfg):
     terminations: SurveyTerminationsCfg = SurveyTerminationsCfg()
 
     def __post_init__(self):
-        # parent: decimation 10, sim dt 0.01 s (policy at 10 Hz), PhysX, ARL-Robot-1 with thruster dt = sim dt
         super().__post_init__()
         self.episode_length_s = 3600.0
         self.sim.physics = DronePhysicsCfg()
-        # spawn high above the terrain; the reset event moves the drone to its path start
+        # spawned high above the terrain, then moved to the start of the path by the reset
         self.scene.robot.init_state = replace(self.scene.robot.init_state, pos=(0.0, 0.0, 20.0))
         self.scene.contact_forces.update_period = self.sim.dt
-        # camera hint for --viz kit and for video capture
         eye, lookat = overview_camera()
         self.sim.default_visualizer_cfg = VisualizerCfg(eye=eye, lookat=lookat)

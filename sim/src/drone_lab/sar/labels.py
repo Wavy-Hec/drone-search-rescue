@@ -1,11 +1,7 @@
-"""Instance segmentation -> objects, classes and 2D boxes (numpy only).
+"""Read the camera's instance segmentation: which object and class each pixel shows. Needs only numpy.
 
-The SAR camera returns ``instance_segmentation`` (Replicator's ``instance_segmentation_fast``) as raw int32 ids plus
-``camera.data.info["instance_segmentation"]`` with ``idToLabels`` (id -> prim path of the labelled object) and
-``idToSemantics`` (id -> {"class": "<label>"}); ids 0 / 1 are BACKGROUND / UNLABELLED (terrain, trees, drone).
-Every object of the site lives at ``<site>/objects/<name>/...``, so the prim path tells which object a pixel
-belongs to; the class comes from the semantics (callers cross-check it against the ground truth). The helpers also
-accept per-mesh id maps (several ids per object are merged by object name).
+``info`` is the camera's ``data.info["instance_segmentation"]``: ``idToLabels`` maps the ids in the image to prim paths,
+``idToSemantics`` to ``{"class": ...}``. Terrain, trees and the drone have no class.
 """
 
 from __future__ import annotations
@@ -15,25 +11,33 @@ from dataclasses import dataclass
 import numpy as np
 
 from .assets import CLASS_IDS, SEMANTIC_TYPE
-from .scenario import OBJECTS_SUBPATH
+from .placement import OBJECTS_SUBPATH
+
+CLASS_COLORS = {  # RGB
+    "person": (230, 25, 75),
+    "vehicle": (245, 130, 48),
+    "crate": (255, 225, 25),
+    "barrel": (60, 180, 75),
+    "pallet": (145, 30, 180),
+    "cone": (70, 240, 240),
+    "landing_pad": (0, 130, 200),
+}
+
+_NO_CLASS = ("BACKGROUND", "UNLABELLED", "UNLABELED")  # what Replicator calls pixels without a label
 
 
 @dataclass
 class InstanceBox:
-    """One labelled object visible in a frame."""
+    """One labelled object in an image."""
 
-    name: str
-    """Object name (``person_03``) or the prim path when the pixel is not part of the site."""
-    label: str | None
-    """Class from the segmentation semantics (None when unlabeled)."""
-    class_id: int | None
-    bbox_xyxy: tuple[int, int, int, int]
-    """Pixel box (x_min, y_min, x_max, y_max), inclusive."""
+    name: str  # "person_03", or the prim path of something that is not part of the site
+    label: str
+    class_id: int | None  # None for a label that is not one of our classes
+    bbox_xyxy: tuple[int, int, int, int]  # x_min, y_min, x_max, y_max [px], inclusive
     pixels: int
     ids: tuple[int, ...]
 
     def to_dict(self) -> dict:
-        """JSON-ready fields (``label`` is stored as ``class``)."""
         return {
             "name": self.name,
             "class": self.label,
@@ -44,123 +48,63 @@ class InstanceBox:
         }
 
 
-def _norm_map(m) -> dict[int, object]:
-    if not m:
-        return {}
-    out = {}
-    for k, v in dict(m).items():
-        try:
-            out[int(k)] = v
-        except (TypeError, ValueError):
-            continue
-    return out
-
-
-PSEUDO_LABELS = ("BACKGROUND", "UNLABELLED", "UNLABELED")
-"""Replicator's pseudo classes of unlabelled pixels (ids 0 and 1 of ``instance_segmentation``)."""
-
-
-def semantic_label(sem: dict | str | None) -> str | None:
-    """``class`` label from one ``idToSemantics`` entry (dict, or a "class: x" string)."""
-    if sem is None:
+def semantic_label(semantics: dict | str | None) -> str | None:
+    """The class in an entry of ``idToSemantics``, given as ``{"class": "cone"}`` or ``"class: cone"``."""
+    if isinstance(semantics, dict):
+        semantics = semantics.get(SEMANTIC_TYPE)
+    if semantics is None:
         return None
-    if isinstance(sem, dict):
-        val = sem.get(SEMANTIC_TYPE)
-        if val is None:
-            return None
-        val = str(val)
-    else:
-        val = str(sem)
-        if ":" in val:
-            val = val.split(":", 1)[1]
-    labels = [s.strip() for s in val.split(",") if s.strip() and s.strip().upper() not in PSEUDO_LABELS]
-    return labels[0] if len(labels) == 1 else (",".join(labels) if labels else None)
+    labels = [s.strip() for s in str(semantics).split(":", 1)[-1].split(",")]
+    return ",".join(s for s in labels if s and s.upper() not in _NO_CLASS) or None
 
 
 def object_name_from_path(prim_path: str, site_prim_path: str = "/World/sar") -> str | None:
-    """``/World/sar/objects/person_03/Root/...`` -> ``person_03`` (None for prims outside the site)."""
+    """``person_03`` for ``/World/sar/objects/person_03/Root/...``, None for prims outside the site."""
     prefix = f"{site_prim_path}/{OBJECTS_SUBPATH}/"
-    if not isinstance(prim_path, str) or not prim_path.startswith(prefix):
-        return None
-    return prim_path[len(prefix) :].split("/", 1)[0]
+    return prim_path[len(prefix) :].split("/", 1)[0] if prim_path.startswith(prefix) else None
+
+
+def _labels_by_id(info: dict | None) -> dict[int, str]:
+    labels = {int(i): semantic_label(s) for i, s in ((info or {}).get("idToSemantics") or {}).items()}
+    return {i: label for i, label in labels.items() if label is not None}
 
 
 def instance_boxes(
     seg: np.ndarray, info: dict | None, site_prim_path: str = "/World/sar", min_pixels: int = 1
 ) -> list[InstanceBox]:
-    """Group segmentation ids by object and return one box per object (largest first).
-
-    Args:
-        seg: (H, W) or (H, W, 1) integer ids.
-        info: The camera's info dict for this data type (``idToLabels``, ``idToSemantics``).
-        site_prim_path: Site root used to map prim paths to object names.
-        min_pixels: Drop objects with fewer visible pixels.
-    """
-    seg = np.asarray(seg).reshape(np.asarray(seg).shape[:2])
-    info = info or {}
-    id_to_path = _norm_map(info.get("idToLabels"))
-    id_to_sem = _norm_map(info.get("idToSemantics") or info.get("idToSemantic"))
-    groups: dict[str, list[int]] = {}
-    labels: dict[str, str | None] = {}
+    """The objects in an id image (H, W) or (H, W, 1), largest first."""
+    seg = seg.reshape(seg.shape[:2])
+    label_of = _labels_by_id(info)
+    paths = {int(i): str(path) for i, path in ((info or {}).get("idToLabels") or {}).items()}
+    ids_of: dict[str, list[int]] = {}  # an object can have several ids, one per mesh
     for i in np.unique(seg).tolist():
-        path = id_to_path.get(int(i))
-        label = semantic_label(id_to_sem.get(int(i)))
-        if label is None:
-            continue
-        name = object_name_from_path(str(path), site_prim_path) or str(path)
-        groups.setdefault(name, []).append(int(i))
-        labels[name] = labels.get(name) or label
+        if i in label_of:
+            path = paths.get(i, "unknown")
+            ids_of.setdefault(object_name_from_path(path, site_prim_path) or path, []).append(i)
     boxes = []
-    for name, ids in groups.items():
-        mask = np.isin(seg, ids)
-        n = int(mask.sum())
-        if n < min_pixels:
+    for name, ids in ids_of.items():
+        ys, xs = np.nonzero(np.isin(seg, ids))
+        if len(xs) < min_pixels:
             continue
-        ys, xs = np.nonzero(mask)
-        label = labels[name]
-        boxes.append(
-            InstanceBox(
-                name=name,
-                label=label,
-                class_id=CLASS_IDS.get(label),
-                bbox_xyxy=(int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())),
-                pixels=n,
-                ids=tuple(ids),
-            )
-        )
-    boxes.sort(key=lambda b: -b.pixels)
-    return boxes
+        label = label_of[ids[0]]
+        bbox = (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
+        boxes.append(InstanceBox(name, label, CLASS_IDS.get(label), bbox, len(xs), tuple(ids)))
+    return sorted(boxes, key=lambda b: -b.pixels)
 
 
 def class_map(seg: np.ndarray, info: dict | None) -> np.ndarray:
-    """(H, W) int map of class ids (-1 for unlabeled / background)."""
-    seg = np.asarray(seg).reshape(np.asarray(seg).shape[:2])
+    """(H, W) image of class ids, -1 where there is none."""
+    seg = seg.reshape(seg.shape[:2])
     out = np.full(seg.shape, -1, dtype=np.int16)
-    info = info or {}
-    id_to_sem = _norm_map(info.get("idToSemantics") or info.get("idToSemantic"))
-    for i in np.unique(seg).tolist():
-        cid = CLASS_IDS.get(semantic_label(id_to_sem.get(int(i))))
-        if cid is not None:
-            out[seg == i] = cid
+    for i, label in _labels_by_id(info).items():
+        if label in CLASS_IDS:
+            out[seg == i] = CLASS_IDS[label]
     return out
 
 
-CLASS_COLORS = {
-    "person": (230, 25, 75),
-    "vehicle": (245, 130, 48),
-    "crate": (255, 225, 25),
-    "barrel": (60, 180, 75),
-    "pallet": (145, 30, 180),
-    "cone": (70, 240, 240),
-    "landing_pad": (0, 130, 200),
-}
-"""Display colour (RGB 0-255) per class, shared by the preview figures."""
-
-
-def colorize_classes(cmap: np.ndarray, background: tuple[int, int, int] = (30, 30, 30)) -> np.ndarray:
-    """RGB image of a :func:`class_map`."""
-    out = np.empty((*cmap.shape, 3), dtype=np.uint8)
-    out[:] = background
-    for name, cid in CLASS_IDS.items():
-        out[cmap == cid] = CLASS_COLORS.get(name, (255, 255, 255))
+def colorize_classes(classes: np.ndarray) -> np.ndarray:
+    """RGB picture of a :func:`class_map`."""
+    out = np.full((*classes.shape, 3), 30, dtype=np.uint8)
+    for name, class_id in CLASS_IDS.items():
+        out[classes == class_id] = CLASS_COLORS[name]
     return out

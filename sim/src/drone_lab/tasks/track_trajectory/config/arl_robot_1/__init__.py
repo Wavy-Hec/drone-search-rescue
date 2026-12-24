@@ -1,12 +1,6 @@
-"""Trajectory tracking for the ARL-Robot-1 quadrotor."""
+"""Trajectory tracking with the ARL-Robot-1 quadrotor."""
 
 import gymnasium as gym
-
-from . import agents
-
-##
-# Register Gym environments.
-##
 
 gym.register(
     id="DroneLab-TrackTrajectory-ARL-Robot-1-v0",
@@ -15,6 +9,6 @@ gym.register(
     kwargs={
         "env_cfg_entry_point": f"{__name__}.track_trajectory_env_cfg:TrackTrajectoryEnvCfg",
         "default_agent": "rsl_rl",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:TrackTrajectoryPPORunnerCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:TrackTrajectoryPPORunnerCfg",
     },
 )

@@ -1,1 +1,1 @@
-"""Robot-specific configurations of the trajectory-tracking task."""
+"""Trajectory tracking, per robot."""

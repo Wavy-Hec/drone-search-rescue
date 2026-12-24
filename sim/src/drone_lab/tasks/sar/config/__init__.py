@@ -1,1 +1,1 @@
-"""Robot-specific configurations of the SAR task."""
+"""Search and rescue, per robot."""

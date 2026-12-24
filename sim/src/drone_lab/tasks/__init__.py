@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Task registrations for the project."""
+"""Importing this package registers all tasks."""
 
 from isaaclab_tasks.utils import import_packages
 

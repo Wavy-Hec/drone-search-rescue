@@ -1,62 +1,41 @@
-"""Rescue finale with the custom quadruped (``quadruped_lab``) on the drone mission's disaster site.
-
-The base is ``quadruped_lab``'s ``CustomQuadRoughEnvCfg`` (task ``Isaac-Velocity-Rough-Custom-Quad-v0``): same robot
-(``robot.usd``, DC motors), actions (joint position, scale 0.25), policy observations (base velocities, projected
-gravity, velocity command, joint state, last action, 187-ray height scan from the trunk = 235 values), command ranges,
-decimation 4 x 5 ms. :func:`~drone_lab.tasks.rescue.rescue_env_cfg.apply_rescue_task` swaps in the survey terrain
-dressed as the SAR site (seed 0, the mission's demo site), the path-following command and deterministic events.
-
-Physics is Isaac Sim PhysX only, the backend of the drone mission, with the two execution settings under which the
-converted 2.x checkpoint walks as it did in Isaac Lab 2.3.2 (``quadruped/PORT_NOTES.md``, section 5):
-
-* ``sim.use_newton_actuators = False``: the legacy actuator path feeds the DC-motor PD fresh joint positions;
-* ``enable_external_forces_every_iteration = False``: the 2.3.2 TGS setting.
-"""
+"""The custom quadruped on the disaster site of the drone mission, with its policy converted from Isaac Lab 2.x."""
 
 from __future__ import annotations
 
-from quadruped_lab.tasks.locomotion.config.custom_quad.rough_env_cfg import CustomQuadRoughEnvCfg
-
+from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.utils import configclass
 from isaaclab_physx.physics import PhysxCfg
-
 from isaaclab_tasks.utils import PresetCfg
 
 from drone_lab.tasks.rescue.rescue_env_cfg import apply_rescue_task
-
-SITE_SEED = 0
-"""SAR site seed of the drone mission's demo site (``env.scene.sar_site.spawn.seed=<n>`` picks another one)."""
-
-PARITY_PHYSX_CFG = PhysxCfg(gpu_max_rigid_patch_count=10 * 2**15, enable_external_forces_every_iteration=False)
-"""Isaac Sim PhysX as in the velocity base task, with the TGS setting of Isaac Lab 2.3.2."""
+from quadruped_lab.tasks.locomotion.config.custom_quad.rough_env_cfg import CustomQuadRoughEnvCfg
 
 
 @configclass
 class RescuePhysicsCfg(PresetCfg):
-    """Isaac Sim PhysX is the only physics preset: ``physics=isaacsim_physx`` resolves, Newton or ``physx`` do not."""
+    """Isaac Sim PhysX only, the engine of the drone mission."""
 
-    isaacsim_physx = PARITY_PHYSX_CFG
-    default = PARITY_PHYSX_CFG
+    # external forces as in Isaac Lab 2.3.2, where the policy was trained
+    isaacsim_physx = PhysxCfg(gpu_max_rigid_patch_count=10 * 2**15, enable_external_forces_every_iteration=False)
+    default = isaacsim_physx
+
+
+def apply_custom_quad_rescue(cfg: CustomQuadRoughEnvCfg, spawn_height_offset: float) -> None:
+    """Turn a velocity task of the custom quadruped into its rescue task on site 0."""
+    apply_rescue_task(cfg, site_seed=0)
+    cfg.sim.physics = RescuePhysicsCfg()
+    cfg.sim.use_newton_actuators = False  # the motor model then sees the current joint positions, as in 2.x
+    cfg.commands.base_velocity.spawn_height_offset = spawn_height_offset
 
 
 @configclass
 class RescueCustomQuadEnvCfg(CustomQuadRoughEnvCfg):
-    """The custom quadruped walks the planned route to a person on the SAR site; see the module docstring."""
+    """Walks on the calves of ``robot.usd``."""
 
     def __post_init__(self):
         super().__post_init__()
-        apply_rescue_task(self, num_envs=1, episode_length_s=300.0, site_seed=SITE_SEED)
-        self.sim.physics = RescuePhysicsCfg()
-        self.sim.use_newton_actuators = False
-        # the training resets drop the robot from its init height (0.719 m) onto the terrain: respawn the same way
-        self.commands.base_velocity.spawn_height_offset = 0.0
+        apply_custom_quad_rescue(self, spawn_height_offset=0.0)  # dropped from 0.719 m, as in training
 
     def play_mode(self) -> None:
-        """``isaaclab play``: only the shared defaults (no corruption, <= 50 envs).
-
-        The velocity base's ``play_mode`` would shrink the terrain grid to 5 x 5 tiles; the survey area must stay
-        exactly as the drone mapped it, so it is skipped on purpose.
-        """
-        from isaaclab.envs import ManagerBasedRLEnvCfg
-
+        """Skips the velocity task's play mode, which would shrink the terrain the drone mapped."""
         ManagerBasedRLEnvCfg.play_mode(self)

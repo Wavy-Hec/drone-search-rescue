@@ -1,33 +1,9 @@
-"""Search-and-rescue mission: flight plan, ground truth for the ground station, obstacle clearance (numpy only).
-
-The mission of ``scripts/sar_mission.py``: take off from the landing pad, fly a lawnmower survey over the site,
-come back and land on the pad, while the ground station (the ``drone_gcs`` project) builds its map live.
-
-Flight plan math (defaults; :func:`survey_geometry` gives the numbers for any setting). The survey flies at
-z = 7.515 m (highest terrain 3.515 m + 4 m clearance), so the downward camera (0.1 m under the body, 640 x 480 px,
-f = 480 px) is h = 7.4 m above the flat ground: its footprint is W h / f = 9.9 m across track by H h / f = 7.4 m
-along track, 1.54 cm per pixel.
-
-* **Line spacing 5 m** (8 lines over 40 m): neighbouring camera swaths overlap by 4.9 m (49 %) over flat ground,
-  and over the highest hilltop (camera 3.9 m above it) the swath is still 5.2 m wide, so the photo map has no
-  gaps. The 5 m wide ray grid of the mapping scanner tiles the area exactly (the outer rays of neighbouring lines
-  meet), and every ray row lies on the 0.25 m map lattice.
-* **Speed 1.5 m/s** for the carrot; the policy flies about 1.25 m/s. At 10 frames/s consecutive frames are 0.13 m
-  apart (98 % forward overlap), so every point stays in view for about 6 s per pass.
-* **Length** 8 x 40 m of lines + 7 half-circle turns (r = 2.5 m) = 375 m, plus about 53 m of take-off, transit,
-  return and landing: about 6 minutes of flight.
-"""
+"""The search flight: waypoints and phases, camera coverage, ground truth for the ground station, clearance."""
 
 from __future__ import annotations
 
-import importlib
-import math
-import os
-import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
-from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -38,71 +14,52 @@ from ..paths import Area, cumulative_length, lawnmower
 if TYPE_CHECKING:
     from .scenario import SceneObject
 
-PHASES: tuple[str, ...] = ("takeoff", "transit", "survey", "return", "descent", "touchdown")
-"""Mission phases in flight order."""
+PHASES = ("takeoff", "transit", "survey", "return", "descent", "touchdown")
+FLIGHT_PHASES = ("transit", "survey", "return")  # away from the pad
 
-FLIGHT_PHASES: tuple[str, ...] = ("transit", "survey", "return")
-"""Phases away from the landing pad (obstacle clearance is measured in these)."""
+HOVER_HEIGHT = 0.5  # start and landing hover above the pad [m]
+TOUCHDOWN_HEIGHT = 0.05  # last waypoint above the pad [m]; the drone touches the pad before it gets there
 
-PILOT_TASKS: dict[str, str] = {
-    # Isaac Lab's built-in hover policy (17 observations) chasing the carrot
+# Gymnasium task for each --pilot of scripts/sar_mission.py. Both policies chase the carrot, a point that moves along
+# the path: Isaac Lab's built-in hover policy, or one trained on DroneLab-TrackTrajectory-ARL-Robot-1-v0.
+PILOT_TASKS = {
     "hover": "DroneLab-SAR-ARL-Robot-1-v0",
-    # a policy trained on DroneLab-TrackTrajectory-ARL-Robot-1-v0 (26 observations) tracking the carrot
     "trajectory": "DroneLab-SAR-Trajectory-ARL-Robot-1-v0",
 }
-"""Gymnasium id of the mission task for each pilot (``--pilot`` of ``scripts/sar_mission.py``)."""
 
 
 @dataclass(frozen=True)
 class MissionPlan:
-    """Waypoints of the whole mission and the arclength ranges of its phases."""
+    """The path of the whole mission. ``s`` is the distance the carrot has travelled along it [m]."""
 
-    waypoints: np.ndarray
-    """(N, 3) path from the start hover above the pad to the touchdown point [m, world]."""
-    phase_ends: tuple[float, ...]
-    """Arclength at which each phase of :data:`PHASES` ends [m]."""
-    speeds: tuple[float, ...]
-    """Carrot speed of each phase [m/s]."""
-    home: tuple[float, float, float]
-    """Centre of the landing pad's top surface [m]."""
-    area: tuple[float, float, float, float]
-    """Survey rectangle (x_min, x_max, y_min, y_max) [m]."""
-    flight_z: float
-    """Survey flight height [m, world]."""
-    spacing: float
-    """Lawnmower line spacing [m]."""
-    survey_waypoints: tuple[int, int]
-    """Index range ``[first, last]`` of the lawnmower waypoints."""
+    waypoints: np.ndarray  # (N, 3) in the world [m]
+    phase_ends: tuple[float, ...]  # s at the end of each phase of PHASES
+    speeds: tuple[float, ...]  # carrot speed in each phase [m/s]
+    home: tuple[float, float, float]  # centre of the landing pad's top [m]
+    area: tuple[float, float, float, float]  # x_min, x_max, y_min, y_max [m]
+    flight_z: float  # height of the survey in the world [m]
+    spacing: float  # distance between the survey lines [m]
+    survey_waypoints: tuple[int, int]  # first and last waypoint of the survey
 
     @property
     def length(self) -> float:
-        """Length of the whole path [m]."""
         return float(self.phase_ends[-1])
 
-    @property
-    def start(self) -> np.ndarray:
-        """Spawn point: the hover above the pad."""
-        return self.waypoints[0].copy()
-
     def phase_index(self, s: float) -> int:
-        """Index into :data:`PHASES` of the phase at carrot arclength ``s``."""
         return min(int(np.searchsorted(self.phase_ends, s, side="right")), len(PHASES) - 1)
 
     def phase(self, s: float) -> str:
-        """Name of the phase at carrot arclength ``s``."""
         return PHASES[self.phase_index(s)]
 
     def speed(self, s: float) -> float:
-        """Carrot speed of the phase at arclength ``s`` [m/s]."""
         return self.speeds[self.phase_index(s)]
 
     def waypoint_index(self, s: float) -> int:
-        """Index of the waypoint the carrot is heading to at arclength ``s``."""
+        """Index of the waypoint the carrot is heading for."""
         cum = cumulative_length(self.waypoints)
         return min(int(np.searchsorted(cum, s + 1e-6, side="left")), len(self.waypoints) - 1)
 
     def to_dict(self) -> dict[str, Any]:
-        """Plan summary for ``mission.json``: home, area, length and the range and speed of every phase."""
         starts = (0.0, *self.phase_ends[:-1])
         return {
             "home": [round(v, 3) for v in self.home],
@@ -129,44 +86,22 @@ def plan_mission(
     climb_speed: float = 1.0,
     descent_speed: float = 0.8,
     touchdown_speed: float = 0.3,
-    hover_height: float = 0.5,
-    touchdown_height: float = 0.05,
-    direction: str = "x",
-    turn: str = "round",
 ) -> MissionPlan:
-    """Take off from the pad, fly a lawnmower over ``area``, come back and land.
-
-    The drone starts hovering ``hover_height`` above the pad (the reset puts it there at rest), climbs straight up to
-    ``flight_z``, flies to the first survey line, covers the area, flies back over the pad, descends to the hover
-    height and then slowly towards ``touchdown_height`` above the pad, which it touches before getting there.
-
-    Args:
-        area: Survey rectangle (x_min, x_max, y_min, y_max) [m].
-        home: Centre of the pad's top surface [m].
-        flight_z: Survey flight height (world z) [m].
-        spacing: Maximum distance between lawnmower lines [m].
-        speed: Carrot speed for transit, survey and return [m/s].
-        climb_speed, descent_speed, touchdown_speed: Vertical carrot speeds [m/s].
-        hover_height: Start and landing hover above the pad [m].
-        touchdown_height: Height of the last waypoint above the pad [m].
-        direction, turn: Lawnmower line direction and turn style (see :func:`drone_lab.paths.lawnmower`).
-    """
+    """Climb from the pad, fly a lawnmower over ``area`` at ``flight_z``, come back and land."""
     hx, hy, hz = (float(v) for v in home)
-    if flight_z <= hz + hover_height:
-        raise ValueError(f"flight_z {flight_z} must be above the hover point {hz + hover_height}")
-    survey = lawnmower(Area(*area), spacing, flight_z, direction=direction, turn=turn)
-    hover = np.array([hx, hy, hz + hover_height])
+    if flight_z <= hz + HOVER_HEIGHT:
+        raise ValueError(f"flight_z {flight_z} must be above the hover point {hz + HOVER_HEIGHT}")
+    survey = lawnmower(Area(*area), spacing, flight_z)
+    hover = np.array([hx, hy, hz + HOVER_HEIGHT])
     top = np.array([hx, hy, float(flight_z)])
-    touchdown = np.array([hx, hy, hz + touchdown_height])
+    touchdown = np.array([hx, hy, hz + TOUCHDOWN_HEIGHT])
     waypoints = np.vstack([hover, top, survey, top, hover, touchdown])
     cum = cumulative_length(waypoints)
     first, last = 2, 1 + len(survey)
-    # phase ends: top of the climb, first survey point, last survey point, back over the pad, hover, touchdown
-    ends = tuple(float(cum[i]) for i in (1, first, last, last + 1, last + 2, last + 3))
     speeds = (climb_speed, speed, speed, speed, descent_speed, touchdown_speed)
     return MissionPlan(
         waypoints=waypoints,
-        phase_ends=ends,
+        phase_ends=tuple(float(cum[i]) for i in (1, first, last, last + 1, last + 2, last + 3)),
         speeds=tuple(float(v) for v in speeds),
         home=(hx, hy, hz),
         area=tuple(float(v) for v in area),
@@ -177,11 +112,7 @@ def plan_mission(
 
 
 def set_terrain_seed(env_cfg: Any, seed: int) -> None:
-    """Build the terrain of a SAR env config from ``seed`` and dress the site on that very terrain.
-
-    The scene's terrain generator gets the seed, and the site spawner is handed the same generator config, so
-    the objects are placed on the terrain that is actually built.
-    """
+    """Build the terrain from ``seed`` and hand the same generator to the site, so the objects stand on it."""
     generator = env_cfg.scene.terrain.terrain_generator
     generator.seed = int(seed)
     env_cfg.scene.sar_site.spawn.terrain_generator = generator
@@ -193,23 +124,19 @@ def survey_geometry(
     speed: float,
     focal_px: float,
     image_size: tuple[int, int],
-    ground_z: float = 0.0,
-    min_clearance: float | None = None,
-    camera_offset: float = 0.1,
-    frame_rate: float = 10.0,
+    min_clearance: float,
 ) -> dict[str, float]:
-    """Camera footprint, ground sample distance and overlaps of a lawnmower survey (flat ground at ``ground_z``).
+    """Footprint, resolution and overlaps of the camera over flat ground at z = 0, at 10 frames per second.
 
-    ``min_clearance`` is the smallest camera height above the terrain (e.g. over the highest hill); the swath there
-    must stay at least ``spacing`` wide for a gap-free photo map. Lines run along the drone's nose, so the image
-    width is across track.
+    ``min_clearance`` is the camera's height above the highest terrain [m]. The strip it sees there (``min_swath_m``)
+    must stay wider than ``spacing``, or the photo map gets gaps. The image width lies across the survey lines.
     """
     w, h = image_size
-    height = flight_z - camera_offset - ground_z
+    height = flight_z - 0.1  # the camera hangs 0.1 m below the body
     gsd = height / focal_px
     across, along = w * gsd, h * gsd
-    step = speed / frame_rate
-    out = {
+    step = speed / 10.0
+    return {
         "camera_height_m": height,
         "gsd_cm_per_px": 100.0 * gsd,
         "footprint_across_m": across,
@@ -219,123 +146,80 @@ def survey_geometry(
         "frame_spacing_m": step,
         "forward_overlap_pct": 100.0 * (1.0 - step / along),
         "seconds_in_view": along / max(speed, 1e-9),
+        "min_swath_m": w * min_clearance / focal_px,
     }
-    if min_clearance is not None:
-        out["min_swath_m"] = w * min_clearance / focal_px
-    return out
 
 
 def gt_objects(objects: Iterable[SceneObject]) -> list[dict[str, Any]]:
-    """Labelled objects of a :class:`~drone_lab.sar.scenario.Scenario` in the ground station's ``GT_OBJECTS`` format.
+    """The labelled objects in the format of the ground station's ``GT_OBJECTS`` message.
 
-    ``pos`` is the footprint centre on the ground, ``top_z`` the top of the object's box. Trees are unlabelled
-    occluders and left out.
+    ``pos`` is the centre on the ground and ``top_z`` the top of the object's box. Trees have no label and are left out.
     """
-    out = []
-    for o in objects:
-        if not o.labeled:
-            continue
-        out.append(
-            {
-                "id": o.name,
-                "class": o.category,
-                "pos": [round(float(o.center[0]), 3), round(float(o.center[1]), 3), round(float(o.ground_z), 3)],
-                "size": [round(2.0 * float(v), 3) for v in o.half_extents],
-                "yaw": round(float(o.yaw), 4),
-                "pose": o.pose,
-                "top_z": round(float(o.aabb_max[2]), 3),
-            }
-        )
-    return out
+    return [
+        {
+            "id": o.name,
+            "class": o.category,
+            "pos": [round(float(o.center[0]), 3), round(float(o.center[1]), 3), round(float(o.ground_z), 3)],
+            "size": [round(2.0 * float(v), 3) for v in o.half_extents],
+            "yaw": round(float(o.yaw), 4),
+            "pose": o.pose,
+            "top_z": round(float(o.aabb_max[2]), 3),
+        }
+        for o in objects
+        if o.labeled
+    ]
 
 
 class ClearanceMonitor:
-    """Closest approach of the drone to the terrain (its own mapping ray hits) and to the site's objects (boxes).
+    """Closest approach of the drone to the terrain (the scanner's ray hits) and to the objects (their boxes).
 
-    Only steps in ``phases`` count: take-off and landing come close to the pad on purpose.
+    Take-off and landing do not count, they come close to the pad on purpose.
     """
 
-    def __init__(
-        self,
-        objects: Iterable[SceneObject],
-        phases: tuple[str, ...] = FLIGHT_PHASES,
-        skip_categories: tuple[str, ...] = ("landing_pad",),
-    ):
-        kept = [o for o in objects if o.category not in skip_categories]
-        self.names = [o.name for o in kept]
-        self.lo = np.array([o.aabb_min for o in kept], dtype=np.float64).reshape(-1, 3)
-        self.hi = np.array([o.aabb_max for o in kept], dtype=np.float64).reshape(-1, 3)
-        self.phases = tuple(phases)
-        self.terrain: dict[str, Any] = {"distance_m": math.inf}
-        self.object: dict[str, Any] = {"distance_m": math.inf}
+    def __init__(self, objects: Iterable[SceneObject]):
+        obstacles = [o for o in objects if o.category != "landing_pad"]
+        self.names = [o.name for o in obstacles]
+        self.lo = np.array([o.aabb_min for o in obstacles], dtype=np.float64).reshape(-1, 3)
+        self.hi = np.array([o.aabb_max for o in obstacles], dtype=np.float64).reshape(-1, 3)
+        self.terrain: dict[str, Any] = {"distance_m": np.inf}
+        self.object: dict[str, Any] = {"distance_m": np.inf}
 
     def update(self, t: float, pos: ArrayLike, phase: str, hits: ArrayLike | None = None) -> None:
-        """Record one step: drone position ``pos`` (3,), mission ``phase`` and the scanner's ray hits (N, 3)."""
-        if phase not in self.phases:
+        """Record the drone at ``pos`` (3,) with the ray hits (N, 3) of the same step, inf where a ray missed."""
+        if phase not in FLIGHT_PHASES:
             return
-        p = np.asarray(pos, dtype=np.float64).reshape(3)
+        p = np.array(pos, dtype=np.float64)
         if hits is not None:
-            h = np.asarray(hits, dtype=np.float64).reshape(-1, 3)
+            h = np.asarray(hits, dtype=np.float64)
             h = h[np.isfinite(h).all(axis=1)]
             if len(h):
-                d = np.linalg.norm(h - p, axis=1)
-                i = int(np.argmin(d))
-                if d[i] < self.terrain["distance_m"]:
-                    self.terrain = {"distance_m": float(d[i]), "t": float(t), "drone": p.tolist()}
-        if len(self.lo):
-            gap = np.maximum(np.maximum(self.lo - p, 0.0), p - self.hi)
-            d = np.linalg.norm(gap, axis=1)
-            i = int(np.argmin(d))
-            if d[i] < self.object["distance_m"]:
-                self.object = {"distance_m": float(d[i]), "t": float(t), "drone": p.tolist(), "name": self.names[i]}
+                d = float(np.linalg.norm(h - p, axis=1).min())
+                if d < self.terrain["distance_m"]:
+                    self.terrain = {"distance_m": d, "t": float(t), "drone": p}
+        if not self.names:
+            return
+        gaps = np.linalg.norm(np.maximum(np.maximum(self.lo - p, 0.0), p - self.hi), axis=1)
+        i = int(np.argmin(gaps))
+        if gaps[i] < self.object["distance_m"]:
+            self.object = {"distance_m": float(gaps[i]), "t": float(t), "drone": p, "name": self.names[i]}
 
     def summary(self) -> dict[str, Any]:
-        """Closest approaches for ``mission.json`` (rounded; None where nothing was measured)."""
-
-        def clean(d: dict) -> dict:
-            out = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in d.items()}
-            if "drone" in out:
-                out["drone"] = [round(v, 3) for v in out["drone"]]
-            if not math.isfinite(d["distance_m"]):
-                out["distance_m"] = None
-            return out
-
-        terrain, obj = clean(self.terrain), clean(self.object)
-        ds = [d["distance_m"] for d in (terrain, obj) if d["distance_m"] is not None]
-        return {"closest_m": min(ds) if ds else None, "terrain": terrain, "objects": obj, "phases": list(self.phases)}
+        """Closest approaches for ``mission.json``; a distance is None where nothing was measured."""
+        terrain, obj = _rounded(self.terrain), _rounded(self.object)
+        measured = [d["distance_m"] for d in (terrain, obj) if d["distance_m"] is not None]
+        return {
+            "closest_m": min(measured, default=None),
+            "terrain": terrain,
+            "objects": obj,
+            "phases": list(FLIGHT_PHASES),
+        }
 
 
-def import_drone_gcs(root: str | Path | None = None) -> ModuleType:
-    """Import the ground station's ``drone_gcs`` package (its sender side needs only numpy).
-
-    Search order: an installed ``drone_gcs``, then ``root``, ``$DRONE_GCS_ROOT``, and the ground-station repository
-    next to this one (``drone_gcs`` or ``gcs``).
-    """
-    candidates = [Path(p).expanduser() for p in (root, os.environ.get("DRONE_GCS_ROOT")) if p]
-    if not candidates:
-        try:
-            return importlib.import_module("drone_gcs")
-        except ImportError:
-            pass
-    repo_parent = Path(__file__).resolve().parents[4]
-    candidates += [repo_parent / "drone_gcs", repo_parent / "gcs"]
-    for path in candidates:
-        if (path / "drone_gcs" / "link.py").is_file():
-            if str(path) not in sys.path:
-                sys.path.insert(0, str(path))
-            return importlib.import_module("drone_gcs")
-    raise ImportError(f"drone_gcs not found (looked in {', '.join(map(str, candidates))}); set DRONE_GCS_ROOT")
-
-
-__all__ = [
-    "FLIGHT_PHASES",
-    "PHASES",
-    "PILOT_TASKS",
-    "ClearanceMonitor",
-    "MissionPlan",
-    "gt_objects",
-    "import_drone_gcs",
-    "plan_mission",
-    "set_terrain_seed",
-    "survey_geometry",
-]
+def _rounded(approach: dict[str, Any]) -> dict[str, Any]:
+    if "t" not in approach:
+        return {"distance_m": None}
+    return approach | {
+        "distance_m": round(approach["distance_m"], 3),
+        "t": round(approach["t"], 3),
+        "drone": [round(float(v), 3) for v in approach["drone"]],
+    }
