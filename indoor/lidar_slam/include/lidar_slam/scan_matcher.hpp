@@ -24,34 +24,29 @@ struct MatchResult {
     kRefused     ///< it contradicts the map, or is too small to tell
   };
   Verdict verdict = Verdict::kRefused;
-  Pose pose;  ///< the robot in the map frame: corrected if the scan fits, else the prediction. So is `covariance`
-  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();  ///< of `pose`: x, y [m], yaw [rad]
-  double overlap = 0.0;                                  ///< share of the points on known ground near a wall
+  Pose pose;  ///< of the robot on the map: corrected if the scan fits, else the prediction
+  /// Of `pose`, in x, y [m] and yaw [rad]. The errors of the map itself are not in it.
+  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+  double overlap = 0.0;  ///< share of the points on known ground that lie near a wall
 };
 
-/// Match a scan against the map.
+/// Find the pose at which the points of a scan, given in the robot's frame, lie on the walls of the map.
 ///
-/// At the right pose the points of the scan lie on the walls of the map. The best pose x = (x, y, yaw) minimises
+/// The best pose x = (x, y, yaw) minimises
 ///
 ///     cost(x) = mean over the points of rho(d) / scan_error^2                     do the points lie on walls?
 ///             + (x - prediction)^T prediction_covariance^-1 (x - prediction)      is it where the odometry says?
 ///
-/// d is the distance of a point to its nearest wall, and rho(d) = 2 k^2 (1 - exp(-d^2 / (2 k^2))), with k the kernel,
-/// is a robust square: d^2 for a point next to a wall, but never more than 2 k^2 for one that hit something new.
+/// d is the distance of a point to its nearest wall, and rho(d) = 2 k^2 (1 - exp(-d^2 / (2 k^2))) with the kernel k:
+/// like d^2 next to a wall, but never more than 2 k^2, so that a point on something new cannot pull the scan away. The
+/// second line decides where the scan says nothing. In a bare corridor every position along it fits equally well.
 ///
-/// The second line matters where the scan says nothing. In a bare corridor every position along it fits equally
-/// well: there the odometry decides, while the walls still fix the side and the heading.
-///
-/// Point-to-line ICP finds the minimum: from the prediction on, take the nearest wall of every point, move the pose so
+/// Point-to-line ICP finds the minimum. From the prediction on, take the nearest wall of every point, move the pose so
 /// that the points come to lie on those walls (one Gauss-Newton step), and repeat until it stands still. The distance
-/// is measured at right angles to the wall, so the points may slide along it; at corners and on small things it is
-/// measured to the nearest spot. Where so little wall has been seen that it could be either, the points are left out.
-/// This finds the way from about 20 cm and 0.2 rad off; from farther it may not.
+/// is measured at right angles to the wall, so the points may slide along it. This finds the way from about 20 cm and
+/// 0.2 rad off; from farther it may not.
 ///
-/// The covariance is that of the pose on the map as it is drawn. The errors of the map itself are not in it.
-///
-/// @param points the hits of the scan, in the robot's frame
-/// @param prediction_covariance of (x, y, yaw); positive definite
+/// `prediction_covariance` is that of (x, y, yaw), and must be positive definite.
 MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, const Pose& prediction,
                   const Eigen::Matrix3d& prediction_covariance, const MatcherConfig& config = {});
 

@@ -5,7 +5,7 @@
 
 namespace lidar_slam {
 
-Slam::Slam(const SlamConfig& config) : config_(config), covariance_(Eigen::Matrix3d::Zero()) {
+Slam::Slam(const SlamConfig& config) : config_(config) {
   if (!(config.resolution > 0.0) || !(config.map_size >= config.resolution)) {
     throw std::invalid_argument("Slam: resolution must be positive, and map_size at least as large");
   }

@@ -2,9 +2,8 @@
 //
 //   ros2 run lidar_slam play_log --ros-args -p log:=floor_100.log -p rate:=3.0 -p trajectory:=mine.tum
 //
-// Out: /clock, `scan`, tf odom -> base_link and base_link -> laser. In: tf map -> odom, from any SLAM. So the same log
-// can be given to this package's node and to slam_toolbox, and the two trajectories compared. Run the SLAM with
-// use_sim_time.
+// Out: /clock, `scan`, tf odom -> base_link and base_link -> laser. In: tf map -> odom, from any SLAM that runs with
+// use_sim_time, so this package's node and slam_toolbox can be compared on the same log.
 
 #include <tf2/exceptions.h>
 #include <tf2/utils.h>
@@ -16,7 +15,6 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
-#include <fstream>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
@@ -32,6 +30,7 @@ namespace {
 
 using lidar_slam::LaserLog;
 using lidar_slam::Pose;
+using lidar_slam::TrajectoryFile;
 
 geometry_msgs::msg::TransformStamped transform(const rclcpp::Time& stamp, const std::string& parent,
                                                const std::string& child, const Pose& pose) {
@@ -57,41 +56,34 @@ class LogPlayer : public rclcpp::Node {
         broadcaster_(this),
         static_broadcaster_(this) {
     if (!(rate_ > 0.0)) throw std::invalid_argument("rate must be positive");
-    const std::string trajectory = declare_parameter<std::string>("trajectory", "");
-    if (!trajectory.empty()) {
-      trajectory_.open(trajectory);
-      if (!trajectory_) throw std::runtime_error("cannot write " + trajectory);
-      trajectory_.setf(std::ios::fixed);
-      trajectory_.precision(6);
-    }
+    trajectory_ = TrajectoryFile(declare_parameter<std::string>("trajectory", ""));
     clock_publisher_ = create_publisher<rosgraph_msgs::msg::Clock>("/clock", rclcpp::ClockQoS());
     scan_publisher_ = create_publisher<sensor_msgs::msg::LaserScan>("scan", rclcpp::SensorDataQoS());
   }
 
   void play() {
     wait_for_a_listener();
-    LaserLog::Record now, last;
-    bool started = false;
-    std::size_t scans = 0;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point begin;
     double first = 0.0;
-    std::chrono::steady_clock::time_point begin;
-    while (rclcpp::ok() && log_.next(now)) {
-      if (!started) {
-        first = now.time;
-        begin = std::chrono::steady_clock::now();
+    std::size_t scans = 0;
+    LaserLog::Record scan, last;
+    while (rclcpp::ok() && log_.next(scan)) {
+      if (scans == 0) {
+        begin = Clock::now();
+        first = scan.time;
         static_broadcaster_.sendTransform(
-            transform(stamp(now.time), "base_link", "laser", {log_.sensor.x(), log_.sensor.y(), 0.0}));
+            transform(stamp(first), "base_link", "laser", {log_.sensor.x(), log_.sensor.y(), 0.0}));
       }
-      std::this_thread::sleep_until(begin + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                                std::chrono::duration<double>((now.time - first) / rate_)));
-      if (started) note(last);  // with what the SLAM knows by the time of the next scan
-      publish(now);
-      std::swap(last, now);
-      started = true;
+      const std::chrono::duration<double> since_begin((scan.time - first) / rate_);
+      std::this_thread::sleep_until(begin + std::chrono::duration_cast<Clock::duration>(since_begin));
+      if (scans > 0) note(last);  // with what the SLAM knows by the time of the next scan
+      publish(scan);
+      std::swap(last, scan);
       ++scans;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    if (started) note(last);
+    if (scans > 0) note(last);
     RCLCPP_INFO(get_logger(), "%zu scans played, %zu of them with a pose on the map", scans, noted_);
   }
 
@@ -135,11 +127,8 @@ class LogPlayer : public rclcpp::Node {
   void note(const LaserLog::Record& record) {
     try {
       const auto t = tf_.lookupTransform("map", "odom", tf2::TimePointZero).transform;
-      const Pose pose = Pose{t.translation.x, t.translation.y, tf2::getYaw(t.rotation)} * record.odometry;
-      if (trajectory_.is_open()) {
-        trajectory_ << record.time << ' ' << pose.x << ' ' << pose.y << " 0 0 0 " << std::sin(0.5 * pose.yaw) << ' '
-                    << std::cos(0.5 * pose.yaw) << '\n';
-      }
+      const Pose correction{t.translation.x, t.translation.y, tf2::getYaw(t.rotation)};
+      trajectory_.add(record.time, correction * record.odometry);
       ++noted_;
     } catch (const tf2::TransformException&) {
       // no map yet
@@ -148,7 +137,7 @@ class LogPlayer : public rclcpp::Node {
 
   LaserLog log_;
   double rate_;
-  std::ofstream trajectory_;
+  TrajectoryFile trajectory_;
   std::size_t noted_ = 0;
   tf2_ros::Buffer tf_;
   tf2_ros::TransformListener listener_;  // has its own thread, so this node needs no spin()

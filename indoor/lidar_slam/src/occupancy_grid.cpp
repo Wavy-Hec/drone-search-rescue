@@ -30,6 +30,21 @@ Point OccupancyGrid::centre_of(const Cell& c) const {
 
 bool OccupancyGrid::known(const Cell& c) const { return !std::isnan(log_odds_[index(c)]); }
 
+void OccupancyGrid::insert(const Point& sensor, const std::vector<Point>& hits) {
+  ++scan_;
+  // the hits first: observe() then keeps the rays that pass through those cells from changing them again
+  for (const Point& hit : hits) {
+    const Cell c = cell_at(hit);
+    if (!contains(c)) continue;
+    observe(c, kHit);
+    Hits& h = hits_[index(c)];
+    ++h.count;
+    h.mean_offset += ((hit - centre_of(c)).cast<float>() - h.mean_offset) / static_cast<float>(h.count);
+  }
+  const Cell start = cell_at(sensor);
+  for (const Point& hit : hits) observe_ray(start, cell_at(hit));
+}
+
 void OccupancyGrid::observe(const Cell& c, float evidence) {
   if (!contains(c)) return;
   const std::size_t i = index(c);
@@ -40,38 +55,23 @@ void OccupancyGrid::observe(const Cell& c, float evidence) {
   if (!(log_odds_[i] > 0.0F)) hits_[i] = {};  // no wall (any more): forget where it was
 }
 
-void OccupancyGrid::insert(const Point& sensor, const std::vector<Point>& hits) {
-  ++scan_;
-  // the hits first: observe() then keeps the rays that pass through those cells from changing them again
-  for (const Point& hit : hits) {
-    const Cell c = cell_at(hit);
-    observe(c, kHit);
-    if (!contains(c)) continue;
-    Hits& h = hits_[index(c)];
-    ++h.count;
-    h.mean_offset += ((hit - centre_of(c)).cast<float>() - h.mean_offset) / static_cast<float>(h.count);
-  }
-
-  const Cell start = cell_at(sensor);
-  for (const Point& hit : hits) {
-    // Bresenham's line from the sensor's cell to the hit's: step along the longer axis, and along the other one
-    // whenever the accumulated error says the line has moved into the next row
-    const Cell end = cell_at(hit);
-    const int dx = std::abs(end.x - start.x), dy = -std::abs(end.y - start.y);
-    const int step_x = start.x < end.x ? 1 : -1, step_y = start.y < end.y ? 1 : -1;
-    int error = dx + dy;
-    Cell c = start;
-    while (c.x != end.x || c.y != end.y) {
-      observe(c, kMiss);
-      const int twice = 2 * error;
-      if (twice >= dy) {
-        error += dy;
-        c.x += step_x;
-      }
-      if (twice <= dx) {
-        error += dx;
-        c.y += step_y;
-      }
+void OccupancyGrid::observe_ray(const Cell& start, const Cell& end) {
+  // Bresenham's line: step along the longer axis, and along the other one whenever the accumulated error says that the
+  // line has moved into the next row
+  const int dx = std::abs(end.x - start.x), dy = -std::abs(end.y - start.y);
+  const int step_x = start.x < end.x ? 1 : -1, step_y = start.y < end.y ? 1 : -1;
+  int error = dx + dy;
+  Cell c = start;
+  while (c.x != end.x || c.y != end.y) {
+    observe(c, kMiss);
+    const int twice = 2 * error;
+    if (twice >= dy) {
+      error += dy;
+      c.x += step_x;
+    }
+    if (twice <= dx) {
+      error += dx;
+      c.y += step_y;
     }
   }
 }

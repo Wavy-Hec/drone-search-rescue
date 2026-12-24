@@ -24,9 +24,8 @@ namespace lidar_slam {
 /// In:   `scan` (sensor_msgs/LaserScan), and from tf the odometry (odom -> base_link) and the mount of the laser.
 /// Out:  tf map -> odom, `map` (nav_msgs/OccupancyGrid, latched) and `pose` (with its covariance).
 ///
-/// The node does not publish map -> base_link itself: in tf every frame has one parent, and the odometry is that of
-/// base_link already. It publishes the correction map -> odom instead (REP 105): the odometry stays smooth, and this
-/// one transform jumps when the SLAM corrects it.
+/// In tf every frame has one parent, and base_link has the odometry already. So the node publishes the correction
+/// map -> odom instead of map -> base_link (REP 105): the odometry stays smooth, and only this transform jumps.
 ///
 /// The parameters are read once, at the start. One that makes no sense stops the node there with an exception.
 class LidarSlamNode : public rclcpp::Node {
@@ -35,8 +34,11 @@ class LidarSlamNode : public rclcpp::Node {
 
  private:
   void on_scan(const sensor_msgs::msg::LaserScan::ConstSharedPtr& message);
-  /// Whether to take a scan: no when a later one has been taken already. Starts a new map when the clock was reset.
+  /// Whether to take a scan: not when a later one has been taken already. Starts a new map when the clock was reset.
   bool in_order(const rclcpp::Time& stamp);
+  /// Publish map -> odom so that map -> odom -> base_link comes out at `pose`.
+  void publish_correction(const rclcpp::Time& stamp, const Pose& pose, const Pose& odometry);
+  void publish_pose(const rclcpp::Time& stamp, const Pose& pose);
   void publish_map();
 
   SlamConfig config_;

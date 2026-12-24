@@ -1,12 +1,11 @@
 // Run the SLAM on a recorded laser log, without ROS: as fast as it goes, and the same result every time.
 //
 //   run_log LOG [--trajectory OUT.tum] [--map OUT.pgm]
-//
-// The log is the one of indoor/scripts/make_lidar_log.py. The trajectory is written as `t x y z qx qy qz qw`.
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <fstream>
@@ -24,6 +23,7 @@ using lidar_slam::LaserLog;
 using lidar_slam::Point;
 using lidar_slam::Pose;
 using lidar_slam::Scan;
+using lidar_slam::TrajectoryFile;
 
 Scan scan_of(const LaserLog& log, const std::vector<double>& ranges) {
   Scan scan;
@@ -36,16 +36,20 @@ Scan scan_of(const LaserLog& log, const std::vector<double>& ranges) {
   return scan;
 }
 
-/// The map as an image: walls black, free white, unknown grey.
+/// The grey of a cell in the image of the map: walls black, free ground white, unknown in between.
+char grey_of(std::int8_t cell) {
+  if (cell < 0) return static_cast<char>(205);
+  return static_cast<char>(cell == 0 ? 254 : 0);
+}
+
 void write_pgm(const lidar_slam::OccupancyGrid& map, const std::string& path) {
   const std::vector<std::int8_t> cells = map.to_message();
   std::ofstream out(path, std::ios::binary);
   out << "P5\n" << map.width() << ' ' << map.height() << "\n255\n";
   for (int y = map.height() - 1; y >= 0; --y) {  // an image starts at the top
     for (int x = 0; x < map.width(); ++x) {
-      const int cell =
-          cells[static_cast<std::size_t>(y) * static_cast<std::size_t>(map.width()) + static_cast<std::size_t>(x)];
-      out.put(static_cast<char>(cell < 0 ? 205 : cell == 0 ? 254 : 0));
+      out.put(grey_of(
+          cells[static_cast<std::size_t>(y) * static_cast<std::size_t>(map.width()) + static_cast<std::size_t>(x)]));
     }
   }
   if (!out) throw std::runtime_error("cannot write " + path);
@@ -53,14 +57,7 @@ void write_pgm(const lidar_slam::OccupancyGrid& map, const std::string& path) {
 
 void run(const std::string& log_path, const std::string& trajectory_path, const std::string& map_path) {
   LaserLog log(log_path);
-  std::ofstream trajectory;
-  if (!trajectory_path.empty()) {
-    trajectory.open(trajectory_path);
-    if (!trajectory) throw std::runtime_error("cannot write " + trajectory_path);
-    trajectory.setf(std::ios::fixed);
-    trajectory.precision(6);
-  }
-
+  TrajectoryFile trajectory(trajectory_path);
   lidar_slam::Slam slam;
   LaserLog::Record record;
   std::vector<double> milliseconds;
@@ -69,10 +66,7 @@ void run(const std::string& log_path, const std::string& trajectory_path, const 
     const auto start = std::chrono::steady_clock::now();
     const Pose pose = slam.process(scan, record.odometry);
     milliseconds.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-    if (trajectory.is_open()) {
-      trajectory << record.time << ' ' << pose.x << ' ' << pose.y << " 0 0 0 " << std::sin(0.5 * pose.yaw) << ' '
-                 << std::cos(0.5 * pose.yaw) << '\n';
-    }
+    trajectory.add(record.time, pose);
   }
   if (milliseconds.empty()) throw std::runtime_error(log_path + ": no scans");
   if (!map_path.empty()) write_pgm(*slam.map(), map_path);
@@ -90,8 +84,10 @@ int main(int argc, char** argv) {
   bool understood = true;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    if ((arg == "--trajectory" || arg == "--map") && i + 1 < argc) {
-      (arg == "--map" ? map : trajectory) = argv[++i];
+    if (arg == "--trajectory" && i + 1 < argc) {
+      trajectory = argv[++i];
+    } else if (arg == "--map" && i + 1 < argc) {
+      map = argv[++i];
     } else if (log.empty() && arg.rfind("--", 0) != 0) {
       log = arg;
     } else {

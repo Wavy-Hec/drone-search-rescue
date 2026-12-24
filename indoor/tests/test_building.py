@@ -1,4 +1,4 @@
-"""The floors as boxes for the simulator, and the tasks of the training."""
+"""The floors as boxes for the simulator, and the goals of the training."""
 
 from __future__ import annotations
 

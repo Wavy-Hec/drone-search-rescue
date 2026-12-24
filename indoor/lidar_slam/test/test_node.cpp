@@ -18,8 +18,8 @@
 #include "lidar_slam/lidar_slam_node.hpp"
 #include "world.hpp"
 
-using namespace lidar_slam;           // NOLINT
-using namespace lidar_slam::testing;  // NOLINT
+using namespace lidar_slam;
+using namespace lidar_slam::testing;
 using namespace std::chrono_literals;
 
 namespace {

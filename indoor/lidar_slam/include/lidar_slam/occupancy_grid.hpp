@@ -15,12 +15,11 @@ struct Cell {
 
 /// An occupancy grid in log-odds.
 ///
-/// Every cell holds l = log(p / (1 - p)), p being the chance that it is occupied. In this form a new observation is
+/// Every cell holds l = log(p / (1 - p)), where p is the chance that it is occupied. In this form a new observation is
 /// an addition: a ray that ends in the cell adds kHit, a ray that passes through it adds kMiss. The value is clamped,
-/// so that a cell that was a wall for a long time can still become free again (a door that opens).
+/// so that a cell that was a wall for a long time can still become free again, like a door that opens.
 ///
-/// A cell also remembers where inside it the hits were. Without that a wall would be known to half a cell only, and
-/// walls that run along the edge of a row of cells, as in most buildings, would all be off to the same side.
+/// A cell also remembers where inside it the hits were. Without that a wall would be known to half a cell only.
 class OccupancyGrid {
  public:
   static constexpr float kHit = 0.85F;    ///< log-odds of p = 0.70
@@ -31,28 +30,26 @@ class OccupancyGrid {
   /// A map of width x height unknown cells. `origin` is the corner with the smallest x and y [m].
   OccupancyGrid(double resolution, int width, int height, const Point& origin);
 
-  /// Add one scan: the cells along each ray (a line one cell wide) are free, the cell it ends in is occupied.
+  /// Add one scan: where its rays start and where they end, in the map frame. Parts outside the map are ignored.
   ///
-  /// A cell changes at most once per scan. Close to the sensor hundreds of rays cross the same cell, and that is one
-  /// observation, not hundreds. Where one ray ends in a cell that others pass through (a wall seen at a shallow
-  /// angle), the hit counts: otherwise walls would be eaten away.
-  ///
-  /// @param sensor where the rays start, in the map frame
-  /// @param hits where they end, in the map frame; parts of a ray outside the map are ignored
+  /// The cell a ray ends in gets a hit, those it crosses get a miss, and every cell changes at most once per scan.
+  /// Close to the sensor hundreds of rays cross the same cell, and that is one observation, not hundreds. A cell that
+  /// some rays end in and others cross, as on a wall seen at a shallow angle, gets the hit, or walls would be eaten
+  /// away.
   void insert(const Point& sensor, const std::vector<Point>& hits);
 
   Cell cell_at(const Point& p) const;
   Point centre_of(const Cell& c) const;
   bool contains(const Cell& c) const { return c.x >= 0 && c.x < width_ && c.y >= 0 && c.y < height_; }
 
-  /// Whether any ray has touched the cell. The cell must be in the map, as for occupied().
+  // these need a cell that is in the map
+  /// Whether any ray has touched the cell.
   bool known(const Cell& c) const;
   /// Whether the cell is more likely occupied than free.
   bool occupied(const Cell& c) const { return log_odds_[index(c)] > 0.0F; }
-  /// Where the wall in an occupied cell is: the mean of the hits it got since it was last free [m].
+  /// Where the wall in an occupied cell is: the mean of the hits it got since it was last free.
   Point surface(const Cell& c) const { return centre_of(c) + hits_[index(c)].mean_offset.cast<double>(); }
-
-  /// The evidence in a cell; NaN when it is unknown.
+  /// The evidence in a cell, NaN when it is unknown.
   float log_odds(const Cell& c) const { return log_odds_[index(c)]; }
 
   /// All cells for nav_msgs/OccupancyGrid, row by row: -1 unknown, 0 free, 100 occupied. Not the chance in percent:
@@ -75,6 +72,8 @@ class OccupancyGrid {
   }
   /// Add evidence to a cell unless this scan has changed it already.
   void observe(const Cell& c, float evidence);
+  /// Observe a miss in every cell on the line from `start` to `end`, without `end`.
+  void observe_ray(const Cell& start, const Cell& end);
 
   double resolution_;
   int width_;
@@ -82,8 +81,8 @@ class OccupancyGrid {
   Point origin_;
   std::vector<float> log_odds_;            ///< NaN = unknown (and NaN > 0 is false: not occupied)
   std::vector<std::uint32_t> changed_by_;  ///< the last scan that changed each cell
-  std::vector<Hits> hits_;                 ///< where inside each cell its hits were
-  std::uint32_t scan_ = 0;                 ///< number of the current scan
+  std::vector<Hits> hits_;
+  std::uint32_t scan_ = 0;  ///< number of the current scan
 };
 
 }  // namespace lidar_slam

@@ -4,8 +4,7 @@
     python indoor/scripts/eval_navigation.py --checkpoint logs/rsl_rl/indoor_navigation/<run>/model_299.pt
     python indoor/scripts/eval_navigation.py --policy shortest
 
-``--policy shortest`` knows the floor plan and walks down the shortest way at up to 0.6 m/s. It reaches about as many
-goals as one can hope for; a trained policy may be faster.
+``--policy shortest`` knows the floor plan and walks down the shortest way at up to 0.6 m/s, for comparison.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "indoor"), str(ROOT / "sim" / "src"), str(ROOT / "quadruped" / "src")]
 
-from isaaclab.app import add_launcher_args, launch_simulation  # noqa: E402
+from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--checkpoint", type=Path, help="model_*.pt of the training")
@@ -30,12 +29,13 @@ args = parser.parse_args()
 if args.policy == "trained" and args.checkpoint is None:
     parser.error("--checkpoint is missing (or --policy shortest)")
 
-import gymnasium as gym  # noqa: E402
-import torch  # noqa: E402
-from isaaclab_tasks.utils import parse_env_cfg  # noqa: E402
+import gymnasium as gym
+import torch
 
-from indoor_sar.isaac.navigation import REACHED, shortest_way  # noqa: E402
-from indoor_sar.isaac.walking import mlp_policy  # noqa: E402
+from isaaclab_tasks.utils import parse_env_cfg
+
+from indoor_sar.isaac.navigation_terms import REACHED, shortest_way
+from indoor_sar.isaac.walking import mlp_policy
 
 TASK = "Indoor-Navigation-Custom-Quad-v0"
 
@@ -43,7 +43,9 @@ TASK = "Indoor-Navigation-Custom-Quad-v0"
 def main() -> None:
     cfg = parse_env_cfg(TASK, device=args.device, num_envs=args.num_envs)
     cfg.play_mode()
-    cfg.scene.num_envs, cfg.commands.goal.debug_vis, cfg.seed = args.num_envs, bool(args.visualizer), args.seed
+    cfg.scene.num_envs = args.num_envs  # play_mode() allows 50 at most
+    cfg.commands.goal.debug_vis = bool(args.visualizer)
+    cfg.seed = args.seed
     policy = mlp_policy(args.checkpoint) if args.policy == "trained" else None
     with launch_simulation(cfg, args):
         env = gym.make(TASK, cfg=cfg).unwrapped

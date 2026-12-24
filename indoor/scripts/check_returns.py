@@ -6,8 +6,8 @@
 It takes pairs of scans from the same place, at least a minute apart, lays the later one directly on the earlier one,
 and compares that with where the trajectory puts it. The difference is how far apart the SLAM has drawn the same walls.
 
-Left out are pairs that see too little in common, and pairs that could slide along each other, as in a bare corridor.
-Errors of more than about a metre can be missed: the search for the right place starts where the trajectory puts it.
+Pairs that see too little in common are left out, and so are pairs that could slide along each other, as in a bare
+corridor. Errors of more than about a metre can be missed: the search starts where the trajectory puts the scan.
 """
 
 from __future__ import annotations
@@ -17,12 +17,13 @@ import itertools
 from pathlib import Path
 
 import numpy as np
-from evaluate_trajectory import read_tum
 from scipy.spatial import cKDTree
 
+from evaluate_trajectory import read_tum
+
 NEAR, TURNED = 1.0, 0.6  # two scans are from the same place when the robot stood this close [m] and turned [rad]
-OVERLAP = 0.75  # and this share of the points of each lies within FITS of the other
-FITS = 0.08  # [m]
+FITS = 0.08  # a point lies on the other scan when it is this close to it [m]
+OVERLAP = 0.75  # and the scans fit when this share of the points of each does
 FIRM = 0.1  # how well walls fix the position in the weaker direction: 0 in a bare corridor, 0.5 in a square room
 
 
@@ -40,36 +41,55 @@ def wrap(angle):
     return np.remainder(angle + np.pi, 2 * np.pi) - np.pi
 
 
-def lay_on(later: np.ndarray, earlier: np.ndarray, guess: np.ndarray) -> np.ndarray | None:
-    """The pose of the ``later`` scan on the ``earlier`` one: point-to-line ICP from nine places around the guess."""
-    tree = cKDTree(earlier)
-    near = earlier[tree.query(earlier, k=6)[1]]
-    near = near - near.mean(axis=1, keepdims=True)
-    spread, axes = np.linalg.eigh(np.einsum("nki,nkj->nij", near, near))
-    normal, line = axes[:, :, 0], spread[:, 0] < 0.1 * spread[:, 1]
-    best, best_overlap = None, OVERLAP
-    for dx, dy in itertools.product((-0.3, 0.0, 0.3), repeat=2):
-        pose = guess + [dx, dy, 0.0]
+def points_of(ranges: np.ndarray, angles: np.ndarray) -> np.ndarray:
+    """The hits of a scan, in the robot's frame."""
+    seen = np.isfinite(ranges) & (ranges < 15.0)
+    return ranges[seen, None] * np.column_stack([np.cos(angles[seen]), np.sin(angles[seen])])
+
+
+class Walls:
+    """A scan to lay another one on: its points, and the wall around each of them."""
+
+    def __init__(self, points: np.ndarray):
+        self.points, self.tree = points, cKDTree(points)
+        near = points[self.tree.query(points, k=6)[1]]
+        near = near - near.mean(axis=1, keepdims=True)
+        spread, axes = np.linalg.eigh(np.einsum("nki,nkj->nij", near, near))
+        self.normal = axes[:, :, 0]
+        self.straight = spread[:, 0] < 0.1 * spread[:, 1]
+
+    def fit(self, scan: np.ndarray, pose: np.ndarray) -> np.ndarray | None:
+        """Point-to-line ICP from ``pose`` on. None when it does not settle, or could slide along the walls."""
         for i in range(40):
-            points = move(pose, later)
-            distance, at = tree.query(points)
-            use = (distance < max(0.12, 0.8 * 0.85**i)) & line[at]
+            points = move(pose, scan)
+            distance, at = self.tree.query(points)
+            use = (distance < max(0.12, 0.8 * 0.85**i)) & self.straight[at]  # closer and closer pairs only
             if use.sum() < 25:
-                break
-            n, p = normal[at[use]], points[use]
+                return None
+            n, p = self.normal[at[use]], points[use]
             arm = p - pose[:2]
             jacobian = np.column_stack([n, n[:, 1] * arm[:, 0] - n[:, 0] * arm[:, 1]])
-            gap = ((p - earlier[at[use]]) * n).sum(axis=1)
+            gap = ((p - self.points[at[use]]) * n).sum(axis=1)
             step = np.linalg.lstsq(jacobian, -gap, rcond=None)[0]
             pose = pose + step
             if np.abs(step).max() < 1e-5:
-                break
-        else:
+                return pose if np.linalg.eigvalsh(n.T @ n / len(n))[0] >= FIRM else None
+        return None
+
+    def overlap(self, points: np.ndarray) -> float:
+        """The share of the points of each scan that lie on the other one, whichever is smaller."""
+        return min((self.tree.query(points)[0] < FITS).mean(), (cKDTree(points).query(self.points)[0] < FITS).mean())
+
+
+def lay_on(later: np.ndarray, earlier: np.ndarray, guess: np.ndarray) -> np.ndarray | None:
+    """The pose of the ``later`` scan on the ``earlier`` one: the best fit from nine places around the guess."""
+    walls = Walls(earlier)
+    best, best_overlap = None, OVERLAP
+    for dx, dy in itertools.product((-0.3, 0.0, 0.3), repeat=2):
+        pose = walls.fit(later, guess + [dx, dy, 0.0])
+        if pose is None:
             continue
-        if use.sum() < 25 or np.linalg.eigvalsh(n.T @ n / len(n))[0] < FIRM:
-            continue
-        points = move(pose, later)
-        overlap = min((tree.query(points)[0] < FITS).mean(), (cKDTree(points).query(earlier)[0] < FITS).mean())
+        overlap = walls.overlap(move(pose, later))
         if overlap > best_overlap:
             best, best_overlap = pose, overlap
     return best
@@ -78,16 +98,14 @@ def lay_on(later: np.ndarray, earlier: np.ndarray, guess: np.ndarray) -> np.ndar
 def returns(
     ranges: np.ndarray, angles: np.ndarray, trajectory: np.ndarray, *, apart: float = 60.0, pairs: int = 300
 ) -> np.ndarray:
-    """``(N, 4)``, a row for every return that could be checked, of up to ``pairs`` tried: the times of the later and
-    the earlier scan [s], how far apart the trajectory puts the walls they both see [m], and at which angle [rad]."""
+    """Try up to ``pairs`` returns and give a row ``(N, 4)`` for each that could be checked.
+
+    The times of the later and the earlier scan [s], how far apart the trajectory puts the walls they both see [m], and
+    at which angle [rad].
+    """
     rng = np.random.default_rng(0)
     t, poses = trajectory[:, 0], trajectory[:, 1:4]
     tree, out = cKDTree(poses[:, :2]), []
-
-    def points(i: int) -> np.ndarray:
-        seen = np.isfinite(ranges[i]) & (ranges[i] < 15.0)
-        return ranges[i][seen, None] * np.column_stack([np.cos(angles[seen]), np.sin(angles[seen])])
-
     tried = 0
     for later in rng.permutation(len(t)):
         around = np.array(tree.query_ball_point(poses[later, :2], NEAR))
@@ -98,9 +116,10 @@ def returns(
             break
         tried += 1
         earlier = rng.choice(around)
-        a, b, expected = points(earlier), points(later), between(poses[earlier], poses[later])
+        a, b = points_of(ranges[earlier], angles), points_of(ranges[later], angles)
         if min(len(a), len(b)) < 80:
             continue
+        expected = between(poses[earlier], poses[later])
         found = lay_on(b, a, expected)
         if found is not None:
             gaps = np.linalg.norm(move(expected, b) - move(found, b), axis=1)

@@ -1,12 +1,13 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <random>
 
 #include "lidar_slam/slam.hpp"
 #include "world.hpp"
 
-using namespace lidar_slam;           // NOLINT
-using namespace lidar_slam::testing;  // NOLINT
+using namespace lidar_slam;
+using namespace lidar_slam::testing;
 
 namespace {
 double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -80,7 +81,7 @@ TEST(Slam, FollowsTheRobotThroughTwoRoomsAndBackWhileTheOdometryDrifts) {
     for (int dy = -1; dy <= 1; ++dy) {
       for (int dx = -1; dx <= 1; ++dx) near = near || map.occupied({c.x + dx, c.y + dy});
     }
-    on_wall += near ? 1 : 0;
+    if (near) ++on_wall;
   }
   EXPECT_GT(on_wall, static_cast<int>(0.95 * static_cast<double>(hits.size())));
 }

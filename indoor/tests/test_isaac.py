@@ -1,5 +1,4 @@
-"""The building, the laser and the training task in Isaac Lab. Skipped without Isaac Lab, as in CI; the two tests that
-walk also need Isaac Sim and take a few minutes."""
+"""The building, the laser and the training task in Isaac Lab. The two walks need Isaac Sim and a few minutes."""
 
 from __future__ import annotations
 
@@ -17,12 +16,14 @@ import pytest
 pytest.importorskip("isaaclab")
 pytest.importorskip("quadruped_lab")
 
-import torch  # noqa: E402
-from isaaclab.utils.math import quat_apply, quat_from_euler_xyz  # noqa: E402
+import torch
 
-from indoor_sar.building import block_of_floors  # noqa: E402
-from indoor_sar.isaac.navigation import CHECKPOINT, COLUMNS, FLOOR_SIZE, RAYS, NavigationEnvCfg  # noqa: E402
-from indoor_sar.isaac.scene import (  # noqa: E402
+from isaaclab.utils.math import quat_apply, quat_from_euler_xyz
+
+from indoor_sar.building import block_of_floors
+from indoor_sar.isaac.navigation import CHECKPOINT, NavigationEnvCfg
+from indoor_sar.isaac.navigation_terms import COLUMNS, FLOOR_SIZE, RAYS, shortest_way
+from indoor_sar.isaac.scene import (
     LASER_HEIGHT,
     LASER_RANGE,
     RESOLUTION,
@@ -32,8 +33,8 @@ from indoor_sar.isaac.scene import (  # noqa: E402
     laser,
     scan,
 )
-from indoor_sar.isaac.walking import exported_policy, mlp_policy  # noqa: E402
-from indoor_sar.standin import make_floor  # noqa: E402
+from indoor_sar.isaac.walking import exported_policy, mlp_policy
+from indoor_sar.standin import cast, make_floor
 
 ROOT = Path(__file__).resolve().parents[2]
 needs_policy = pytest.mark.skipif(not CHECKPOINT.is_file(), reason="run scripts/download_assets.sh")
@@ -43,10 +44,7 @@ DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
 
 def exact_ranges(grid: np.ndarray, at: np.ndarray, heading: float, rays: int) -> np.ndarray:
     """What a perfect laser would measure on the floor plan."""
-    spec = importlib.util.spec_from_file_location("make_lidar_log", ROOT / "indoor" / "scripts" / "make_lidar_log.py")
-    maker = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(maker)
-    return maker.cast(grid, RESOLUTION, at, heading - math.pi + 2 * math.pi * np.arange(rays) / rays, LASER_RANGE)
+    return cast(grid, RESOLUTION, at, heading - math.pi + 2 * math.pi * np.arange(rays) / rays, LASER_RANGE)
 
 
 def test_the_mesh_has_a_wall_where_the_floor_plan_has_one():
@@ -154,7 +152,7 @@ def test_the_walk_is_recorded_as_the_robot_saw_it(tmp_path):
 @needs_policy
 @needs_isaac_sim
 def test_a_robot_that_knows_the_way_reaches_its_goals():
-    """The whole task in a process of its own: walking, laser, ways, rewards and endings."""
+    """The whole task: walking, laser, ways, rewards and endings."""
     done = subprocess.run([sys.executable, __file__], capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
 
@@ -163,10 +161,9 @@ def walk_down_the_shortest_way() -> None:
     import argparse
 
     import gymnasium as gym
+
     from isaaclab.app import add_launcher_args, launch_simulation
     from isaaclab_tasks.utils import parse_env_cfg
-
-    from indoor_sar.isaac.navigation import shortest_way
 
     parser = argparse.ArgumentParser()
     add_launcher_args(parser)

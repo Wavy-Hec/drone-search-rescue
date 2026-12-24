@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Turn the recording of a real robot into a log for the SLAM (``run_log`` and ``play_log``).
+"""Turn the recording of a real robot into a log for the SLAM.
 
     python indoor/scripts/convert_recording.py logs/intel.script.gz logs/intel.log
 
-It reads the two text formats of the Radish data sets: CARMEN logs (lines ``FLASER``) and the older one of the Intel
-Research Lab (lines ``POS`` and ``LASER-RANGE``). Two files to try:
+It reads CARMEN logs (lines ``FLASER``) and the older format of the Intel Research Lab (lines ``POS`` and
+``LASER-RANGE``). Two files to try:
 
 * Dieter Fox, intel_lab, http://hdl.handle.net/1721.1/62287 (``intel.script.gz``)
 * Cyrill Stachniss, mit-csail-3rd-floor, http://hdl.handle.net/1721.1/62274
 
-The laser is taken to look 180 degrees ahead from the middle of the robot. The log starts at 0, 0, 0.
+The laser is taken to look 180 degrees ahead from the middle of the robot.
 """
 
 from __future__ import annotations
@@ -22,16 +22,17 @@ from pathlib import Path
 import numpy as np
 
 NO_ECHO = 81.0  # these lasers write about 81.9 m for a ray that met nothing [m]
-# The older format has the times at which the lines arrived: in bursts, and one in ten is written wrongly. Only their
-# order is right. There is an odometry line every 0.1 s, and a scan stands 0.35 s later in the file than it was taken:
-# with that, the turns of the odometry fit the turns that the laser sees.
+# The times in the older format are those at which the lines arrived, in bursts, and one in ten is written wrongly. Only
+# the order of the lines is right. There is an odometry line every 0.1 s, and a scan stands 0.35 s later in the file
+# than it was taken: with that, the turns of the odometry fit the turns that the laser sees.
 ODOMETRY_STEP, SCAN_DELAY = 0.1, 0.35  # [s]
 
 
 def read(path: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The odometry ``(N, 4)`` as t, x, y, yaw, the times of the scans ``(M,)``, and their ranges ``(M, rays)`` [m]."""
     odometry, times, ranges = [], [], []
-    with (gzip.open if path.suffix == ".gz" else open)(path, "rt", errors="replace") as file:
+    open_text = gzip.open if path.suffix == ".gz" else open
+    with open_text(path, "rt", errors="replace") as file:
         for line in file:
             words = line.replace(":", " ").split()
             if not words:

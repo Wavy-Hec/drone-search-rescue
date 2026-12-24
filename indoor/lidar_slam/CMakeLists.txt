@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(lidar_slam LANGUAGES CXX)
 
-# Builds in two ways: `colcon build` with ROS 2 sourced makes the node as well; plain CMake makes the core, its tests
-# and the offline tool, and needs only Eigen and GoogleTest.
+# `colcon build` with ROS 2 sourced makes everything. Plain CMake makes the SLAM, its tests and run_log, and needs only
+# Eigen and GoogleTest.
 find_package(ament_cmake QUIET)
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -19,7 +19,7 @@ if(LIDAR_SLAM_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-# ---- the SLAM itself: no ROS in it
+# the SLAM itself: no ROS in it
 find_package(Eigen3 REQUIRED NO_MODULE)
 add_library(${PROJECT_NAME}_core src/occupancy_grid.cpp src/scan_matcher.cpp src/slam.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
@@ -27,11 +27,11 @@ target_include_directories(${PROJECT_NAME}_core PUBLIC
 target_link_libraries(${PROJECT_NAME}_core PUBLIC Eigen3::Eigen)
 set_target_properties(${PROJECT_NAME}_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# ---- the offline tool
+# the SLAM on a recorded log
 add_executable(run_log src/run_log.cpp)
 target_link_libraries(run_log ${PROJECT_NAME}_core)
 
-# ---- the ROS 2 node
+# the ROS 2 node
 if(ament_cmake_FOUND)
   set(ros_packages geometry_msgs message_filters nav_msgs rcl_interfaces rclcpp rclcpp_components rosgraph_msgs sensor_msgs tf2
                    tf2_geometry_msgs tf2_ros)
@@ -52,7 +52,6 @@ if(ament_cmake_FOUND)
   install(DIRECTORY launch rviz DESTINATION share/${PROJECT_NAME})
 endif()
 
-# ---- tests
 include(CTest)
 if(BUILD_TESTING)
   set(core_tests test_geometry test_occupancy_grid test_scan_matcher test_slam)

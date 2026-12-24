@@ -1,6 +1,7 @@
-// Reads the laser logs that indoor/scripts/make_lidar_log.py writes.
+// Reads the laser logs of indoor/scripts/make_lidar_log.py, and writes trajectories.
 #pragma once
 
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
@@ -53,15 +54,38 @@ class LaserLog {
   static std::vector<double> numbers(const std::string& line) {
     std::vector<double> out;
     const char* at = line.c_str();
-    for (char* end = nullptr;; at = end) {
+    char* end = nullptr;
+    while (true) {
       const double value = std::strtod(at, &end);
-      if (end == at) return out;
+      if (end == at) return out;  // no number any more
       out.push_back(value);
+      at = end;
     }
   }
 
   std::string path_;
   std::ifstream file_;
+};
+
+/// Poses over time in the TUM format, `t x y z qx qy qz qw`. Without a path it writes nothing.
+class TrajectoryFile {
+ public:
+  explicit TrajectoryFile(const std::string& path = "") {
+    if (path.empty()) return;
+    file_.open(path);
+    if (!file_) throw std::runtime_error("cannot write " + path);
+    file_.setf(std::ios::fixed);
+    file_.precision(6);
+  }
+
+  void add(double time, const Pose& pose) {
+    if (!file_.is_open()) return;
+    file_ << time << ' ' << pose.x << ' ' << pose.y << " 0 0 0 " << std::sin(0.5 * pose.yaw) << ' '
+          << std::cos(0.5 * pose.yaw) << '\n';
+  }
+
+ private:
+  std::ofstream file_;
 };
 
 }  // namespace lidar_slam

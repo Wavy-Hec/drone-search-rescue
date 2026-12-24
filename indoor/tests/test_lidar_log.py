@@ -1,29 +1,16 @@
-"""The laser logs and the trajectory errors that the C++ SLAM (``lidar_slam/``) is measured with."""
+"""The recorded drives for the SLAM, and the errors its trajectory is measured with."""
 
 from __future__ import annotations
 
-import importlib.util
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+import make_lidar_log as maker
+from evaluate_trajectory import errors, read_tum
 from indoor_sar.lidar_log import DriveLog
-from indoor_sar.standin import exploration_path, legs, make_floor
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def load(name: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-maker = load("make_lidar_log")
-scorer = load("evaluate_trajectory")
+from indoor_sar.standin import cast, exploration_path, legs, make_floor
 
 
 def room() -> np.ndarray:
@@ -43,14 +30,14 @@ def to_the_wall(x: float, y: float, angle: float) -> float:
 
 def test_the_laser_measures_the_distance_to_the_wall():
     angles = np.linspace(-math.pi, math.pi, 721)
-    got = maker.cast(room(), 0.1, np.array([1.33, 2.27]), angles, 8.0)
+    got = cast(room(), 0.1, np.array([1.33, 2.27]), angles, 8.0)
     np.testing.assert_allclose(got, [to_the_wall(1.33, 2.27, a) for a in angles], atol=1e-9)
 
 
 def test_a_wall_out_of_range_gives_no_echo():
     angles = np.linspace(-math.pi, math.pi, 721)
     true = np.array([to_the_wall(1.33, 2.27, a) for a in angles])
-    got = maker.cast(room(), 0.1, np.array([1.33, 2.27]), angles, 2.0)
+    got = cast(room(), 0.1, np.array([1.33, 2.27]), angles, 2.0)
     np.testing.assert_array_equal(np.isinf(got), true > 2.0)
 
 
@@ -94,7 +81,7 @@ def test_the_log_holds_what_the_robot_measured(tmp_path):
             assert np.std(ranges - walls) == pytest.approx(0.01, rel=0.2)  # the noise asked for
     assert off["none"] < 0.03 < off["some"]
 
-    tum = scorer.read_tum(tmp_path / "some.truth.tum")
+    tum = read_tum(tmp_path / "some.truth.tum")
     np.testing.assert_allclose(tum[:, 1:3], truth[:, :2], atol=1e-6)
     np.testing.assert_allclose(np.cos(tum[:, 3] - truth[:, 2]), 1.0, atol=1e-9)
 
@@ -112,16 +99,16 @@ def trajectory() -> np.ndarray:
 
 
 def test_the_true_trajectory_has_no_error():
-    e = scorer.errors(trajectory(), trajectory())
+    e = errors(trajectory(), trajectory())
     assert e == {"poses": 50, "rmse_m": 0.0, "max_m": 0.0, "end_m": 0.0, "max_yaw_deg": pytest.approx(0.0, abs=1e-9)}
 
 
 def test_a_shifted_trajectory_is_off_by_the_shift_until_it_is_aligned():
     moved = trajectory() + [0.0, 0.3, 0.4, math.radians(5.0)]
-    e = scorer.errors(moved, trajectory())
+    e = errors(moved, trajectory())
     assert (e["rmse_m"], e["max_m"], e["end_m"]) == pytest.approx((0.5, 0.5, 0.5))
     assert e["max_yaw_deg"] == pytest.approx(5.0)
-    assert scorer.errors(moved, trajectory(), aligned=True)["max_m"] == pytest.approx(0.0, abs=1e-9)
+    assert errors(moved, trajectory(), aligned=True)["max_m"] == pytest.approx(0.0, abs=1e-9)
 
 
 def test_aligning_undoes_a_turn():
@@ -129,18 +116,18 @@ def test_aligning_undoes_a_turn():
     turned = np.column_stack([
         truth[:, 0], c * truth[:, 1] - s * truth[:, 2] + 1.0, s * truth[:, 1] + c * truth[:, 2], truth[:, 3] + 0.4
     ])  # fmt: skip
-    assert scorer.errors(turned, truth)["max_m"] > 0.5
-    e = scorer.errors(turned, truth, aligned=True)
+    assert errors(turned, truth)["max_m"] > 0.5
+    e = errors(turned, truth, aligned=True)
     assert e["max_m"] == pytest.approx(0.0, abs=1e-9)
     assert e["max_yaw_deg"] == pytest.approx(0.0, abs=1e-6)
 
 
 def test_poses_are_compared_at_the_same_time():
     late = trajectory()[10:40:3]  # fewer poses, and a later start
-    assert scorer.errors(late, trajectory())["poses"] == 10
-    assert scorer.errors(late, trajectory())["max_m"] == 0.0
+    assert errors(late, trajectory())["poses"] == 10
+    assert errors(late, trajectory())["max_m"] == 0.0
     with pytest.raises(ValueError):
-        scorer.errors(trajectory() + [100.0, 0.0, 0.0, 0.0], trajectory())
+        errors(trajectory() + [100.0, 0.0, 0.0, 0.0], trajectory())
 
 
 def test_a_way_is_cut_where_it_turns_back():

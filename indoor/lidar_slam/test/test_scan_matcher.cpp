@@ -5,8 +5,8 @@
 #include "lidar_slam/scan_matcher.hpp"
 #include "world.hpp"
 
-using namespace lidar_slam;           // NOLINT
-using namespace lidar_slam::testing;  // NOLINT
+using namespace lidar_slam;
+using namespace lidar_slam::testing;
 
 using Verdict = MatchResult::Verdict;
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import gzip
-import importlib.util
 import math
 import subprocess
 import sys
@@ -12,16 +11,21 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import check_returns as check
+import convert_recording
+import make_lidar_log as maker
+from indoor_sar.lidar_log import DriveLog
+from indoor_sar.standin import cast
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+ANGLES = np.radians(np.arange(0.0, 360.0, 2.0))  # of the rays of the test laser
 
 
-def load(name: str):
-    if str(SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(SCRIPTS))
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def room(height: int, width: int) -> np.ndarray:
+    """An empty room of so many cells, its walls included."""
+    occupied = np.ones((height, width), dtype=bool)
+    occupied[1:-1, 1:-1] = False
+    return occupied
 
 
 def convert(tmp_path: Path, lines: list[str], name: str = "robot.log.gz") -> tuple[list[float], np.ndarray]:
@@ -32,11 +36,6 @@ def convert(tmp_path: Path, lines: list[str], name: str = "robot.log.gz") -> tup
     assert done.returncode == 0, done.stderr
     head, *rows = log.read_text().splitlines()
     return [float(v) for v in head.split()], np.array([[float(v) for v in row.split()] for row in rows])
-
-
-def points(ranges: np.ndarray, angles: np.ndarray) -> np.ndarray:
-    seen = np.isfinite(ranges)
-    return ranges[seen, None] * np.column_stack([np.cos(angles[seen]), np.sin(angles[seen])])
 
 
 def test_a_carmen_log(tmp_path):
@@ -73,28 +72,25 @@ def test_the_older_format_goes_by_the_order_of_its_lines(tmp_path):
 def test_a_file_without_scans_is_refused(tmp_path):
     (tmp_path / "empty.log").write_text("PARAM robot_length 0.5\n")
     with pytest.raises(SystemExit, match="FLASER"):
-        load("convert_recording").read(tmp_path / "empty.log")
+        convert_recording.read(tmp_path / "empty.log")
 
 
 def test_walls_drawn_twice_are_found_where_the_robot_comes_back():
     """Two rounds through a room with a corner. In the second round the trajectory is 21 cm and 2 degrees off."""
-    maker, check = load("make_lidar_log"), load("check_returns")
-    occupied = np.ones((70, 90), dtype=bool)
-    occupied[1:-1, 1:-1] = False
+    occupied = room(70, 90)
     occupied[40:, 50:] = True
     corners = np.array([[1.5, 1.5], [7.0, 1.5], [7.0, 3.0], [3.5, 3.0], [3.5, 5.5], [1.5, 5.5], [1.5, 1.5]])
     steps = [np.linspace(a, b, 12, endpoint=False) for a, b in zip(corners[:-1], corners[1:], strict=True)]
     truth = maker.drive(np.concatenate(steps * 2))
-    angles = np.radians(np.arange(0.0, 360.0, 2.0))
-    ranges = np.array([maker.cast(occupied, 0.1, pose[:2], angles + pose[2], 12.0) for pose in truth])
+    ranges = np.array([cast(occupied, 0.1, pose[:2], ANGLES + pose[2], 12.0) for pose in truth])
     t = 0.1 * np.arange(len(truth))
     second = t > t[-1] / 2 + 5.0
     moved = truth + np.outer(second, [0.18, -0.11, math.radians(2.0)])
     apart = t[-1] / 2 - 3.0
 
-    right = check.returns(ranges, angles, np.column_stack([t, truth]), apart=apart, pairs=60)
+    right = check.returns(ranges, ANGLES, np.column_stack([t, truth]), apart=apart, pairs=60)
     assert len(right) > 20 and right[:, 2].max() < 0.03
-    wrong = check.returns(ranges, angles, np.column_stack([t, moved]), apart=apart, pairs=60)
+    wrong = check.returns(ranges, ANGLES, np.column_stack([t, moved]), apart=apart, pairs=60)
     across = (wrong[:, 0] > t[-1] / 2 + 5.0) & (wrong[:, 1] < t[-1] / 2 + 5.0)
     assert across.sum() > 20
     assert np.degrees(np.median(wrong[across, 3])) == pytest.approx(2.0, abs=0.2)
@@ -102,37 +98,28 @@ def test_walls_drawn_twice_are_found_where_the_robot_comes_back():
 
 
 def test_a_bare_corridor_says_nothing_about_the_way_along_it():
-    maker, check = load("make_lidar_log"), load("check_returns")
     occupied = np.ones((22, 400), dtype=bool)
     occupied[1:-1, :] = False  # 40 m long and open at both ends
-    angles = np.radians(np.arange(0.0, 360.0, 2.0))
     poses = np.array([[20.0, 1.1, 0.0], [20.2, 1.1, 0.0]])
-    a, b = (maker.cast(occupied, 0.1, pose[:2], angles, 12.0) for pose in poses)
-    assert check.lay_on(points(b, angles), points(a, angles), check.between(poses[0], poses[1])) is None
+    a, b = (check.points_of(cast(occupied, 0.1, pose[:2], ANGLES, 12.0), ANGLES) for pose in poses)
+    assert check.lay_on(b, a, check.between(poses[0], poses[1])) is None
 
 
 def test_two_different_rooms_do_not_fit():
-    maker, check = load("make_lidar_log"), load("check_returns")
-    angles = np.radians(np.arange(0.0, 360.0, 2.0))
     seen = []
-    for height, width in ((60, 80), (50, 110)):
-        occupied = np.ones((height, width), dtype=bool)
-        occupied[1:-1, 1:-1] = False
-        seen.append(points(maker.cast(occupied, 0.1, np.array([2.5, 2.5]), angles, 12.0), angles))
+    for size in ((60, 80), (50, 110)):
+        seen.append(check.points_of(cast(room(*size), 0.1, np.array([2.5, 2.5]), ANGLES, 12.0), ANGLES))
     assert check.lay_on(seen[1], seen[0], np.zeros(3)) is None
     assert check.lay_on(seen[0], seen[0], np.array([0.2, -0.1, 0.05])) == pytest.approx(np.zeros(3), abs=1e-3)
 
 
 def test_the_picture_shows_the_walls_where_they_are(tmp_path):
     pytest.importorskip("matplotlib")
-    maker, draw = load("make_lidar_log"), load("draw_map")
-    from indoor_sar.lidar_log import DriveLog
+    import draw_map as draw
 
-    occupied = np.ones((42, 52), dtype=bool)
-    occupied[1:-1, 1:-1] = False
     truth = maker.drive(np.array([[1.0 + 0.1 * i, 2.0] for i in range(30)]))
     with DriveLog(tmp_path / "room", sensor=maker.SENSOR, range_noise=0.0) as log:
-        maker.record(log, occupied, truth)
+        maker.record(log, room(42, 52), truth)
     with open(tmp_path / "room.log") as file:
         head = [float(v) for v in file.readline().split()]
         rows = np.loadtxt(file)

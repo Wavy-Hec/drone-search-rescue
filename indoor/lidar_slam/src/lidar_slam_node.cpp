@@ -26,6 +26,24 @@ geometry_msgs::msg::Quaternion to_quaternion(double yaw) {
   return tf2::toMsg(q);
 }
 
+/// The hits of a scan in the robot's frame. It takes the whole transform of the laser, not only its yaw, because a
+/// laser may be mounted upside down.
+Scan to_scan(const sensor_msgs::msg::LaserScan& message, const tf2::Transform& mount, double max_range) {
+  Scan scan;
+  scan.sensor = {mount.getOrigin().x(), mount.getOrigin().y()};
+  scan.hits.reserve(message.ranges.size());
+  const double farthest = std::min(max_range, static_cast<double>(message.range_max));
+  for (std::size_t i = 0; i < message.ranges.size(); ++i) {
+    const double range = message.ranges[i];
+    if (!(range >= message.range_min && range <= farthest)) continue;  // also drops inf and NaN
+    const double angle = message.angle_min + static_cast<double>(i) * message.angle_increment;
+    if (!std::isfinite(angle)) continue;
+    const tf2::Vector3 p = mount * tf2::Vector3(range * std::cos(angle), range * std::sin(angle), 0.0);
+    scan.hits.emplace_back(p.x(), p.y());
+  }
+  return scan;
+}
+
 }  // namespace
 
 LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node("lidar_slam", options) {
@@ -41,8 +59,8 @@ LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node(
   odom_frame_ = text("odom_frame", "odom");
   base_frame_ = text("base_frame", "base_link");
   max_range_ = number("max_range", 12.0);  // [m]
-  // The correction is dated this far ahead [s]. It has to last until the next one: longer than the time between two
-  // scans, or whoever asks for the pose "now" finds none.
+  // The correction is dated this far ahead [s]. That has to be longer than the time between two scans, or whoever asks
+  // for the pose "now" finds none.
   transform_tolerance_ = rclcpp::Duration::from_seconds(number("transform_tolerance", 0.3));
   const double map_period = number("map_period", 1.0);  // [s]
   if (!(map_period > 0.0)) throw std::invalid_argument("map_period must be positive");
@@ -65,8 +83,8 @@ LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node(
   tf_ = std::make_shared<tf2_ros::Buffer>(get_clock());
   tf_->setCreateTimerInterface(
       std::make_shared<tf2_ros::CreateTimerROS>(get_node_base_interface(), get_node_timers_interface()));
-  // Without a thread of its own (the `false`). With one, the filter below would call on_scan() from that thread when tf
-  // catches up with a scan, while the map timer reads the same map from the executor's.
+  // `false`: no thread of its own. The filter below would call on_scan() from it when tf catches up with a scan, while
+  // the map timer reads the same map from the thread of the executor.
   tf_listener_ = std::make_unique<tf2_ros::TransformListener>(*tf_, this, false);
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(this);
 
@@ -103,20 +121,7 @@ void LidarSlamNode::on_scan(const sensor_msgs::msg::LaserScan::ConstSharedPtr& m
   }
   if (!in_order(message->header.stamp)) return;
 
-  // the hits in the robot's frame. The full transform, not only its yaw: a laser may be mounted upside down
-  Scan scan;
-  scan.sensor = {mount.getOrigin().x(), mount.getOrigin().y()};
-  scan.hits.reserve(message->ranges.size());
-  const double farthest = std::min(max_range_, static_cast<double>(message->range_max));
-  for (std::size_t i = 0; i < message->ranges.size(); ++i) {
-    const double range = message->ranges[i];
-    if (!(range >= message->range_min && range <= farthest)) continue;  // also drops inf and NaN
-    const double angle = message->angle_min + static_cast<double>(i) * message->angle_increment;
-    if (!std::isfinite(angle)) continue;
-    const tf2::Vector3 p = mount * tf2::Vector3(range * std::cos(angle), range * std::sin(angle), 0.0);
-    scan.hits.emplace_back(p.x(), p.y());
-  }
-
+  const Scan scan = to_scan(*message, mount, max_range_);
   const std::size_t refused = slam_->refused();
   const Pose pose = slam_->process(scan, odometry);
   if (slam_->refused() > refused) {
@@ -126,30 +131,36 @@ void LidarSlamNode::on_scan(const sensor_msgs::msg::LaserScan::ConstSharedPtr& m
                          scan.hits.size(), slam_->refused(), slam_->scans());
   }
 
-  // map -> odom, so that map -> odom -> base_link comes out at the pose found
-  const Pose correction = pose * odometry.inverse();
-  geometry_msgs::msg::TransformStamped transform;
-  transform.header.stamp = rclcpp::Time(message->header.stamp) + transform_tolerance_;
-  transform.header.frame_id = map_frame_;
-  transform.child_frame_id = odom_frame_;
-  transform.transform.translation.x = correction.x;
-  transform.transform.translation.y = correction.y;
-  transform.transform.rotation = to_quaternion(correction.yaw);
-  tf_broadcaster_->sendTransform(transform);
+  publish_correction(message->header.stamp, pose, odometry);
+  publish_pose(message->header.stamp, pose);
+  if (published_keyframes_ == 0) publish_map();  // the first map at once, the others when the timer says so
+}
 
-  geometry_msgs::msg::PoseWithCovarianceStamped out;
-  out.header.stamp = message->header.stamp;
-  out.header.frame_id = map_frame_;
-  out.pose.pose.position.x = pose.x;
-  out.pose.pose.position.y = pose.y;
-  out.pose.pose.orientation = to_quaternion(pose.yaw);
+void LidarSlamNode::publish_correction(const rclcpp::Time& stamp, const Pose& pose, const Pose& odometry) {
+  const Pose correction = pose * odometry.inverse();
+  geometry_msgs::msg::TransformStamped message;
+  message.header.stamp = stamp + transform_tolerance_;
+  message.header.frame_id = map_frame_;
+  message.child_frame_id = odom_frame_;
+  message.transform.translation.x = correction.x;
+  message.transform.translation.y = correction.y;
+  message.transform.rotation = to_quaternion(correction.yaw);
+  tf_broadcaster_->sendTransform(message);
+}
+
+void LidarSlamNode::publish_pose(const rclcpp::Time& stamp, const Pose& pose) {
+  geometry_msgs::msg::PoseWithCovarianceStamped message;
+  message.header.stamp = stamp;
+  message.header.frame_id = map_frame_;
+  message.pose.pose.position.x = pose.x;
+  message.pose.pose.position.y = pose.y;
+  message.pose.pose.orientation = to_quaternion(pose.yaw);
   // ROS orders the 6 x 6 covariance x, y, z, roll, pitch, yaw
   constexpr std::size_t kRow[] = {0, 1, 5};
   for (int r = 0; r < 3; ++r) {
-    for (int c = 0; c < 3; ++c) out.pose.covariance[6 * kRow[r] + kRow[c]] = slam_->covariance()(r, c);
+    for (int c = 0; c < 3; ++c) message.pose.covariance[6 * kRow[r] + kRow[c]] = slam_->covariance()(r, c);
   }
-  pose_publisher_->publish(out);
-  if (published_keyframes_ == 0) publish_map();  // the first map at once, the others when the timer says so
+  pose_publisher_->publish(message);
 }
 
 void LidarSlamNode::publish_map() {

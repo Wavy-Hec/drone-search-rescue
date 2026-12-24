@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""How far off is a trajectory? Compare it with the truth of ``make_lidar_log.py``.
+"""How far off is a trajectory? Compare it with the truth of a recorded drive.
 
     python indoor/scripts/evaluate_trajectory.py logs/floor_100.truth.tum mine.tum other.tum
 
-prints for every trajectory the position error over all scans (root mean square, largest, at the end) and the largest
-heading error. Nothing is aligned first: both files start in the same frame, so the error is what the robot itself
-would be off on its map. ``--align`` moves the whole trajectory to where it fits the truth best, as ``evo_ape tum -a``
-does; that hides a wrong start and shows only the shape.
+Both files start in the same frame, so the error is how far off the robot would be on its own map. ``--align`` first
+moves the trajectory to where it fits the truth best, as ``evo_ape tum -a`` does. That hides a wrong start and shows
+only the shape.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["align", "errors", "read_tum"]
+MAX_DT = 0.02  # poses this far apart in time are still of the same moment [s]
 
 
 def read_tum(path: Path) -> np.ndarray:
@@ -26,18 +25,19 @@ def read_tum(path: Path) -> np.ndarray:
 
 
 def align(estimate: np.ndarray, truth: np.ndarray) -> tuple[np.ndarray, float]:
-    """The points ``estimate`` ``(N, 2)`` moved and turned to fit ``truth`` best (least squares), and the turn."""
+    """The points ``estimate`` ``(N, 2)`` moved and turned to fit ``truth`` best, and the turn."""
     a, b = estimate - estimate.mean(axis=0), truth - truth.mean(axis=0)
     turn = np.arctan2((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum(), (a * b).sum())
     c, s = np.cos(turn), np.sin(turn)
     return a @ np.array([[c, s], [-s, c]]) + truth.mean(axis=0), float(turn)
 
 
-def errors(estimate: np.ndarray, truth: np.ndarray, aligned: bool = False, max_dt: float = 0.02) -> dict:
-    """Errors of a trajectory at the times it shares with the truth (within ``max_dt`` seconds)."""
+def errors(estimate: np.ndarray, truth: np.ndarray, aligned: bool = False) -> dict:
+    """Errors of a trajectory at the times it shares with the truth: root mean square, largest, at the end."""
     i = np.clip(np.searchsorted(truth[:, 0], estimate[:, 0]), 1, len(truth) - 1)
+    # the true pose before or after, whichever is nearer in time
     i -= (estimate[:, 0] - truth[i - 1, 0]) < (truth[i, 0] - estimate[:, 0])
-    near = np.abs(truth[i, 0] - estimate[:, 0]) <= max_dt
+    near = np.abs(truth[i, 0] - estimate[:, 0]) <= MAX_DT
     e, t = estimate[near], truth[i[near]]
     if len(e) == 0:
         raise ValueError("the trajectories have no time in common")

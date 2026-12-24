@@ -22,11 +22,39 @@ struct WallSpot {
   Point normal = Point::Zero();  ///< at right angles to the wall, for kLine
 };
 
-/// The walls in the part of the map a scan can reach, prepared for one match: for every cell the nearest spot on a
-/// wall, so that ICP can look it up instead of searching for it.
+/// The wall in an occupied cell. The occupied cells around it show which way it runs: where they are spread out most.
+WallSpot wall_spot(const OccupancyGrid& map, const Cell& c) {
+  const int around = std::max(2, static_cast<int>(std::lround(0.15 / map.resolution())));  // 15 cm to each side
+  WallSpot spot;
+  spot.at = map.surface(c);
+  Point mean = Point::Zero();
+  Eigen::Matrix2d squares = Eigen::Matrix2d::Zero();
+  int n = 0;
+  for (int y = c.y - around; y <= c.y + around; ++y) {
+    for (int x = c.x - around; x <= c.x + around; ++x) {
+      if (!map.contains({x, y}) || !map.occupied({x, y})) continue;
+      const Point d = map.surface({x, y}) - spot.at;
+      mean += d;
+      squares += d * d.transpose();
+      ++n;
+    }
+  }
+  if (n < 3) return spot;
+  mean /= n;
+  // the eigenvalues of the covariance are the spread along its two axes, the smaller one first
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> axes;
+  axes.computeDirect(squares / n - mean * mean.transpose());
+  const bool line = axes.eigenvalues()(0) < 0.1 * axes.eigenvalues()(1);  // three times as long as wide
+  spot.kind = line ? WallSpot::Kind::kLine : WallSpot::Kind::kPoint;
+  spot.normal = axes.eigenvectors().col(0);
+  return spot;
+}
+
+/// The walls in the part of the map a scan can reach. For every cell there it knows the nearest spot on a wall, so that
+/// ICP can look it up instead of searching for it.
 class NearbyWalls {
  public:
-  /// The rectangle between two corners of the map; cells farther than `reach` from any wall have none.
+  /// The rectangle between two corners of the map. Cells farther than `reach` from any wall have none.
   NearbyWalls(const OccupancyGrid& map, const Point& low, const Point& high, double reach)
       : resolution_(map.resolution()) {
     const Cell a = map.cell_at(low), b = map.cell_at(high);
@@ -36,24 +64,13 @@ class NearbyWalls {
     origin_ = map.centre_of(first);
     const auto cells = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_);
     nearest_.assign(cells, -1);
-    std::vector<double> squared_distance(cells, reach * reach);
+    squared_distance_.assign(cells, reach * reach);
 
-    const int n = static_cast<int>(std::ceil(reach / resolution_));
+    const int cells_in_reach = static_cast<int>(std::ceil(reach / resolution_));
     for (int y = 0; y < height_; ++y) {
       for (int x = 0; x < width_; ++x) {
-        const Cell c{first.x + x, first.y + y};
-        if (!map.occupied(c)) continue;
-        spots_.push_back(spot(map, c));
-        // tell every cell around the spot that it is there; a cell keeps the closest one
-        for (int j = std::max(0, y - n); j <= std::min(height_ - 1, y + n); ++j) {
-          for (int i = std::max(0, x - n); i <= std::min(width_ - 1, x + n); ++i) {
-            const double d2 = (origin_ + resolution_ * Point(i, j) - spots_.back().at).squaredNorm();
-            const std::size_t k = index({i, j});
-            if (d2 >= squared_distance[k]) continue;
-            squared_distance[k] = d2;
-            nearest_[k] = static_cast<std::int32_t>(spots_.size() - 1);
-          }
-        }
+        const Cell on_map{first.x + x, first.y + y};
+        if (map.occupied(on_map)) add(wall_spot(map, on_map), {x, y}, cells_in_reach);
       }
     }
   }
@@ -67,43 +84,32 @@ class NearbyWalls {
   }
 
  private:
-  /// Which way the wall runs in an occupied cell: the longest direction of the wall cells around it.
-  static WallSpot spot(const OccupancyGrid& map, const Cell& c) {
-    const int around = std::max(2, static_cast<int>(std::lround(0.15 / map.resolution())));  // 15 cm to each side
-    WallSpot s;
-    s.at = map.surface(c);
-    Point mean = Point::Zero();
-    Eigen::Matrix2d squares = Eigen::Matrix2d::Zero();
-    int n = 0;
-    for (int y = c.y - around; y <= c.y + around; ++y) {
-      for (int x = c.x - around; x <= c.x + around; ++x) {
-        if (!map.contains({x, y}) || !map.occupied({x, y})) continue;
-        const Point d = map.surface({x, y}) - s.at;
-        mean += d;
-        squares += d * d.transpose();
-        ++n;
+  // cells are counted from the corner of the rectangle here, not from the corner of the map
+
+  /// Add the spot in cell `c`, and tell the cells up to `n` away from it. Each keeps the closest spot it has heard of.
+  void add(const WallSpot& spot, const Cell& c, int n) {
+    spots_.push_back(spot);
+    for (int y = std::max(0, c.y - n); y <= std::min(height_ - 1, c.y + n); ++y) {
+      for (int x = std::max(0, c.x - n); x <= std::min(width_ - 1, c.x + n); ++x) {
+        const double d2 = (origin_ + resolution_ * Point(x, y) - spot.at).squaredNorm();
+        const std::size_t i = index({x, y});
+        if (d2 >= squared_distance_[i]) continue;
+        squared_distance_[i] = d2;
+        nearest_[i] = static_cast<std::int32_t>(spots_.size() - 1);
       }
     }
-    if (n < 3) return s;
-    mean /= n;
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> axes;
-    axes.computeDirect(squares / n - mean * mean.transpose());              // eigenvalues in increasing order
-    const bool line = axes.eigenvalues()(0) < 0.1 * axes.eigenvalues()(1);  // three times as long as wide
-    s.kind = line ? WallSpot::Kind::kLine : WallSpot::Kind::kPoint;
-    s.normal = axes.eigenvectors().col(0);
-    return s;
   }
 
-  /// Cells are counted from the corner of the rectangle here, not from the corner of the map.
   std::size_t index(const Cell& c) const {
     return static_cast<std::size_t>(c.y) * static_cast<std::size_t>(width_) + static_cast<std::size_t>(c.x);
   }
 
   double resolution_;
   int width_ = 0, height_ = 0;
-  Point origin_;                       ///< centre of the first cell
-  std::vector<std::int32_t> nearest_;  ///< number of the nearest spot for every cell, -1 for none
+  Point origin_;  ///< centre of the first cell
   std::vector<WallSpot> spots_;
+  std::vector<std::int32_t> nearest_;     ///< for every cell the number of the nearest spot, -1 for none
+  std::vector<double> squared_distance_;  ///< and how far away that is
 };
 
 /// The Gauss-Newton system h * step = -b: how to move the pose so that the points come to lie on their walls. h also
@@ -113,12 +119,16 @@ struct System {
   Eigen::Vector3d b;
 };
 
+/// Set up the system at `pose`. `information` is the inverse of the covariance of the prediction.
 System linearise(const NearbyWalls& walls, const std::vector<Point>& points, const Pose& pose, const Pose& prediction,
                  const Eigen::Matrix3d& information, const MatcherConfig& config) {
+  // the pull of the odometry
   System s;
   s.h = information;
   s.b = information *
         Eigen::Vector3d(pose.x - prediction.x, pose.y - prediction.y, wrap_angle(pose.yaw - prediction.yaw));
+
+  // the pull of the walls
   const double weight = 1.0 / (static_cast<double>(points.size()) * config.scan_error * config.scan_error);
   const Point centre(pose.x, pose.y);
   for (const Point& point : points) {
@@ -127,7 +137,7 @@ System linearise(const NearbyWalls& walls, const std::vector<Point>& points, con
     if (wall == nullptr || wall->kind == WallSpot::Kind::kUnclear) continue;  // says nothing about the pose
     const Point gap = p - wall->at, arm = p - centre;
 
-    // make the gap along `direction` zero; exp() is the slope of rho: a point far off pulls less
+    // make the gap along `direction` zero. exp() is the slope of rho over d^2: a point far off pulls less
     const auto pull = [&](const Point& direction) {
       const double d = direction.dot(gap);
       const double w = weight * std::exp(-0.5 * d * d / (config.kernel * config.kernel));
@@ -146,6 +156,29 @@ System linearise(const NearbyWalls& walls, const std::vector<Point>& points, con
   return s;
 }
 
+/// How many points of a scan lie near a wall, and how many on known ground away from walls. Points on unknown cells are
+/// in neither: they are the new part of the building.
+struct Agreement {
+  std::size_t near = 0;
+  std::size_t against = 0;
+};
+
+Agreement compare(const OccupancyGrid& map, const NearbyWalls& walls, const std::vector<Point>& points,
+                  const Pose& pose, double near_enough) {
+  Agreement count;
+  for (const Point& point : points) {
+    const Point p = pose * point;
+    const WallSpot* wall = walls.nearest(p);
+    const Cell c = map.cell_at(p);
+    if (wall != nullptr && (p - wall->at).norm() < near_enough) {
+      ++count.near;
+    } else if (map.contains(c) && map.known(c)) {
+      ++count.against;
+    }
+  }
+  return count;
+}
+
 }  // namespace
 
 MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, const Pose& prediction,
@@ -158,12 +191,12 @@ MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, co
   // the walls around, as far as the scan sees and a little more: the pose will change
   double farthest = 0.0;
   for (const Point& p : points) farthest = std::max(farthest, p.norm());
-  const double reach = 3.0 * config.kernel;  // beyond it a wall would hardly pull any more
   const Point centre(prediction.x, prediction.y);
   const Point corner = Point::Constant(farthest + 1.0);
+  const double reach = 3.0 * config.kernel;  // beyond it a wall would hardly pull any more
   const NearbyWalls walls(map, centre - corner, centre + corner, reach);
-  const Eigen::Matrix3d information = prediction_covariance.inverse();
 
+  const Eigen::Matrix3d information = prediction_covariance.inverse();
   Pose pose = prediction;
   System now = linearise(walls, points, pose, prediction, information, config);
   for (int i = 0; i < config.max_iterations; ++i) {
@@ -173,19 +206,8 @@ MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, co
     if (step.head<2>().norm() < 1e-4 && std::abs(step.z()) < 1e-5) break;
   }
 
-  // believe it only if the scan really lies on the walls of the map. Points on unknown cells do not count either
-  // way: they are the new part of the building. When nearly all of them do, there is nothing to compare
-  std::size_t near = 0, against = 0;
-  for (const Point& point : points) {
-    const Point p = pose * point;
-    const WallSpot* wall = walls.nearest(p);
-    const Cell c = map.cell_at(p);
-    if (wall != nullptr && (p - wall->at).norm() < config.kernel) {
-      ++near;
-    } else if (map.contains(c) && map.known(c)) {
-      ++against;
-    }
-  }
+  // believe the new pose only if the scan really lies on the walls there
+  const auto [near, against] = compare(map, walls, points, pose, config.kernel);
   if (near + against < config.min_points) {
     result.verdict = MatchResult::Verdict::kNewGround;
     return result;
@@ -194,7 +216,7 @@ MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, co
   if (near < config.min_points || result.overlap < config.min_overlap) return result;
   result.verdict = MatchResult::Verdict::kFits;
   result.pose = pose;
-  result.covariance = now.h.inverse();  // of a least-squares problem: the flatter the cost, the less is known
+  result.covariance = now.h.inverse();  // the steeper the cost around the minimum, the better the pose is known
   return result;
 }
 

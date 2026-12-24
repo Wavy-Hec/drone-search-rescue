@@ -15,7 +15,7 @@ struct SlamConfig {
   double map_size = 60.0;           ///< side of the square map, centred on the start [m]
   double keyframe_distance = 0.20;  ///< a scan is drawn on the map after driving this far [m]
   double keyframe_yaw = 0.17;       ///< or turning this much [rad]
-  // how wrong one step of the odometry, from scan to scan, may be (std. dev.)
+  // how wrong one step of the odometry, from scan to scan, may be (standard deviations)
   double odometry_error = 0.10;      ///< share of the distance driven, and of the angle turned
   double odometry_error_yaw = 0.05;  ///< heading error per metre driven [rad/m]
   double min_error = 0.01;           ///< and always at least this much [m]
@@ -23,23 +23,20 @@ struct SlamConfig {
   MatcherConfig matcher;
 };
 
-/// One scan after the other:
+/// For every scan:
 ///
 /// 1. predict: move the pose by what the odometry says the robot drove since the last scan, and let the uncertainty
-///    grow with it;
-/// 2. match: correct that pose by laying the scan on the map (match());
-/// 3. map: when the robot has moved enough, draw the scan on the map. Drawing every scan would write the small
+///    grow with it.
+/// 2. match: correct the pose by laying the scan on the map. A scan that contradicts the map is left out, and the robot
+///    goes by its odometry until one fits again. Where the map is still empty the odometry is all there is.
+/// 3. draw: add the scan to the map, but only when the robot has moved enough. Drawing every scan would write the small
 ///    errors of a standing robot into the map again and again.
-///
-/// A scan that contradicts the map is left out, and the robot goes by its odometry until one fits again. A scan of a
-/// place the map does not reach yet, as on the far side of a hall wider than the laser can see, is drawn where the
-/// odometry puts it.
 ///
 /// The map frame is the odometry frame at the start.
 ///
-/// What it cannot do yet: there is no loop closure, so what has been drawn is never moved again, and an error made on
-/// the way round a long loop stays in the map. A robot that is carried away does not find itself again. And a scan is
-/// taken for a snapshot, while a real laser turns on during it: driving fast bends the scan.
+/// It cannot do three things. It does not close loops, so an error made on the way round a long one stays in the map. A
+/// robot that was carried away does not find itself again. And a scan is taken for a snapshot, although a real laser
+/// turns while the robot drives.
 class Slam {
  public:
   /// Throws std::invalid_argument for settings no map can be made with.
@@ -49,9 +46,8 @@ class Slam {
   Pose process(const Scan& scan, const Pose& odometry);
 
   const Pose& pose() const { return pose_; }
-  /// Of pose(), on the map as it is drawn: the errors of the map itself are not in it.
-  const Eigen::Matrix3d& covariance() const { return covariance_; }
-  /// The map; empty until the first scan that shows something.
+  const Eigen::Matrix3d& covariance() const { return covariance_; }  ///< see MatchResult::covariance
+  /// Empty until the first scan that shows something.
   const std::optional<OccupancyGrid>& map() const { return map_; }
 
   std::size_t scans() const { return scans_; }          ///< scans taken in
@@ -65,7 +61,7 @@ class Slam {
   SlamConfig config_;
   std::optional<OccupancyGrid> map_;
   Pose pose_;
-  Eigen::Matrix3d covariance_;
+  Eigen::Matrix3d covariance_ = Eigen::Matrix3d::Zero();
   Pose last_odometry_;
   Pose last_drawn_;
   std::size_t scans_ = 0, keyframes_ = 0, refused_ = 0;

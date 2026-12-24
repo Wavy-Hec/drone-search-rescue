@@ -1,8 +1,4 @@
-"""Stand-in floors as buildings for the simulator: walls and rubble as boxes, several floors side by side.
-
-A floor of :func:`~indoor_sar.standin.make_floor` is a grid of occupied cells. The simulator gets the same geometry, box
-by box, so a robot in Isaac Sim and the 2-D stand-in see the same walls, and results can be compared.
-"""
+"""Floor plans for the simulator: walls and rubble as boxes, and several floors side by side."""
 
 from __future__ import annotations
 
@@ -10,14 +6,11 @@ import numpy as np
 
 from .standin import make_floor
 
-__all__ = ["block_of_floors", "boxes", "floor_corners"]
-
 
 def boxes(occupied: np.ndarray) -> np.ndarray:
     """Cover the occupied cells with rectangles, each cell once: ``(N, 4)`` ints ``(x0, y0, x1, y1)``, ends excluded.
 
-    Greedy: from the first cell that is still uncovered as far right as possible, then as far up as the whole row
-    fits. A wall becomes one box, a pile of rubble a handful.
+    Greedy: from the first cell that is still uncovered as far right as possible, then as far up as the whole row fits.
     """
     left = np.asarray(occupied, dtype=bool).copy()
     ny, nx = left.shape
@@ -46,8 +39,7 @@ def floor_corners(floors: int, columns: int, size_m: tuple[float, float]) -> np.
 def block_of_floors(
     seeds: list[int], columns: int, size_m: tuple[float, float] = (12.0, 12.0), resolution: float = 0.1
 ) -> np.ndarray:
-    """One grid with a floor of :func:`~indoor_sar.standin.make_floor` for every seed, ``columns`` of them in a row.
-    Every floor has its own outer walls, so no way leads from one to the next."""
+    """One grid with a floor for every seed. Every floor has outer walls, so no way leads from one to the next."""
     corners = np.rint(floor_corners(len(seeds), columns, size_m) / resolution).astype(int)
     ny, nx = round(size_m[1] / resolution), round(size_m[0] / resolution)
     grid = np.ones((corners[-1, 1] + ny, columns * nx), dtype=bool)  # solid where there is no floor

@@ -12,8 +12,10 @@ using Point = Eigen::Vector2d;
 /// The same angle in [-pi, pi].
 inline double wrap_angle(double angle) { return std::remainder(angle, 2.0 * M_PI); }
 
-/// Where something is and which way it faces: metres and radians. Also the transform from its own frame to the
-/// frame the pose is given in, so `a * b` chains two poses and `a * p` moves a point.
+/// Where something is and which way it faces, in metres and radians.
+///
+/// It is also a transform, from its own frame to the one it is given in: with the pose of a robot on the map, `robot *
+/// p` is where the point p, as the robot sees it, lies on the map. `a * b` chains two poses.
 struct Pose {
   double x = 0.0;
   double y = 0.0;

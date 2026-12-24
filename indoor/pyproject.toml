@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "indoor_sar"
 version = "0.1.0"
-description = "Indoor search and rescue with SLAM: frontier exploration, and a 2-D stand-in to test it without a simulator"
+description = "Search inside a building: frontier exploration, a 2-D simulator to test it, and a training task in Isaac Lab"
 requires-python = ">=3.10"
 authors = [{ name = "Hector Lugo" }]
 # The exploration and the drive logs also need drone_lab (../sim), the training task needs quadruped_lab (../quadruped).
@@ -20,16 +20,3 @@ indoor_sar = "indoor_sar.isaac"
 
 [tool.setuptools]
 packages = ["indoor_sar", "indoor_sar.isaac"]
-
-[tool.ruff]
-line-length = 120
-target-version = "py310"
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
-
-[tool.ruff.lint.isort]
-known-first-party = ["indoor_sar", "drone_lab"]
-
-[tool.ruff.format]
-docstring-code-format = true

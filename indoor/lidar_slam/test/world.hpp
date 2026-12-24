@@ -1,6 +1,7 @@
 // A small world of straight walls and an exact laser in it, for the tests.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <random>

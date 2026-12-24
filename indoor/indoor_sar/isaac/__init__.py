@@ -1,7 +1,4 @@
-"""The indoor search in Isaac Lab: the building, the robot's laser and the training task.
-
-``isaaclab train`` and ``isaaclab play`` find the task through the entry point in ``indoor/pyproject.toml``.
-"""
+"""Registers the training task. ``isaaclab train`` finds this through the entry point in ``indoor/pyproject.toml``."""
 
 import gymnasium as gym
 
