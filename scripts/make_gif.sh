@@ -35,7 +35,7 @@ walk (rescue_finale.py --video), and the flight replayed in a larger window (gcs
   scripts/make_gif.sh gcs/runs/gifs_2050/dashboard.mp4 docs/media/hero.gif --dashboard --no-denoise \
       --start 28.75 --speed 24 --hold 1 --crop 1387:1301:663:49 --width 1387 --fps 12
 
-The start times fit that flight; look yours up in the video.
+The start times fit that flight; look yours up in the video. How docs/media/slam.gif is made is in indoor/README.md.
 END
 }
 

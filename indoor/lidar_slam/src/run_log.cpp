@@ -1,6 +1,8 @@
 // Run the SLAM on a recorded laser log, without ROS: as fast as it goes, and the same result every time.
 //
-//   run_log LOG [--trajectory OUT.tum] [--map OUT.pgm]
+//   run_log LOG [--trajectory OUT.tum] [--map OUT.pgm] [--movie FOLDER]
+//
+// --movie also writes the map every few metres of the drive: FOLDER/000123.pgm is the map after scan 123.
 
 #include <algorithm>
 #include <chrono>
@@ -55,18 +57,36 @@ void write_pgm(const lidar_slam::OccupancyGrid& map, const std::string& path) {
   if (!out) throw std::runtime_error("cannot write " + path);
 }
 
-void run(const std::string& log_path, const std::string& trajectory_path, const std::string& map_path) {
+/// The name of a map in the folder of the movie.
+std::string numbered(const std::string& folder, std::size_t scan) {
+  const std::string number = std::to_string(scan);
+  return folder + "/" + std::string(number.size() < 6 ? 6 - number.size() : 0, '0') + number + ".pgm";
+}
+
+void run(const std::string& log_path, const std::string& trajectory_path, const std::string& map_path,
+         const std::string& movie_folder) {
   LaserLog log(log_path);
   TrajectoryFile trajectory(trajectory_path);
   lidar_slam::Slam slam;
   LaserLog::Record record;
   std::vector<double> milliseconds;
+  constexpr double kMovieStep = 3.6;  // from picture to picture [m]; turning by 1 rad counts as 0.3 m
+  double until_picture = 0.0;
+  Pose last;
   while (log.next(record)) {
     const Scan scan = scan_of(log, record.ranges);
     const auto start = std::chrono::steady_clock::now();
     const Pose pose = slam.process(scan, record.odometry);
     milliseconds.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     trajectory.add(record.time, pose);
+
+    const Pose moved = last.inverse() * pose;
+    until_picture -= std::hypot(moved.x, moved.y) + 0.3 * std::abs(moved.yaw);
+    last = pose;
+    if (!movie_folder.empty() && until_picture <= 0.0 && slam.map()) {
+      write_pgm(*slam.map(), numbered(movie_folder, slam.scans() - 1));
+      until_picture = kMovieStep;
+    }
   }
   if (milliseconds.empty()) throw std::runtime_error(log_path + ": no scans");
   if (!map_path.empty()) write_pgm(*slam.map(), map_path);
@@ -80,7 +100,7 @@ void run(const std::string& log_path, const std::string& trajectory_path, const 
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string log, trajectory, map;
+  std::string log, trajectory, map, movie;
   bool understood = true;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -88,6 +108,8 @@ int main(int argc, char** argv) {
       trajectory = argv[++i];
     } else if (arg == "--map" && i + 1 < argc) {
       map = argv[++i];
+    } else if (arg == "--movie" && i + 1 < argc) {
+      movie = argv[++i];
     } else if (log.empty() && arg.rfind("--", 0) != 0) {
       log = arg;
     } else {
@@ -95,11 +117,11 @@ int main(int argc, char** argv) {
     }
   }
   if (log.empty() || !understood) {
-    std::cerr << "usage: run_log LOG [--trajectory OUT.tum] [--map OUT.pgm]\n";
+    std::cerr << "usage: run_log LOG [--trajectory OUT.tum] [--map OUT.pgm] [--movie FOLDER]\n";
     return 2;
   }
   try {
-    run(log, trajectory, map);
+    run(log, trajectory, map, movie);
   } catch (const std::exception& e) {
     std::cerr << "run_log: " << e.what() << '\n';
     return EXIT_FAILURE;

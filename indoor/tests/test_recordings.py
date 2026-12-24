@@ -137,3 +137,26 @@ def test_the_picture_shows_the_walls_where_they_are(tmp_path):
     done = subprocess.run(script, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "room.png").read_bytes().startswith(b"\x89PNG")
+
+
+def test_the_video_shows_the_robot_on_its_map():
+    pytest.importorskip("cv2")
+    import draw_movie as movie
+
+    grid = np.full((1200, 1200), 205, dtype=np.uint8)  # 60 m; the start is in the middle, at (3, 4)
+    grid[560:640, 540:660] = 0  # a room from x = 0 to 6 and from y = 2 to 6 m
+    grid[561:639, 541:659] = 254
+    view = movie.View(grid, np.array([3.0, 4.0]))
+
+    def colour(x: float, y: float) -> tuple[int, ...]:
+        column, row = view.pixels(np.array([x, y])) // 2**movie.SHIFT
+        return tuple(int(v) for v in image[row, column])
+
+    hits = np.array([[5.0, 3.0], [5.0, 3.5]])  # the laser sees a bit of the room to the right of the robot
+    image = view.picture(grid, np.array([[1.0, 5.0], [3.0, 5.0]]), np.array([2.0, 3.25, 0.0]), hits)
+    assert image.shape == (*view.shape, 3)
+    assert colour(0.025, 4.0) == movie.WALL and colour(3.0, 5.975) == movie.WALL
+    assert colour(-1.0, 4.0) == movie.UNKNOWN and colour(1.0, 2.5) == movie.FREE
+    assert colour(2.0, 5.0) != movie.FREE  # the way
+    assert colour(2.02, 3.25) == movie.ROBOT
+    assert colour(4.5, 3.25) == movie.BEAM
