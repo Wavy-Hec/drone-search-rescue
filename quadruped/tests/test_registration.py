@@ -3,66 +3,58 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Tests for the project's task registrations."""
+"""The registered tasks and their settings files."""
 
 import pytest
 
-pytest.importorskip("isaaclab_tasks", reason="needs Isaac Lab 3.0")
+pytest.importorskip("isaaclab_tasks")
 gym = pytest.importorskip("gymnasium")
 
-import quadruped_lab.tasks  # noqa: F401  (runs the gym.register calls)
+import quadruped_lab.tasks  # noqa: F401  (registers the tasks)
 
-pytestmark = [pytest.mark.unit, pytest.mark.kitless]
+CFG = "quadruped_lab.tasks.locomotion.config.custom_quad"
+# task: (environment, rsl-rl settings, skrl settings)
+TASKS = {
+    "Isaac-Velocity-Flat-Custom-Quad-v0": (
+        f"{CFG}.flat_env_cfg:CustomQuadFlatEnvCfg",
+        f"{CFG}.agents.rsl_rl_ppo_cfg:CustomQuadFlatPPORunnerCfg",
+        f"{CFG}.agents:skrl_flat_ppo_cfg.yaml",
+    ),
+    "Isaac-Velocity-Rough-Custom-Quad-v0": (
+        f"{CFG}.rough_env_cfg:CustomQuadRoughEnvCfg",
+        f"{CFG}.agents.rsl_rl_ppo_cfg:CustomQuadRoughPPORunnerCfg",
+        f"{CFG}.agents:skrl_rough_ppo_cfg.yaml",
+    ),
+    "Isaac-Velocity-Rubble-Custom-Quad-v0": (
+        f"{CFG}.rubble_env_cfg:CustomQuadRubbleEnvCfg",
+        f"{CFG}.agents.rsl_rl_ppo_cfg:CustomQuadRubblePPORunnerCfg",
+        None,
+    ),
+    "Isaac-Velocity-Rough-Depth-Custom-Quad-v0": (
+        f"{CFG}.rough_env_depth_cfg:CustomQuadRoughDepthEnvCfg",
+        f"{CFG}.agents.rsl_rl_ppo_cfg:CustomQuadRoughDepthPPORunnerCfg",
+        None,
+    ),
+}
 
-_CFG = "quadruped_lab.tasks.locomotion.config.custom_quad"
-_AGENTS = f"{_CFG}.agents"
 
-
-def test_task_registrations() -> None:
-    """The project tasks must expose valid environment and agent entry points."""
-    expected = {
-        "Isaac-Velocity-Flat-Custom-Quad-v0": {
-            "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-            "env_cfg_entry_point": f"{_CFG}.flat_env_cfg:CustomQuadFlatEnvCfg",
-            "rsl_rl_cfg_entry_point": f"{_AGENTS}.rsl_rl_ppo_cfg:CustomQuadFlatPPORunnerCfg",
-            "skrl_cfg_entry_point": f"{_AGENTS}:skrl_flat_ppo_cfg.yaml",
-            "default_agent": "rsl_rl",
-        },
-        "Isaac-Velocity-Rough-Custom-Quad-v0": {
-            "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-            "env_cfg_entry_point": f"{_CFG}.rough_env_cfg:CustomQuadRoughEnvCfg",
-            "rsl_rl_cfg_entry_point": f"{_AGENTS}.rsl_rl_ppo_cfg:CustomQuadRoughPPORunnerCfg",
-            "skrl_cfg_entry_point": f"{_AGENTS}:skrl_rough_ppo_cfg.yaml",
-            "default_agent": "rsl_rl",
-        },
-        "Isaac-Velocity-Rubble-Custom-Quad-v0": {
-            "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-            "env_cfg_entry_point": f"{_CFG}.rubble_env_cfg:CustomQuadRubbleEnvCfg",
-            "rsl_rl_cfg_entry_point": f"{_AGENTS}.rsl_rl_ppo_cfg:CustomQuadRubblePPORunnerCfg",
-            "default_agent": "rsl_rl",
-        },
-        "Isaac-Velocity-Rough-Depth-Custom-Quad-v0": {
-            "entry_point": "isaaclab.envs:ManagerBasedRLEnv",
-            "env_cfg_entry_point": f"{_CFG}.rough_env_depth_cfg:CustomQuadRoughDepthEnvCfg",
-            "rsl_rl_cfg_entry_point": f"{_AGENTS}.rsl_rl_ppo_cfg:CustomQuadRoughDepthPPORunnerCfg",
-            "default_agent": "rsl_rl",
-        },
-    }
-
+def test_only_these_tasks_are_registered() -> None:
+    """No task is missing here, and none is left over."""
     registered = {
         spec.id
         for spec in gym.registry.values()
         if str(spec.kwargs.get("env_cfg_entry_point", "")).startswith("quadruped_lab.tasks")
     }
-    # the 2.x -Play-v0 variants are intentionally gone: `isaaclab play` applies play_mode() itself
-    assert registered == set(expected)
+    assert registered == set(TASKS)
 
-    for task_id, expected_values in expected.items():
-        spec = gym.spec(task_id)
-        assert spec.entry_point == expected_values["entry_point"]
-        for key, value in expected_values.items():
-            if key != "entry_point":
-                assert spec.kwargs[key] == value, (task_id, key)
-    # the depth task has no skrl config (the MLP yaml cannot consume the image group), nor has the rubble task
-    for task_id in ("Isaac-Velocity-Rough-Depth-Custom-Quad-v0", "Isaac-Velocity-Rubble-Custom-Quad-v0"):
-        assert "skrl_cfg_entry_point" not in gym.spec(task_id).kwargs
+
+@pytest.mark.parametrize("task_id", TASKS)
+def test_task_registration(task_id: str) -> None:
+    """Every task names the right settings."""
+    env_cfg, rsl_rl_cfg, skrl_cfg = TASKS[task_id]
+    spec = gym.spec(task_id)
+    assert spec.entry_point == "isaaclab.envs:ManagerBasedRLEnv"
+    assert spec.kwargs["env_cfg_entry_point"] == env_cfg
+    assert spec.kwargs["rsl_rl_cfg_entry_point"] == rsl_rl_cfg
+    assert spec.kwargs.get("skrl_cfg_entry_point") == skrl_cfg
+    assert spec.kwargs["default_agent"] == "rsl_rl"

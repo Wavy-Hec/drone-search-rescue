@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Hector Lugo
 # SPDX-License-Identifier: MIT
 
-"""Reward terms of the locomotion tasks."""
+"""Rewards of the rubble task."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
 
 _ROBOT_CFG = SceneEntityCfg("robot")
-"""Default ``asset_cfg`` of the terms below."""
 
 
 def lean_l2(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, asset_cfg: SceneEntityCfg = _ROBOT_CFG) -> torch.Tensor:
@@ -42,13 +41,10 @@ def lean_l2(env: ManagerBasedRLEnv, sensor_cfg: SceneEntityCfg, asset_cfg: Scene
 def lin_vel_overspeed_l2(
     env: ManagerBasedRLEnv, command_name: str, margin: float = 0.2, asset_cfg: SceneEntityCfg = _ROBOT_CFG
 ) -> torch.Tensor:
-    """Penalize a planar speed above the commanded one by more than ``margin`` [m/s] using L2 squared kernel.
+    """Penalize walking faster than commanded: the squared planar speed beyond the command plus ``margin`` [m/s].
 
-    ``max(|v_xy| - |command_xy| - margin, 0)^2``, with the base-frame planar velocity ``v_xy`` that
-    ``track_lin_vel_xy_exp`` compares with the command. That exponential tracking reward is flat far from the command:
-    a robot that runs away downhill at 2 m/s on a 0.7 m/s command loses hardly more of it at 3 m/s, so it holds no
-    gradient towards slowing down. This term grows with the excess speed and is zero while the speed stays within
-    ``margin`` of the command, so it does not compete with the tracking reward in normal walking.
+    ``track_lin_vel_xy_exp`` is flat far from the command, so a robot that runs away downhill gains hardly
+    anything there by slowing down.
     """
     asset: Articulation = env.scene[asset_cfg.name]
     speed = torch.linalg.norm(asset.data.root_lin_vel_b.torch[:, :2], dim=1)

@@ -1,37 +1,23 @@
 # Copyright (c) 2026 Hector Lugo
 # SPDX-License-Identifier: MIT
 
-"""The rubble task: config for training and play, the rough task's policy interface, terrain, commands and rewards.
-
-Configs are resolved like ``isaaclab train`` / ``play`` resolve them, on the CPU, without launching Isaac Sim. The
-command term and the overspeed penalty run on stand-in envs that hold only what they read.
-"""
+"""The rubble task: settings, terrain, commands, rewards and curriculum."""
 
 import math
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
 
-pytest.importorskip("isaaclab_tasks", reason="needs Isaac Lab 3.0")
+pytest.importorskip("isaaclab_tasks")
 torch = pytest.importorskip("torch")
-
-import quadruped_lab.tasks  # noqa: F401  (registers the project tasks)
-
-pytestmark = [pytest.mark.unit, pytest.mark.kitless]
 
 RUBBLE = "Isaac-Velocity-Rubble-Custom-Quad-v0"
 ROUGH = "Isaac-Velocity-Rough-Custom-Quad-v0"
 
 
-def _resolve(task_id: str, overrides: list[str] | tuple[str, ...] = (), play_mode: bool = False) -> tuple:
-    """``(env_cfg, agent_cfg)`` of a task as the ``isaaclab`` CLI resolves it."""
-    from isaaclab_tasks.utils.hydra import resolve_task_config
-
-    return resolve_task_config(task_id, "rsl_rl_cfg_entry_point", play_mode=play_mode, overrides=list(overrides))
-
-
 def _stub_env(num_envs: int, lin_vel_b: torch.Tensor | None = None, command: torch.Tensor | None = None) -> object:
-    """Stand-in env with what the command term and the reward terms below read."""
+    """An env that only has what the command and the reward read."""
     zeros = torch.zeros(num_envs, 3)
     data = SimpleNamespace(
         root_lin_vel_b=SimpleNamespace(torch=zeros if lin_vel_b is None else lin_vel_b),
@@ -72,20 +58,20 @@ def test_terrain_curriculum_follows_the_episode() -> None:
     assert float(level) == 3.5
 
 
-def test_rubble_task_resolves_for_training_and_play() -> None:
-    """Isaac Sim PhysX only, sphere-feet robot, curriculum terrain in training; the velocity base's play mode."""
+def test_rubble_task_resolves_for_training_and_play(resolve: Callable[..., tuple]) -> None:
+    """Only on Isaac Sim PhysX, with the sphere feet, and without curriculum, noise and pushes in play."""
     from quadruped_lab.assets.custom_quad import CUSTOM_QUAD_FEET_USD_PATH
 
     for overrides in ([], ["physics=isaacsim_physx"], ["physics=physx"]):
-        env_cfg, agent_cfg = _resolve(RUBBLE, overrides)
+        env_cfg, agent_cfg = resolve(RUBBLE, overrides)
         physics = env_cfg.sim.physics
         assert type(physics).__name__ == "PhysxCfg" and physics.enable_external_forces_every_iteration is False
         assert env_cfg.sim.use_newton_actuators is False
     for backend in ("newton_mjwarp", "newton_kamino", "ovphysx"):
         with pytest.raises(ValueError, match="Unknown preset"):
-            _resolve(RUBBLE, [f"physics={backend}"])
+            resolve(RUBBLE, [f"physics={backend}"])
 
-    env_cfg, agent_cfg = _resolve(RUBBLE)
+    env_cfg, agent_cfg = resolve(RUBBLE)
     robot = env_cfg.scene.robot
     assert robot.spawn.usd_path == str(CUSTOM_QUAD_FEET_USD_PATH) and robot.prim_path == "{ENV_REGEX_NS}/Robot"
     assert robot.init_state.pos == (0.0, 0.0, 0.5) and robot.actuators["base_legs"].joint_velocity_limit == 21.0
@@ -99,7 +85,7 @@ def test_rubble_task_resolves_for_training_and_play() -> None:
     assert (agent_cfg.max_iterations, agent_cfg.save_interval) == (2000, 100)
     assert agent_cfg.experiment_name == "custom_quad_rubble"
 
-    play_cfg, _ = _resolve(RUBBLE, play_mode=True)
+    play_cfg, _ = resolve(RUBBLE, play_mode=True)
     generator = play_cfg.scene.terrain.terrain_generator
     assert play_cfg.scene.num_envs <= 50
     assert (generator.num_rows, generator.num_cols, generator.curriculum) == (5, 5, False)
@@ -107,12 +93,12 @@ def test_rubble_task_resolves_for_training_and_play() -> None:
     assert play_cfg.scene.terrain.max_init_terrain_level is None
 
 
-def test_rubble_task_keeps_the_rough_policy_interface() -> None:
-    """Same observation terms, actions, timing, height scanner, command box and network as the rough task."""
+def test_rubble_task_keeps_the_rough_policy_interface(resolve: Callable[..., tuple]) -> None:
+    """Observations, actions, timing, scan, command ranges and network, so that the checkpoint fits."""
     from isaaclab.managers import ObservationTermCfg
 
-    rubble, rubble_agent = _resolve(RUBBLE)
-    rough, rough_agent = _resolve(ROUGH)
+    rubble, rubble_agent = resolve(RUBBLE)
+    rough, rough_agent = resolve(ROUGH)
     group, rough_group = rubble.observations.policy, rough.observations.policy
 
     def terms(g: object) -> list[str]:
@@ -128,14 +114,13 @@ def test_rubble_task_keeps_the_rough_policy_interface() -> None:
     a, b = rubble.actions.joint_pos, rough.actions.joint_pos
     assert (a.scale, a.use_default_offset, a.joint_names) == (b.scale, b.use_default_offset, b.joint_names)
     assert (rubble.sim.dt, rubble.decimation) == (rough.sim.dt, rough.decimation) == (0.005, 4)
-    # the rough task's execution settings: Isaac Lab's actuator path and the same Isaac Sim PhysX preset
     assert rubble.sim.physics == rough.sim.physics and rubble.sim.use_newton_actuators is False
     scan, rough_scan = rubble.scene.height_scanner, rough.scene.height_scanner
     assert (scan.prim_path, scan.offset.pos, scan.ray_alignment) == (rough_scan.prim_path, rough_scan.offset.pos, "yaw")
     assert scan.pattern_cfg == rough_scan.pattern_cfg and scan.mesh_prim_paths == rough_scan.mesh_prim_paths
     for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_z"):
         assert getattr(rubble.commands.base_velocity.ranges, axis) == getattr(rough.commands.base_velocity.ranges, axis)
-    # the default pose and the motor model stay the robot's: the action means what it means in the rough task
+    # the same default pose and motor, so an action means the same
     robot, rough_robot = rubble.scene.robot, rough.scene.robot
     assert robot.init_state.joint_pos == rough_robot.init_state.joint_pos
     for key in ("stiffness", "damping", "actuator_effort_limit", "saturation_effort", "actuator_velocity_limit"):
@@ -151,7 +136,7 @@ def test_rubble_task_keeps_the_rough_policy_interface() -> None:
 
 
 def test_rubble_terrain_ranges() -> None:
-    """Shares in whole curriculum columns, slopes up to 28 deg, steps up to 0.18 m; the terrain builds on the CPU."""
+    """Whole columns per terrain, slopes up to 28 deg, steps up to 0.18 m. The generator can build it."""
     import numpy as np
 
     from isaaclab.terrains import TerrainGenerator
@@ -162,7 +147,7 @@ def test_rubble_terrain_ranges() -> None:
     sub = RUBBLE_TERRAINS_CFG.sub_terrains
     shares = np.array([s.proportion for s in sub.values()])
     assert shares.sum() == pytest.approx(1.0)
-    # the generator's column assignment (TerrainGenerator._generate_curriculum_terrains): whole columns per type
+    # how the terrain generator assigns the columns
     columns = [int(np.min(np.where(i / 20 + 0.001 < np.cumsum(shares))[0])) for i in range(20)]
     assert np.bincount(columns, minlength=len(sub)).tolist() == [round(20 * s) for s in shares]
     assert math.degrees(math.atan(MAX_SLOPE)) == pytest.approx(28.0)
@@ -174,8 +159,7 @@ def test_rubble_terrain_ranges() -> None:
 
     generator = TerrainGenerator(replace(RUBBLE_TERRAINS_CFG, curriculum=True, seed=0), device="cpu")
     assert generator.terrain_origins.shape == (10, 20, 3) and np.isfinite(generator.terrain_mesh.vertices).all()
-    # along the centre line of a slope tile (y = 4 m) at the highest difficulty the face rises at MAX_SLOPE from the
-    # tile's border to the height of the platform
+    # on the centre line of the steepest slope tile (y = 4 m), between its border and the platform
     slope_cfg = replace(sub["slope"], size=RUBBLE_TERRAINS_CFG.size)
     mesh = slope_cfg.function(1.0, slope_cfg)[0][0]
     on_line = np.abs(mesh.vertices[:, 1] - 4.0) < 0.5 * RUBBLE_TERRAINS_CFG.horizontal_scale
@@ -184,20 +168,20 @@ def test_rubble_terrain_ranges() -> None:
     assert np.polyfit(x[ramp], height[ramp], 1)[0] == pytest.approx(MAX_SLOPE, rel=0.02)
 
 
-def test_rubble_commands_follow_the_path_follower() -> None:
-    """Most commands walk forward at 0.3-0.7 m/s; turns on the spot, standing, faster walking and the rough box."""
+def test_rubble_commands_follow_the_path_follower(resolve: Callable[..., tuple]) -> None:
+    """Mostly walking forward at 0.3 to 0.7 m/s, also turning, standing and faster walking, all within the ranges."""
     from isaaclab.utils import replace
 
     from quadruped_lab.tasks.locomotion.config.custom_quad.rubble_env_cfg import RUBBLE_COMMAND_MODES
     from quadruped_lab.tasks.locomotion.mdp import MixedVelocityCommandCfg
     from quadruped_lab.tasks.locomotion.mdp.commands import MixedVelocityCommand, mode_tensors, sample_mixed_commands
 
-    env_cfg, _ = _resolve(RUBBLE)
+    env_cfg, _ = resolve(RUBBLE)
     cmd_cfg = env_cfg.commands.base_velocity
     assert isinstance(cmd_cfg, MixedVelocityCommandCfg) and cmd_cfg.heading_command is False
     assert cmd_cfg.resampling_time_range == (4.0, 8.0) and set(cmd_cfg.modes) == set(RUBBLE_COMMAND_MODES)
-    # override a mode from the command line, as Hydra does it
-    tuned, _ = _resolve(RUBBLE, ["env.commands.base_velocity.modes.walk.weight=0.3"])
+    # a mode can be changed on the command line
+    tuned, _ = resolve(RUBBLE, ["env.commands.base_velocity.modes.walk.weight=0.3"])
     assert tuned.commands.base_velocity.modes["walk"].weight == 0.3
 
     weights, low, high, either_way = mode_tensors(cmd_cfg.modes)
@@ -222,7 +206,6 @@ def test_rubble_commands_follow_the_path_follower() -> None:
     with pytest.raises(ValueError, match="is empty"):
         mode_tensors({"bad": replace(RUBBLE_COMMAND_MODES["walk"], lin_vel_x=(0.7, 0.3))})
 
-    # the command term on a stand-in env: zero commands for standing envs, no heading control, modes in range
     term = MixedVelocityCommand(replace(cmd_cfg, debug_vis=False), _stub_env(4096))
     term.reset()
     term.compute(0.02)
@@ -236,14 +219,14 @@ def test_rubble_commands_follow_the_path_follower() -> None:
         MixedVelocityCommand(replace(cmd_cfg, debug_vis=False, modes=modes), _stub_env(8))
 
 
-def test_rubble_rewards_use_the_real_feet() -> None:
-    """Feet air time on the feet, calf and hip contacts penalized, falls are trunk or thigh contacts, new terms."""
+def test_rubble_rewards_use_the_real_feet(resolve: Callable[..., tuple]) -> None:
+    """Terms and weights, and the penalty for walking faster than commanded."""
     from isaaclab.envs import mdp as base_mdp
 
     from quadruped_lab.tasks.locomotion.config.custom_quad.rubble_env_cfg import RUBBLE_BASE_HEIGHT
     from quadruped_lab.tasks.locomotion.mdp import lin_vel_overspeed_l2
 
-    env_cfg, _ = _resolve(RUBBLE)
+    env_cfg, _ = resolve(RUBBLE)
     r = env_cfg.rewards
     assert r.feet_air_time.params["sensor_cfg"].body_names == ".*_foot" and r.feet_air_time.weight == 0.125
     assert r.undesired_contacts.params["sensor_cfg"].body_names == [".*_calf", ".*_hip"]
@@ -258,10 +241,9 @@ def test_rubble_rewards_use_the_real_feet() -> None:
     assert (r.track_lin_vel_xy_exp.weight, r.track_ang_vel_z_exp.weight) == (3.0, 1.5)
     assert r.dof_torques_l2.weight == -1.0e-4
     assert r.lean_l2.weight == -5.0 and r.flat_orientation_l2.weight == 0.0
-    # every reward and termination reads a body the contact sensor covers (all links of the robot)
     assert env_cfg.scene.contact_forces.prim_path == "{ENV_REGEX_NS}/Robot/[^/]*"
 
-    # overspeed: nothing within the margin of the command, then the squared excess
+    # nothing within the margin of the command, then the squared excess
     speed = torch.tensor([[0.7, 0.0, 0.0], [0.9, 0.0, 0.0], [0.0, 1.0, 0.0], [2.2, 0.0, 0.3], [0.0, 0.0, 0.0]])
     command = torch.tensor([[0.7, 0.0, 0.0]] * 4 + [[0.0, 0.0, 0.0]])
     penalty = lin_vel_overspeed_l2(_stub_env(5, speed, command), "base_velocity", margin=0.2)

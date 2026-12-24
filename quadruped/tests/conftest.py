@@ -1,64 +1,40 @@
 # Copyright (c) 2026 Hector Lugo
 # SPDX-License-Identifier: MIT
 
-"""Shared fixtures of the kit-less test suite.
-
-Nothing here launches Isaac Sim. Tests that need Isaac Lab, torch, ``pxr`` or the original 2.x sources skip
-themselves when those are missing, so the suite also runs in a plain Python environment with only numpy and pytest:
-the pure-Python checks of the tooling run there, everything else reports a skip reason.
-"""
+"""Shared fixtures. The tests run on the CPU without Isaac Sim, and skip what is not installed."""
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
 PROJECT = Path(__file__).resolve().parents[1]
-
-
-def _is_lfs_pointer(path: Path) -> bool:
-    """Whether ``path`` is a Git LFS pointer file instead of the object it stands for."""
-    return path.stat().st_size < 1024 and path.read_bytes().startswith(b"version https://git-lfs")
-
-
-@pytest.fixture(scope="session")
-def project_dir() -> Path:
-    """Root of the project checkout."""
-    return PROJECT
-
-
-@pytest.fixture(scope="session")
-def load_script() -> Callable[[str], ModuleType]:
-    """Import ``scripts/<name>.py`` as a module (once per session)."""
-
-    def load(name: str) -> ModuleType:
-        if name in sys.modules:
-            return sys.modules[name]
-        spec = importlib.util.spec_from_file_location(name, PROJECT / "scripts" / f"{name}.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module  # dataclasses in the scripts resolve their module through sys.modules
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            del sys.modules[name]
-            raise
-        return module
-
-    return load
+sys.path.insert(0, str(PROJECT / "scripts"))
 
 
 @pytest.fixture(scope="session")
 def require_file() -> Callable[[Path], Path]:
-    """Return ``path`` if it exists with real content; skip the test for a missing file or an LFS pointer."""
+    """Return the path of a file, or skip the test if it is missing or only a Git LFS pointer."""
 
     def require(path: Path) -> Path:
-        if not path.is_file() or _is_lfs_pointer(path):
-            pytest.skip(f"{path.name} is missing or an un-smudged Git LFS pointer (run `git lfs pull`)")
+        if not path.is_file() or path.read_bytes().startswith(b"version https://git-lfs"):
+            pytest.skip(f"{path.name} is not downloaded")
         return path
 
     return require
+
+
+@pytest.fixture(scope="session")
+def resolve() -> Callable[..., tuple]:
+    """``(env_cfg, agent_cfg)`` of a task, resolved as ``isaaclab train`` and ``isaaclab play`` do it."""
+    from isaaclab_tasks.utils.hydra import resolve_task_config
+
+    import quadruped_lab.tasks  # noqa: F401  (registers the tasks)
+
+    def resolve_task(task_id: str, overrides: tuple[str, ...] = (), play_mode: bool = False) -> tuple:
+        return resolve_task_config(task_id, "rsl_rl_cfg_entry_point", play_mode=play_mode, overrides=list(overrides))
+
+    return resolve_task

@@ -4,23 +4,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Custom quadruped velocity-tracking environments.
-
-The 2.x task IDs are kept. The ``-Play-v0`` variants are not registered any more: in Isaac Lab 3.0,
-``isaaclab play`` applies the env config's ``play_mode()`` automatically (``--train_env_cfg`` skips it), and the
-velocity base ``play_mode()`` already performs every change the 2.x ``*_PLAY`` classes made.
-
-The project's ``isaaclab.tasks`` entry point imports ``quadruped_lab.tasks``, whose ``import_packages`` call imports
-this package and runs the registrations below.
-"""
+"""Registers the four velocity-tracking tasks of the custom quadruped."""
 
 import gymnasium as gym
 
 from . import agents
-
-##
-# Register Gym environments.
-##
 
 gym.register(
     id="Isaac-Velocity-Flat-Custom-Quad-v0",
@@ -46,8 +34,6 @@ gym.register(
     },
 )
 
-# Rubble terrain like the rescue finale's SAR site, sphere feet, path-follower-like commands; fine-tunes the 2.x policy.
-# Only rsl_rl is registered: the rescue finale loads rsl-rl checkpoints of this runner.
 gym.register(
     id="Isaac-Velocity-Rubble-Custom-Quad-v0",
     entry_point="isaaclab.envs:ManagerBasedRLEnv",
@@ -59,8 +45,7 @@ gym.register(
     },
 )
 
-# EXPERIMENTAL: depth-camera redesign. Only rsl_rl is registered: the 2.x skrl yaml describes an MLP on a flat
-# observation vector and cannot consume the (N, 1, H, W) depth group.
+# No skrl settings here: those files describe a plain MLP, which cannot read an image.
 gym.register(
     id="Isaac-Velocity-Rough-Depth-Custom-Quad-v0",
     entry_point="isaaclab.envs:ManagerBasedRLEnv",

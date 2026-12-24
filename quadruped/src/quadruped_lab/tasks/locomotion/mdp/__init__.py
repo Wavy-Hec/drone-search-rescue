@@ -1,11 +1,9 @@
 # Copyright (c) 2026 Hector Lugo
 # SPDX-License-Identifier: MIT
 
-"""MDP terms of the locomotion tasks beyond those of Isaac Lab's velocity task.
+"""Commands, rewards and the curriculum that Isaac Lab's velocity task does not have.
 
-The command implementation (:mod:`.commands`) is referenced lazily by its config's ``class_type`` string, so importing
-this package (and the env configs) stays cheap and works before the simulator is launched. The task registration
-skips this package (``import_packages`` in :mod:`quadruped_lab.tasks` blacklists ``.mdp``).
+``commands.py`` is only named as a string in its config, so that the configs can be imported before the simulator runs.
 """
 
 from .commands_cfg import MixedVelocityCommandCfg, VelocityModeCfg

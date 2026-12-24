@@ -3,9 +3,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Paths and configurations for project-owned assets."""
+"""The robot: its USD files (``data/``) and its Isaac Lab configuration."""
 
 from pathlib import Path
 
 QUADRUPED_LAB_ASSETS_DIR = Path(__file__).resolve().parent / "data"
-"""Path to project-owned asset data."""

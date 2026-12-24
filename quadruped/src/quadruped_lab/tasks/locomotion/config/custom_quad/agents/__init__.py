@@ -3,4 +3,4 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Agent configurations (rsl-rl, skrl) of the custom quadruped tasks."""
+"""PPO settings of the custom quadruped's tasks, for rsl-rl and skrl."""
