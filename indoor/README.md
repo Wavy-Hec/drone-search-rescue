@@ -168,7 +168,7 @@ was not tuned. The simulated laser is a good one (1.5 cm noise). With the noise 
 distance) `lidar_slam` was 11 cm off, on 12 drives in the 2-D simulator below.
 
 It cannot do three things yet: close loops, find itself again after being carried away, and correct a scan for the
-robot's own motion while the laser turns.
+robot's own motion while the laser turns. The option `--turning` of the 2-D simulator below makes such scans.
 
 ## Without Isaac Lab
 

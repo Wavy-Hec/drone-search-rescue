@@ -46,7 +46,7 @@ def test_a_carmen_log(tmp_path):
         f"FLASER 361 {ranges} 9 9 9 5.0 8.0 {math.pi / 2} 100.2 host 0.3",
     ]
     head, rows = convert(tmp_path, lines, "robot.log")
-    assert head == pytest.approx([-math.pi / 2, math.radians(0.5), 0.1, 81.0, 0.0, 0.0])
+    assert head == pytest.approx([-math.pi / 2, math.radians(0.5), 0.1, 81.0, 0.0, 0.0, 0.0])
     np.testing.assert_allclose(rows[:, 0], [0.0, 0.2])
     np.testing.assert_allclose(rows[:, 1:4], [[0, 0, 0], [1, 0, 0]], atol=1e-6)  # it drove ahead, by its odometry
     assert rows.shape == (2, 4 + 361) and (rows[:, 4:-1] == 2.5).all() and np.isinf(rows[:, -1]).all()

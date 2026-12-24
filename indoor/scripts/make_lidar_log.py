@@ -4,8 +4,9 @@
     python indoor/scripts/make_lidar_log.py --seed 100 --out logs
 
 The robot explores a random damaged floor. Then it drives the same way again with limited speed and turn rate, a noisy
-laser and an odometry that drifts. A real laser turns on while the robot drives; here every scan is taken in one moment.
-Writes ``floor_100.log`` and ``floor_100.truth.tum``, see ``indoor_sar/lidar_log.py``.
+laser and an odometry that drifts. A real laser needs 0.1 to 0.2 s for one turn, and the robot drives on while it turns.
+That is what ``--turning`` does, with 0.1 s; without it every scan is taken in one moment. Writes ``floor_100.log`` and
+``floor_100.truth.tum``, see ``indoor_sar/lidar_log.py``.
 """
 
 from __future__ import annotations
@@ -25,8 +26,9 @@ from indoor_sar.lidar_log import DriveLog
 from indoor_sar.standin import cast, exploration_path, make_floor
 
 RESOLUTION = 0.1  # of the floor plan [m]
-DT = 0.1  # one scan every 0.1 s
+DT = 0.1  # from scan to scan, and what a turning laser needs for one turn [s]
 SPEED, TURN_RATE = 0.5, 1.0  # [m/s], [rad/s]
+RAYS = 360  # of one scan
 SENSOR = (0.12, 0.0)  # the laser sits a little ahead of the middle of the robot [m]
 
 
@@ -50,11 +52,15 @@ def drive(path: np.ndarray) -> np.ndarray:
 
 
 def record(log: DriveLog, occupied: np.ndarray, truth: np.ndarray) -> None:
-    """Take a scan at each of the poses ``truth``."""
+    """Take a scan at each of the poses ``truth``. While a turning laser takes one, the robot drives on to the next."""
+    share = np.arange(len(log.angles)) * log.time_step / DT  # of the way to the next pose, when each ray is measured
     for i, pose in enumerate(truth):
-        c, s = math.cos(pose[2]), math.sin(pose[2])
-        laser = pose[:2] + [c * SENSOR[0] - s * SENSOR[1], s * SENSOR[0] + c * SENSOR[1]]
-        log.add(i * DT, pose, cast(occupied, RESOLUTION, laser, log.angles + pose[2], log.range_max))
+        step = truth[min(i + 1, len(truth) - 1)] - pose
+        step[2] = wrap_angle(step[2])
+        x, y, yaw = pose[:, None] + step[:, None] * share  # in a straight line: the arc is less than 1 mm beside it
+        c, s = np.cos(yaw), np.sin(yaw)
+        laser = np.stack([x + c * SENSOR[0] - s * SENSOR[1], y + s * SENSOR[0] + c * SENSOR[1]])
+        log.add(i * DT, pose, cast(occupied, RESOLUTION, laser, log.angles + yaw, log.range_max))
 
 
 def main() -> None:
@@ -64,6 +70,7 @@ def main() -> None:
     parser.add_argument("--range-noise", type=float, default=0.015, help="of the laser, standard deviation [m]")
     parser.add_argument("--range-noise-share", type=float, default=0.0, help="and this share of the range on top")
     parser.add_argument("--drift", type=float, default=1.0, help="scale of the odometry's drift; 0: none")
+    parser.add_argument("--turning", action="store_true", help="the laser turns while the robot drives")
     args = parser.parse_args()
 
     occupied, start = make_floor(args.seed, resolution=RESOLUTION)
@@ -75,7 +82,9 @@ def main() -> None:
     name = args.out / f"floor_{args.seed}"
     with DriveLog(
         name,
+        RAYS,
         sensor=SENSOR,
+        time_step=DT / RAYS if args.turning else 0.0,
         range_noise=args.range_noise,
         range_noise_share=args.range_noise_share,
         drift=args.drift,

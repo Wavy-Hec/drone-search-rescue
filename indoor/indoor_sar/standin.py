@@ -117,13 +117,14 @@ def sense(occupied: np.ndarray, known: np.ndarray, cell: tuple[int, int], range_
 def cast(occupied: np.ndarray, resolution: float, xy: np.ndarray, angles: np.ndarray, max_range: float) -> np.ndarray:
     """What a perfect laser at ``xy`` measures along each of the ``angles`` [m], ``inf`` beyond ``max_range``.
 
-    Every ray walks from cell border to cell border (Amanatides and Woo, 1987), all rays in step.
+    ``xy`` is one place ``(2,)``, or one for every ray ``(2, N)``. Every ray walks from cell border to cell border
+    (Amanatides and Woo, 1987), all rays in step.
     """
     ny, nx = occupied.shape
     direction = np.stack([np.cos(angles), np.sin(angles)])
     direction[np.abs(direction) < 1e-12] = 1e-12
-    start = np.asarray(xy, dtype=float)[:, None] / resolution
-    cell = np.repeat(np.floor(start).astype(int), len(angles), axis=1)
+    start = np.broadcast_to(np.asarray(xy, dtype=float).reshape(2, -1) / resolution, (2, len(angles)))
+    cell = np.floor(start).astype(int)
     step = np.sign(direction).astype(int)
     border = (cell + (step > 0) - start) / direction  # distance to the next border in x and in y, in cells
     per_cell = 1.0 / np.abs(direction)

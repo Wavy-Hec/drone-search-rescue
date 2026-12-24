@@ -1,7 +1,9 @@
 """The recorded drives for the C++ SLAM (``lidar_slam/``): two text files, what the robot measured and where it was.
 
-``name.log`` starts with ``angle_min angle_step range_min range_max sensor_x sensor_y`` [rad, m]. Then every scan is a
-line ``t odom_x odom_y odom_yaw range_0 range_1 ...``, with ``inf`` for a ray that met nothing.
+``name.log`` starts with ``angle_min angle_step range_min range_max sensor_x sensor_y time_step`` [rad, m, s]. Then
+every scan is a line ``t odom_x odom_y odom_yaw range_0 range_1 ...``, with ``inf`` for a ray that met nothing.
+``t`` and the odometry belong to the first ray, and every other ray is ``time_step`` later than the one before; 0 is a
+laser that measures all of them in one moment.
 
 ``name.truth.tum`` holds the true poses as ``t x y z qx qy qz qw``, the TUM format. The odometry starts at the true
 pose, so both files are in the same frame.
@@ -31,6 +33,7 @@ class DriveLog:
         rays: int = 360,
         range_max: float = 8.0,
         sensor: tuple[float, float] = (0.12, 0.0),
+        time_step: float = 0.0,
         *,
         range_noise: float = 0.015,
         range_noise_share: float = 0.0,
@@ -39,6 +42,7 @@ class DriveLog:
     ):
         self.angles = -math.pi + 2.0 * math.pi * np.arange(rays) / rays  # of the rays, in the robot's frame [rad]
         self.range_max = range_max
+        self.time_step = time_step
         self.range_noise, self.range_noise_share = range_noise, range_noise_share
         self.rng = np.random.default_rng(seed)
         self.odometer = DriftingOdometry(OdometryDriftCfg().scaled(drift), self.rng)
@@ -47,7 +51,8 @@ class DriveLog:
         self._log = open(f"{name}.log", "w")  # noqa: SIM115 (closed by __exit__)
         self._truth = open(f"{name}.truth.tum", "w")  # noqa: SIM115
         step = self.angles[1] - self.angles[0]
-        self._log.write(f"{self.angles[0]:.9f} {step:.9f} {RANGE_MIN} {range_max} {sensor[0]} {sensor[1]}\n")
+        head = f"{self.angles[0]:.9f} {step:.9f} {RANGE_MIN} {range_max} {sensor[0]} {sensor[1]} {time_step:.9f}"
+        self._log.write(head + "\n")
 
     def __enter__(self) -> DriveLog:
         return self

@@ -40,7 +40,7 @@ def read_map(path: Path) -> np.ndarray:
 
 def walls(ranges: np.ndarray, head: list[float], poses: np.ndarray) -> np.ndarray:
     """Where the rays end when the robot took the scans at ``poses`` ``(N, 3)``. ``head`` is the log's first line."""
-    first, step, low, high, x, y = head
+    first, step, low, high, x, y, _ = head
     seen = (ranges >= low) & (ranges <= min(high, 12.0))
     angles = first + step * np.arange(ranges.shape[1])
     ax, ay = x + np.where(seen, ranges, 0) * np.cos(angles), y + np.where(seen, ranges, 0) * np.sin(angles)

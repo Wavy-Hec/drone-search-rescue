@@ -78,7 +78,7 @@ def main() -> None:
     step = math.pi / (rays - rays % 2)  # 361 rays every half degree include both ends, 180 every degree do not
     args.log.parent.mkdir(parents=True, exist_ok=True)
     with open(args.log, "w") as log:
-        log.write(f"{-math.pi / 2:.9f} {step:.9f} 0.1 {NO_ECHO} 0 0\n")
+        log.write(f"{-math.pi / 2:.9f} {step:.9f} 0.1 {NO_ECHO} 0 0 0\n")
         for t, (x, y, yaw), scan in zip(times - times[0], poses, ranges, strict=True):
             log.write(f"{t:.3f} {x:.6f} {y:.6f} {math.remainder(yaw, 2 * math.pi):.6f} ")
             log.write(" ".join("inf" if r >= NO_ECHO else f"{r:.3f}" for r in scan) + "\n")

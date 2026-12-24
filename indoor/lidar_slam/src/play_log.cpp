@@ -67,23 +67,28 @@ class LogPlayer : public rclcpp::Node {
     Clock::time_point begin;
     double first = 0.0;
     std::size_t scans = 0;
-    LaserLog::Record scan, last;
-    while (rclcpp::ok() && log_.next(scan)) {
-      if (scans == 0) {
+    LaserLog::Record now, before, sent;
+    while (rclcpp::ok() && log_.next(now)) {
+      if (before.ranges.empty()) {
         begin = Clock::now();
-        first = scan.time;
+        first = now.time;
         static_broadcaster_.sendTransform(
             transform(stamp(first), "base_link", "laser", {log_.sensor.x(), log_.sensor.y(), 0.0}));
       }
-      const std::chrono::duration<double> since_begin((scan.time - first) / rate_);
+      const std::chrono::duration<double> since_begin((now.time - first) / rate_);
       std::this_thread::sleep_until(begin + std::chrono::duration_cast<Clock::duration>(since_begin));
-      if (scans > 0) note(last);  // with what the SLAM knows by the time of the next scan
-      publish(scan);
-      std::swap(last, scan);
-      ++scans;
+      if (scans > 0) note(sent);  // with what the SLAM knows by the time it gets the next scan
+      publish_clock(now.time);
+      broadcaster_.sendTransform(transform(stamp(now.time), "odom", "base_link", now.odometry));
+      sent = log_.time_step > 0.0 ? before : now;  // a laser that turns has a scan complete when the next one begins
+      if (!sent.ranges.empty()) {
+        publish_scan(sent);
+        ++scans;
+      }
+      std::swap(before, now);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    if (scans > 0) note(last);
+    if (scans > 0) note(sent);
     RCLCPP_INFO(get_logger(), "%zu scans played, %zu of them with a pose on the map", scans, noted_);
   }
 
@@ -93,30 +98,30 @@ class LogPlayer : public rclcpp::Node {
     return rclcpp::Time(100, 0, RCL_ROS_TIME) + rclcpp::Duration::from_seconds(time);
   }
 
-  void wait_for_a_listener() {
+  void publish_clock(double time) {
     rosgraph_msgs::msg::Clock clock;
-    clock.clock = stamp(0.0);
+    clock.clock = stamp(time);
+    clock_publisher_->publish(clock);
+  }
+
+  void wait_for_a_listener() {
     RCLCPP_INFO(get_logger(), "waiting for a SLAM to listen to `scan`");
     while (rclcpp::ok() && scan_publisher_->get_subscription_count() == 0) {
-      clock_publisher_->publish(clock);
+      publish_clock(0.0);
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     std::this_thread::sleep_for(std::chrono::seconds(1));  // for tf and /clock to connect too
   }
 
-  void publish(const LaserLog::Record& record) {
-    const rclcpp::Time time = stamp(record.time);
-    rosgraph_msgs::msg::Clock clock;
-    clock.clock = time;
-    clock_publisher_->publish(clock);
-    broadcaster_.sendTransform(transform(time, "odom", "base_link", record.odometry));
+  void publish_scan(const LaserLog::Record& record) {
     sensor_msgs::msg::LaserScan scan;
-    scan.header.stamp = time;
+    scan.header.stamp = stamp(record.time);
     scan.header.frame_id = "laser";
     scan.angle_min = static_cast<float>(log_.angle_min);
     scan.angle_increment = static_cast<float>(log_.angle_step);
     scan.angle_max =
         static_cast<float>(log_.angle_min + log_.angle_step * static_cast<double>(record.ranges.size() - 1));
+    scan.time_increment = static_cast<float>(log_.time_step);
     scan.range_min = static_cast<float>(log_.range_min);
     scan.range_max = static_cast<float>(log_.range_max);
     scan.ranges.assign(record.ranges.begin(), record.ranges.end());

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -68,7 +69,7 @@ def test_the_log_holds_what_the_robot_measured(tmp_path):
         lines = logs[name].splitlines()
         head = [float(v) for v in lines[0].split()]
         rows = np.array([[float(v) for v in line.split()] for line in lines[1:]])
-        assert len(head) == 6
+        assert len(head) == 7 and head[6] == 0.0
         assert rows.shape == (len(truth), 4 + 360)
         np.testing.assert_allclose(rows[0, 1:4], truth[0], atol=1e-6)  # both start at the true pose
         off[name] = np.hypot(*(rows[:, 1:3] - truth[:, :2]).T).max()
@@ -84,6 +85,37 @@ def test_the_log_holds_what_the_robot_measured(tmp_path):
     tum = read_tum(tmp_path / "some.truth.tum")
     np.testing.assert_allclose(tum[:, 1:3], truth[:, :2], atol=1e-6)
     np.testing.assert_allclose(np.cos(tum[:, 3] - truth[:, 2]), 1.0, atol=1e-9)
+
+
+def test_every_ray_of_a_turning_laser_starts_where_the_robot_is_by_then(tmp_path):
+    truth = np.array([[1.0, 1.0, 3.1], [1.05, 1.02, -3.083]])  # one step of 0.1 s; the heading passes 180 degrees
+    with DriveLog(tmp_path / "turning", 4, sensor=maker.SENSOR, time_step=0.025, range_noise=0.0) as log:
+        maker.record(log, room(), truth)
+    lines = (tmp_path / "turning.log").read_text().splitlines()
+    head, first, last = (np.array(line.split(), float) for line in lines)
+    assert head[6] == 0.025
+    np.testing.assert_allclose(first[1:4], truth[0], atol=1e-6)  # the odometry is that of the first ray
+    for k in range(4):
+        x, y, yaw = 1.0 + 0.05 * k / 4, 1.0 + 0.02 * k / 4, 3.1 + 0.1 * k / 4
+        sensor = x + maker.SENSOR[0] * math.cos(yaw), y + maker.SENSOR[0] * math.sin(yaw)
+        assert first[4 + k] == pytest.approx(to_the_wall(*sensor, yaw + head[0] + k * head[1]), abs=2e-4)
+        sensor = 1.05 + maker.SENSOR[0] * math.cos(-3.083), 1.02 + maker.SENSOR[0] * math.sin(-3.083)
+        assert last[4 + k] == pytest.approx(to_the_wall(*sensor, -3.083 + head[0] + k * head[1]), abs=1e-4)  # it stands
+
+
+def test_the_option_turning_only_changes_the_later_rays(tmp_path, monkeypatch):
+    logs = []
+    for option in ([], ["--turning"]):
+        command = ["make_lidar_log.py", "--seed", "203", "--out", str(tmp_path), "--range-noise", "0", *option]
+        monkeypatch.setattr(sys, "argv", command)
+        maker.main()
+        head, *rows = (tmp_path / "floor_203.log").read_text().splitlines()
+        logs.append((float(head.split()[6]), np.array([row.split() for row in rows], float)))
+    (at_once, a), (turning, b) = logs
+    assert at_once == 0.0
+    assert maker.RAYS * turning == pytest.approx(maker.DT, rel=1e-5)
+    np.testing.assert_array_equal(a[:, :5], b[:, :5])  # time, odometry and the first ray
+    assert not np.array_equal(a[:, 5:], b[:, 5:])
 
 
 def test_a_log_can_be_read_while_it_is_written(tmp_path):

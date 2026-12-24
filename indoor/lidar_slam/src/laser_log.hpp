@@ -12,7 +12,7 @@
 
 namespace lidar_slam {
 
-/// First line `angle_min angle_step range_min range_max sensor_x sensor_y`, then one line per scan:
+/// First line `angle_min angle_step range_min range_max sensor_x sensor_y time_step`, then one line per scan:
 /// `t odom_x odom_y odom_yaw range_0 range_1 ...`, with `inf` for a ray that met nothing.
 class LaserLog {
  public:
@@ -26,12 +26,13 @@ class LaserLog {
     std::string line;
     if (!file_ || !std::getline(file_, line)) throw std::runtime_error("cannot read " + path);
     const std::vector<double> head = numbers(line);
-    if (head.size() != 6) throw std::runtime_error(path + ": the first line must have 6 numbers");
+    if (head.size() != 7) throw std::runtime_error(path + ": the first line must have 7 numbers");
     angle_min = head[0];
     angle_step = head[1];
     range_min = head[2];
     range_max = head[3];
     sensor = {head[4], head[5]};
+    time_step = head[6];
   }
 
   /// The next scan; false at the end of the file.
@@ -48,6 +49,7 @@ class LaserLog {
 
   double angle_min = 0.0, angle_step = 0.0, range_min = 0.0, range_max = 0.0;
   Point sensor = Point::Zero();  ///< where the laser sits on the robot
+  double time_step = 0.0;        ///< from one ray to the next [s]; 0 if they were all measured in one moment
 
  private:
   /// Not `stream >> double`: that cannot read "inf".
