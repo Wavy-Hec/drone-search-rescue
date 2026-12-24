@@ -67,7 +67,8 @@ RTX 5080; watch `Episode_Termination/reached`, the share of robots that got to t
 until Ctrl+C. The third line measures it on 48 floors it was not trained on; the last one does the same with a robot that
 knows the floor plan, for comparison.
 
-The robot that knows the floor plan reached 198 of 200 goals. The full training has not been run yet.
+The full training has not been run yet. After 20 of the 300 rounds, on a CPU with 512 robots, the policy reached 156 of
+200 goals on those floors. The robot that knows the floor plan reached 198.
 
 ## 3. Live in ROS 2
 
