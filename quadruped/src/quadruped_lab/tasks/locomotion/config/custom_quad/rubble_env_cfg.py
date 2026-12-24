@@ -67,6 +67,7 @@ from quadruped_lab.assets.custom_quad import CUSTOM_QUAD_FEET_CFG
 from quadruped_lab.tasks.locomotion.mdp import (
     MixedVelocityCommandCfg,
     VelocityModeCfg,
+    lean_l2,
     lin_vel_overspeed_l2,
     terrain_levels_tracking,
 )
@@ -182,6 +183,9 @@ class CustomQuadRubbleRewardsCfg(RewardsCfg):
     lin_vel_overspeed_l2 = RewTerm(
         func=lin_vel_overspeed_l2, weight=-2.0, params={"command_name": "base_velocity", "margin": 0.2}
     )
+    # Without it the policy walked with the trunk 10 to 30 degrees to one side, and a laser on its back looked at the
+    # ground there. Measured against the ground, not against gravity: it may follow a slope.
+    lean_l2 = RewTerm(func=lean_l2, weight=-5.0, params={"sensor_cfg": SceneEntityCfg("height_scanner")})
     termination_penalty = RewTerm(func=mdp.is_terminated, weight=-100.0)
 
 

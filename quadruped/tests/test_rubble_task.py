@@ -257,6 +257,7 @@ def test_rubble_rewards_use_the_real_feet() -> None:
     assert r.alive.func is base_mdp.is_alive and r.alive.weight == 1.0
     assert (r.track_lin_vel_xy_exp.weight, r.track_ang_vel_z_exp.weight) == (3.0, 1.5)
     assert r.dof_torques_l2.weight == -1.0e-4
+    assert r.lean_l2.weight == -5.0 and r.flat_orientation_l2.weight == 0.0
     # every reward and termination reads a body the contact sensor covers (all links of the robot)
     assert env_cfg.scene.contact_forces.prim_path == "{ENV_REGEX_NS}/Robot/[^/]*"
 
@@ -265,3 +266,40 @@ def test_rubble_rewards_use_the_real_feet() -> None:
     command = torch.tensor([[0.7, 0.0, 0.0]] * 4 + [[0.0, 0.0, 0.0]])
     penalty = lin_vel_overspeed_l2(_stub_env(5, speed, command), "base_velocity", margin=0.2)
     assert penalty.tolist() == pytest.approx([0.0, 0.0, 0.01, 1.3**2, 0.0], abs=1e-6)
+
+
+def test_lean_is_measured_against_the_ground() -> None:
+    """Parallel to a slope is no lean, upright on it is; on flat ground it is the lean against gravity."""
+    from isaaclab.managers import SceneEntityCfg
+    from isaaclab.utils.math import quat_apply, quat_from_euler_xyz, quat_mul
+
+    from quadruped_lab.tasks.locomotion.mdp import lean_l2
+
+    x, y = torch.meshgrid(torch.linspace(-0.8, 0.8, 17), torch.linspace(-0.5, 0.5, 11), indexing="ij")
+    grid = torch.stack([x.flatten(), y.flatten(), torch.zeros(187)], dim=1) + torch.tensor([3.0, -7.0, 0.4])
+
+    def turn(roll: float = 0.0, pitch: float = 0.0, yaw: float = 0.0) -> torch.Tensor:
+        return quat_from_euler_xyz(*(torch.tensor([math.radians(a)]) for a in (roll, pitch, yaw)))[0]
+
+    slope = turn(pitch=20.0)
+    flat, hill = grid, quat_apply(slope.expand(187, 4), grid)
+    torn = hill.clone()
+    torn[::3] = float("inf")
+    cases = [  # ground, trunk, lean [deg]
+        (flat, turn(yaw=70.0), 0.0),
+        (flat, turn(roll=15.0), 15.0),
+        (hill, quat_mul(slope, turn(yaw=120.0)), 0.0),
+        (hill, turn(), 20.0),
+        (hill, quat_mul(slope, turn(roll=-10.0)), 10.0),
+        (torn, slope, 0.0),
+        (torch.full_like(flat, float("inf")), turn(roll=5.0), 5.0),  # nothing seen: as on flat ground
+    ]
+    hits, trunk = torch.stack([c[0] for c in cases]), torch.stack([c[1] for c in cases])
+    env = SimpleNamespace(
+        scene={
+            "robot": SimpleNamespace(data=SimpleNamespace(root_quat_w=SimpleNamespace(torch=trunk))),
+            "height_scanner": SimpleNamespace(data=SimpleNamespace(ray_hits_w=SimpleNamespace(torch=hits))),
+        }
+    )
+    expected = [math.sin(math.radians(c[2])) ** 2 for c in cases]
+    assert lean_l2(env, SceneEntityCfg("height_scanner")).tolist() == pytest.approx(expected, abs=1e-5)

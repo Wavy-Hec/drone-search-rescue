@@ -124,6 +124,7 @@ def _episode(**overrides: object) -> dict:
         "base_contact": False,
         "time_out": True,
         "tilt_gt_60deg": False,
+        "lean_deg": 2.0,
         "lin_err": 0.2,
         "ang_err": 0.1,
         "cmd_speed": 0.8,
@@ -154,6 +155,7 @@ def test_eval_summary(load_script: Callable[[str], ModuleType]) -> None:
             base_contact=True,
             time_out=False,
             tilt_gt_60deg=True,
+            lean_deg=54.0,
             lin_err=0.6,
             alive_steps=250,
             reward_sum={"track_lin_vel_xy_exp": 5.0, "lin_vel_z_l2": -2.0},
@@ -169,6 +171,7 @@ def test_eval_summary(load_script: Callable[[str], ModuleType]) -> None:
     assert summary["mean_episode_length_s"] == pytest.approx(16.25)
     # tracking errors are means over alive steps, so the short episode weighs a quarter of a full one
     assert summary["lin_vel_err_mps"] == pytest.approx((3 * 1000 * 0.2 + 250 * 0.6) / 3250)
+    assert summary["lean_deg"] == pytest.approx((3 * 1000 * 2.0 + 250 * 54.0) / 3250)
     # episode sum / 20 s, averaged over episodes
     rewards = summary["episode_reward_per_term"]
     assert rewards == pytest.approx({"track_lin_vel_xy_exp": 1.1875, "lin_vel_z_l2": -0.0625})

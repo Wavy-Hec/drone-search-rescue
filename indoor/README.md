@@ -51,7 +51,11 @@ SLAM gets only the laser and the odometry. On floors 200 to 211 (734 m) it was 1
 
 Two things are simpler than on a real robot. The odometry is the true motion with a speed error of about 3 %, a small
 gyroscope error and noise. And the laser always stays level, although this walking policy leans the body 10 to 30° to one
-side. On a real robot that takes a gimbal, or a 3-D LiDAR and the IMU. With the laser fixed to the body the SLAM got lost.
+side. On a real robot that takes a gimbal, or a 3-D LiDAR and the IMU.
+
+With the laser fixed to the body (`--fixed-laser`) the SLAM got lost. So the robot now learns to
+[walk upright](../quadruped/README.md#walking-upright). After a short test training the SLAM was 5 cm off on average with a
+fixed laser. `--policy model_N.pt` walks with another policy.
 
 These walks were made on a CPU without Isaac Sim: Isaac Lab can also run PhysX, the physics engine of Isaac Sim, by itself
 (the Python package `ovphysx`). The small changes this needed are not in the repository.
@@ -91,7 +95,7 @@ Radish data sets, DSpace@MIT, 2010.
 
 The robot learns to walk to a goal in a building it does not know, without bumping into anything. It has no map. It sees
 its laser, its own motion, and where the goal is. It decides how fast to walk and turn; the walking itself is the policy
-it already has.
+it already has. So train that one to [walk upright](../quadruped/README.md#walking-upright) first.
 
 ```bash
 isaaclab train --rl_library rsl_rl --task Indoor-Navigation-Custom-Quad-v0

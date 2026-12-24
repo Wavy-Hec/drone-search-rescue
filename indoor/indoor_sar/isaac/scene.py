@@ -8,6 +8,7 @@ import trimesh
 from isaaclab.sensors import RayCasterCfg, patterns
 from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg
 from isaaclab.utils import configclass
+from isaaclab.utils.math import quat_apply
 
 from indoor_sar.building import block_of_floors, boxes
 
@@ -57,15 +58,18 @@ def building_terrain(
     )
 
 
-def laser(body: str, directions: int) -> RayCasterCfg:
-    """A 2-D laser on a body of the robot that stays level, as on a gimbal: the walking policy leans the trunk 10 to 30
-    degrees to one side, and a laser fixed to it would look at the floor there. Its rays point in ``directions`` fixed
-    directions of the world, and :func:`scan` picks those the robot would see."""
+def laser(body: str, directions: int, level: bool = True) -> RayCasterCfg:
+    """A 2-D laser on a body of the robot, with ``directions`` rays.
+
+    ``level``: it stays level, as on a gimbal. Its rays then point in fixed directions of the world, and :func:`scan`
+    picks those the robot would see. The released walking policy needs that: it leans the trunk 10 to 30 degrees to one
+    side. Otherwise the laser is fixed to the body and leans with it.
+    """
     return RayCasterCfg(
         prim_path=body,
         mesh_prim_paths=["/World/ground"],
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, LASER_HEIGHT)),
-        ray_alignment="world",
+        ray_alignment="world" if level else "base",
         pattern_cfg=patterns.LidarPatternCfg(
             channels=1,
             vertical_fov_range=(0.0, 0.0),
@@ -80,6 +84,11 @@ def scan(env, rays: int) -> torch.Tensor:
     """The laser as the robot sees it, ``(N, rays)`` [m]: ray 0 points backwards, the others follow counter-clockwise.
     ``inf`` for a ray that met nothing."""
     data, heading = env.scene["laser"].data, env.scene["robot"].data.heading_w.torch
+    if env.scene["laser"].cfg.ray_alignment == "base":  # fixed to the robot: its rays are the robot's
+        up = torch.tensor([0.0, 0.0, LASER_HEIGHT], device=heading.device).expand(len(heading), 3)
+        eye = data.pos_w.torch + quat_apply(data.quat_w.torch, up)
+        ranges = (data.ray_hits_w.torch - eye.unsqueeze(1)).norm(dim=-1)
+        return ranges[:, :: ranges.shape[1] // rays]
     ranges = (data.ray_hits_w.torch - data.pos_w.torch.unsqueeze(1))[..., :2].norm(dim=-1)
     directions = ranges.shape[1]
     first = (heading * directions / (2 * torch.pi)).round().long()

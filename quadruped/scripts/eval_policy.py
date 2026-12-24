@@ -10,7 +10,8 @@ play_rsl_rl.py``): preset/Hydra tokens from the command line, ``resolve_task_con
 ``--episodes`` complete episodes and reports, over exactly ``num_envs * episodes`` episodes:
 
 * mean episode length [s] and the fraction of episodes ending in ``base_contact`` vs ``time_out``;
-* episodes in which the trunk tilted more than 60 deg (projected gravity z > -0.5), as a second fall indicator;
+* episodes in which the trunk tilted more than 60 deg (projected gravity z > -0.5), as a second fall indicator, and how
+  far it leaned on average [deg], slopes included;
 * mean velocity-tracking error over all alive steps: ``|cmd_xy - v_xy|`` [m/s] (body frame, as the
   ``track_lin_vel_xy_exp`` reward) and ``|cmd_wz - w_z|`` [rad/s], plus mean commanded / actual planar speed;
 * mean episode reward per term in the Isaac Lab log convention (episode sum / max_episode_length_s, i.e. the
@@ -257,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         ep_len = torch.zeros(num_envs, dtype=torch.long, device=device)
         ep_rew = z(num_envs, len(term_names))
         ep_lin_err, ep_ang_err, ep_cmd_speed, ep_speed, ep_height, ep_err_steps = (z(num_envs) for _ in range(6))
+        ep_lean = z(num_envs)
         ep_foot, ep_calf = z(num_envs), z(num_envs)
         ep_jpos = z(num_envs, robot.num_joints)
         ep_act = z(num_envs)
@@ -299,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
                 ep_jpos += robot.data.joint_pos.torch * a.unsqueeze(1)
                 ep_act += actions.abs().mean(dim=1) * a
                 ep_tilt |= alive & (g_b[:, 2] > -0.5)
+                ep_lean += torch.rad2deg(torch.acos((-g_b[:, 2]).clamp(-1.0, 1.0))) * a
                 if scanner is not None:
                     hits = scanner.data.ray_hits_w.torch[..., 2]
                     hits = torch.where(torch.isfinite(hits), hits, torch.nan)
@@ -334,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
                             ep_foot[ids] / steps,
                             ep_calf[ids] / steps,
                             ep_err_steps[ids],
+                            ep_lean[ids] / steps,
                         ],
                         dim=1,
                     ).cpu()
@@ -363,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
                                     "foot_contact_frac": r[9],
                                     "calf_contact_frac": r[10],
                                     "alive_steps": r[11],
+                                    "lean_deg": r[12],
                                     "reward_sum": dict(zip(term_names, rew_rows[k].tolist(), strict=False)),
                                     "joint_pos_mean_deg": {
                                         g: math.degrees(float(jpos_rows[k, idx].mean())) for g, idx in groups.items()
@@ -383,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
                         ep_err_steps,
                         ep_foot,
                         ep_calf,
+                        ep_lean,
                     ):
                         buf[ids] = 0.0
                     ep_rew[ids] = 0.0
@@ -459,6 +465,7 @@ def summarize(records: list[dict], term_names: list[str], max_episode_length_s: 
         "frac_base_contact": mean("base_contact"),
         "frac_time_out": sum(1 for r in records if r["time_out"] and not r["base_contact"]) / n,
         "frac_tilt_gt_60deg": mean("tilt_gt_60deg"),
+        "lean_deg": step_mean("lean_deg"),
         "frac_short_lt_5s": sum(1 for x in lengths if x < 5.0) / n,
         "lin_vel_err_mps": step_mean("lin_err"),
         "ang_vel_err_radps": step_mean("ang_err"),

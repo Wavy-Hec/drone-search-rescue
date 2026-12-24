@@ -138,13 +138,15 @@ iteration with 4,096 envs. `checkpoints/rubble_policy.pt` came from three such r
 2. 1,500 iterations with that curriculum: level 6.1 of 9, falls in 2.0 % of the evaluation episodes (below), but the
    tracking error rose to 0.20 m/s and in the rescue finale the robots drifted off their routes into objects on 4 of
    the 5 sites (32 / 160 strict successes).
-3. 1,500 iterations with the tracking weights doubled (the task as committed).
+3. 1,500 iterations with the tracking weights doubled. This is the released policy; the penalty of
+   [Walking upright](#walking-upright) came later.
 
 ```bash
-# the task as committed, fine-tuned from the 2.x policy (the iteration count goes on from the checkpoint's); then put
-# the newest checkpoint where the finale's `--robot custom_rubble` looks for it
+# the task of the released policy, fine-tuned from the 2.x policy (the iteration count goes on from the checkpoint's);
+# then put the newest checkpoint where the finale's `--robot custom_rubble` looks for it
 isaaclab train --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 3700 --seed 42 \
-    --run_name finetune --checkpoint "$PWD/checkpoints_2x/height_scanner_model_rslrl5.pt"
+    --run_name finetune --checkpoint "$PWD/checkpoints_2x/height_scanner_model_rslrl5.pt" \
+    env.rewards.lean_l2.weight=0.0
 mkdir -p checkpoints
 cp "$(ls -t "$(ls -d logs/rsl_rl/custom_quad_rubble/*_finetune | tail -1)"/model_*.pt | head -1)" checkpoints/rubble_policy.pt
 # measure it like section 5 of PORT_NOTES.md; the same with the 2.x checkpoint, and on the rough task, compares them
@@ -169,6 +171,47 @@ robots on each of five sites: 160 / 160 strict successes and no fall (the 2.x po
 the planner's climb limit, which keeps the 2.x policy off the crater's 21 deg walls, also 160 / 160 and no fall (the
 2.x policy: 135 / 160). With the final approach, its stop a metre from the person and facing them, on ten sites:
 320 / 320 and no fall.
+
+### Walking upright
+
+The released rubble policy leans the trunk 10 to 30 degrees to one side when it walks, because nothing in its reward spoke
+against that. A laser fixed to its back then looks at the ground, and the [search inside](../indoor/README.md) needs one.
+The task now has a penalty for the angle between the trunk and the ground under it, `lean_l2`. My first version measured
+against gravity. It made 21 of 32 robots stop on a slope, because following a slope counted as leaning.
+
+I tried it with a short training on a CPU, 152 rounds with 256 robots, on PhysX without Isaac Sim:
+
+| | Released | Short training |
+|---|---|---|
+| Lean on the training terrain | 19° | 8° |
+| Falls there | 2 of 128 | 4 of 128 |
+| Walks to a person on ten sites | 320 of 320 arrived (in Isaac Sim) | 208 of 208 |
+| SLAM with the laser fixed to the trunk | gets lost | 5 cm off on average, 24 cm at most, on 12 floors |
+
+The full training is still to do. Run it from this folder:
+
+```bash
+isaaclab train --rl_library rsl_rl --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 500 \
+    --seed 42 --run_name upright --checkpoint "$PWD/checkpoints/rubble_policy.pt"
+NEW=$PWD/$(ls -v logs/rsl_rl/custom_quad_rubble/*_upright/model_*.pt | tail -1)
+```
+
+That should take about 15 minutes on an RTX 5080. Then compare it with the released one, on the task and on the walks to a
+person, where the released one arrived with 320 of 320 robots:
+
+```bash
+python scripts/eval_policy.py --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 128 --episodes 2 \
+    --policy checkpoint --checkpoint "$NEW" --seed 42          # frac_base_contact: falls; lean_deg: how far it leans
+../scripts/run_rescue_benchmark.sh --seeds 0-9 --name upright -- --checkpoint "$NEW"
+```
+
+If it is as good, put it where everything looks for the walking policy:
+
+```bash
+cp checkpoints/rubble_policy.pt checkpoints/rubble_policy_leaning.pt && cp "$NEW" checkpoints/rubble_policy.pt
+```
+
+`../scripts/download_assets.sh` brings the released one back and writes over yours, so keep yours under another name too.
 
 ## Project structure
 

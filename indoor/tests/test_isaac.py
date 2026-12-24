@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -17,10 +18,20 @@ pytest.importorskip("isaaclab")
 pytest.importorskip("quadruped_lab")
 
 import torch  # noqa: E402
+from isaaclab.utils.math import quat_apply, quat_from_euler_xyz  # noqa: E402
 
 from indoor_sar.building import block_of_floors  # noqa: E402
 from indoor_sar.isaac.navigation import CHECKPOINT, COLUMNS, FLOOR_SIZE, RAYS, NavigationEnvCfg  # noqa: E402
-from indoor_sar.isaac.scene import LASER_RANGE, RESOLUTION, WALL_HEIGHT, building_mesh, building_terrain  # noqa: E402
+from indoor_sar.isaac.scene import (  # noqa: E402
+    LASER_HEIGHT,
+    LASER_RANGE,
+    RESOLUTION,
+    WALL_HEIGHT,
+    building_mesh,
+    building_terrain,
+    laser,
+    scan,
+)
 from indoor_sar.isaac.walking import exported_policy, mlp_policy  # noqa: E402
 from indoor_sar.standin import make_floor  # noqa: E402
 
@@ -52,6 +63,31 @@ def test_the_mesh_has_a_wall_where_the_floor_plan_has_one():
         height[a:b, c:d] = z1
     np.testing.assert_array_equal(height > 0, grid)
     assert meshes[0].bounds[1][2] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_the_scan_is_what_the_robot_sees(fixed):
+    """A robot that leans and looks to the left, and a wall at a distance of its own for each of 36 directions."""
+    pose = quat_from_euler_xyz(*(torch.tensor([v]) for v in (math.radians(15.0), 0.0, math.radians(100.0))))
+    at, up = torch.tensor([[3.0, -2.0, 0.7]]), torch.tensor([[0.0, 0.0, LASER_HEIGHT]])
+    angles = -math.pi + 2 * math.pi * torch.arange(36) / 36
+    distance = 1.0 + 0.1 * torch.arange(36.0)
+    rays = torch.stack([angles.cos(), angles.sin(), torch.zeros(36)], dim=1)
+    if fixed:
+        hits = at + quat_apply(pose, up) + distance[:, None] * quat_apply(pose.expand(36, 4), rays)
+        expected = distance
+    else:  # the rays are those of the world: the robot's first one, backwards, points to 100 - 180 degrees
+        hits = at + up + distance[:, None] * rays
+        expected = distance.roll(-10)
+    data = {"ray_hits_w": hits[None], "pos_w": at, "quat_w": pose}
+    sensor = SimpleNamespace(
+        cfg=laser("body", 36, level=not fixed),
+        data=SimpleNamespace(**{k: SimpleNamespace(torch=v) for k, v in data.items()}),
+    )
+    robot = SimpleNamespace(data=SimpleNamespace(heading_w=SimpleNamespace(torch=torch.tensor([math.radians(100.0)]))))
+    env = SimpleNamespace(scene={"laser": sensor, "robot": robot})
+    torch.testing.assert_close(scan(env, 36)[0], expected, atol=1e-5, rtol=0)
+    torch.testing.assert_close(scan(env, 12)[0], expected[::3], atol=1e-5, rtol=0)
 
 
 @needs_policy
@@ -131,7 +167,6 @@ def walk_down_the_shortest_way() -> None:
     from isaaclab_tasks.utils import parse_env_cfg
 
     from indoor_sar.isaac.navigation import shortest_way
-    from indoor_sar.isaac.scene import scan
 
     parser = argparse.ArgumentParser()
     add_launcher_args(parser)
