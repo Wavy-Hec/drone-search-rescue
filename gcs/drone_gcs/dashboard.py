@@ -94,9 +94,9 @@ class Dashboard:
 
     def _top_bar(self, img: np.ndarray, state: GCSState, ui: dict) -> None:
         put, y = self.text.put, TOP_BAR_H // 2
-        put(img, "DRONE GCS", 16, y, 20, PAL["cyan"], "bold", anchor="lm")
+        x = put(img, "DRONE GCS", 16, y, 20, PAL["cyan"], "bold", anchor="lm")[2] + 16
         name = (state.mission or {}).get("name", "no mission")
-        x = put(img, f"mission  {name}", 140, y, 15, PAL["fg"], "medium", anchor="lm")[2] + 18
+        x = put(img, f"mission  {name}", max(x, 140), y, 15, PAL["fg"], "medium", anchor="lm")[2] + 18
 
         link = ui.get("link", {})
         if state.ended:
@@ -111,7 +111,7 @@ class Dashboard:
         cv2.rectangle(img, (x, 11), (x + w + 26, 33), color, -1)
         cv2.circle(img, (x + 11, y), 4, PAL["bg"], -1, cv2.LINE_AA)
         put(img, status, x + 20, y, 13, PAL["bg"], "bold", anchor="lm")
-        put(img, link.get("label") or link.get("address", ""), x + w + 40, y, 12, PAL["dim"], "mono", anchor="lm")
+        put(img, link.get("label", ""), x + w + 40, y, 12, PAL["dim"], "mono", anchor="lm")
 
         x = self.W - 16
         x = put(img, time.strftime("%H:%M:%S"), x, y, 15, PAL["fg"], "mono", anchor="rm")[0] - 18

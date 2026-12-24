@@ -42,7 +42,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     exit_group = g.add_mutually_exclusive_group()
     exit_group.add_argument(
         "--exit-on-end", dest="exit_on_end", action="store_true", default=None,
-        help="quit after the mission's END (default with --headless)",
+        help="quit after the mission's END (default without a window)",
     )  # fmt: skip
     exit_group.add_argument("--stay", dest="exit_on_end", action="store_false", help="keep running after END")
     g.add_argument("--linger", type=float, default=2.0, help="time to go on after END [s]")

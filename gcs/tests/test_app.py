@@ -1,8 +1,10 @@
 """The station without a window or a socket: keys, mission changes, detections, video timing."""
 
+import os
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -144,6 +146,36 @@ class TestRollover(TempDirTest):
             app.worker = FinishedWork((gen, frame), [car], 5.0)
             app._apply_detector_results()
             self.assertEqual(new.tracker.n_detections, expected)
+
+
+class Complete(dict):
+    """A dict that fails when somebody asks for a key it does not have, also when they give a default."""
+
+    def get(self, key, default=None):
+        return self[key]
+
+
+class TestWindow(TempDirTest):
+    def test_the_window_gets_everything_it_asks_for(self):
+        app = self.app(detector="blob", headless=True)
+        app._init_detector()
+        self.addCleanup(app.worker.close)
+        app.handle_message(mission("A"))
+        app.handle_message(telemetry(1.0, "A"))
+        ui = Complete({key: Complete(v) if isinstance(v, dict) else v for key, v in app.ui_dict().items()})
+        self.assertEqual(ui["detector"]["name"], app.detector_desc)
+        app.dashboard.render(app.state, ui)
+
+    def test_without_a_screen_the_station_ends_by_itself(self):
+        app = self.app()  # not headless: it wants a window
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DISPLAY", None)
+            os.environ.pop("WAYLAND_DISPLAY", None)
+            app._init_window()
+        self.assertTrue(app.exit_on_end)
+        app.window = "drone_gcs"
+        self.assertFalse(app.exit_on_end)
+        self.assertFalse(self.app(headless=True, exit_on_end=False).exit_on_end)  # --stay
 
 
 class TestSimulatorBoxes(TempDirTest):

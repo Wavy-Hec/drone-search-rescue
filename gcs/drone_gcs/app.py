@@ -46,7 +46,7 @@ class AppConfig:
     class_map: str | None = None
     layer: str = "elevation"
     show_gt: bool = False
-    exit_on_end: bool | None = None  # None = only when headless
+    exit_on_end: bool | None = None  # None: only without a window
     linger: float = 2.0  # time to go on after END [s]
     max_time: float | None = None  # [s]
     video: bool = True
@@ -102,7 +102,6 @@ class GCSApp:
         if cfg.record is not None and cfg.replay is not None:
             raise ValueError("record and replay cannot be combined (the replayed file is the recording)")
         self.cfg = cfg
-        self.exit_on_end = cfg.headless if cfg.exit_on_end is None else cfg.exit_on_end
         self.run_dir = resolve_run_dir(cfg.out_dir, cfg.name)
         self.state = GCSState(cfg.gcs)
         self.gen = 0  # number of the mission: detections of an archived one are dropped
@@ -154,6 +153,11 @@ class GCSApp:
         self.detector_desc = detector.describe()
         self.ui["detector_on"] = True
         log.info("detector: %s", self.detector_desc)
+
+    @property
+    def exit_on_end(self) -> bool:
+        """Whether to stop after the landing. Without a window nobody could close the station."""
+        return self.window is None if self.cfg.exit_on_end is None else self.cfg.exit_on_end
 
     def _init_window(self) -> None:
         if self.cfg.headless:
@@ -224,6 +228,7 @@ class GCSApp:
             },
             "detector": {
                 "on": w is not None or self.cfg.detector == "gt",
+                "name": self.detector_desc,
                 "kind": self.cfg.detector,
                 "ms": w.avg_ms if w else 0.0,
                 "fps": w.fps if w else 0.0,
