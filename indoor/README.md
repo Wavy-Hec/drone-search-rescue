@@ -88,6 +88,14 @@ python indoor/scripts/check_returns.py logs/intel.log logs/intel.tum --pairs 100
 python indoor/scripts/draw_map.py logs/intel.log logs/intel.tum logs/intel.pgm --out logs/intel.png
 ```
 
+The video on the [front page](../README.md#inside-search-a-building) needs ffmpeg and OpenCV, which `vision` has:
+
+```bash
+mkdir -p logs/movie && indoor/lidar_slam/build/run_log logs/intel.log --trajectory logs/intel.tum --movie logs/movie
+python indoor/scripts/draw_movie.py logs/intel.log logs/intel.tum logs/movie --out logs/intel.mkv
+scripts/make_gif.sh logs/intel.mkv docs/media/slam.gif --dashboard --no-denoise --width 744 --fps 12 --hold 2 --colors 64
+```
+
 Both recordings are in the public domain (CC0): Dieter Fox, *intel_lab*, and Cyrill Stachniss, *mit-csail-3rd-floor*,
 Radish data sets, DSpace@MIT, 2010.
 
@@ -168,7 +176,8 @@ was not tuned. The simulated laser is a good one (1.5 cm noise). With the noise 
 distance) `lidar_slam` was 11 cm off, on 12 drives in the 2-D simulator below.
 
 It cannot do three things yet: close loops, find itself again after being carried away, and correct a scan for the
-robot's own motion while the laser turns. The option `--turning` of the 2-D simulator below makes such scans.
+robot's own motion while the laser turns. On 12 drives in the 2-D simulator below it was 2.8 cm off with a laser that
+measures all rays at once, and 21 cm with one that needs 0.1 s for a turn (`make_lidar_log.py --turning`).
 
 ## Without Isaac Lab
 
@@ -179,17 +188,27 @@ sudo apt install cmake g++ libeigen3-dev libgtest-dev
 python -m pip install numpy scipy matplotlib pytest
 python indoor/scripts/make_lidar_log.py --seed 200 --out logs      # a drive in a simple 2-D simulator
 scripts/check.sh indoor lidar_slam                                 # the tests; also builds the SLAM
-indoor/lidar_slam/build/run_log logs/floor_200.log --trajectory logs/slam.tum
+indoor/lidar_slam/build/run_log logs/floor_200.log --trajectory logs/slam.tum --map logs/slam.pgm
 python indoor/scripts/evaluate_trajectory.py logs/floor_200.truth.tum logs/slam.tum
+python indoor/scripts/draw_map.py logs/floor_200.log logs/slam.tum logs/slam.pgm \
+    --truth logs/floor_200.truth.tum --floor 200 --out logs/slam.png
 python indoor/scripts/explore_demo.py --seed 3 --out logs/explore.png   # the picture of the exploration
 ```
 
+On this drive the SLAM is about 3 cm off on average. The table above is about the walks of the four-legged robot.
+
 In ROS 2, after the `colcon build` of section 4,
-`ros2 launch lidar_slam demo.launch.py log:=$PWD/logs/floor_200.log rate:=3.0 rviz:=true` plays the drive. To run
-`slam_toolbox` on it, copy its `mapper_params_online_sync.yaml` to `logs/toolbox.yaml`, set `base_frame: base_link` in it,
-and use two terminals:
+`ros2 launch lidar_slam demo.launch.py log:=$PWD/logs/floor_200.log rate:=3.0 rviz:=true` plays the drive. To compare
+with `slam_toolbox`, use two terminals with both `setup.bash` files of section 4:
 
 ```bash
+# terminal 1
+sudo apt install ros-$ROS_DISTRO-slam-toolbox
+sed 's/base_frame: .*/base_frame: base_link/' \
+    /opt/ros/$ROS_DISTRO/share/slam_toolbox/config/mapper_params_online_sync.yaml > logs/toolbox.yaml
 ros2 launch slam_toolbox online_sync_launch.py use_sim_time:=true slam_params_file:=$PWD/logs/toolbox.yaml
+
+# terminal 2
 ros2 run lidar_slam play_log --ros-args -p log:=$PWD/logs/floor_200.log -p rate:=3.0 -p trajectory:=$PWD/logs/toolbox.tum
+python indoor/scripts/evaluate_trajectory.py logs/floor_200.truth.tum logs/slam.tum logs/toolbox.tum
 ```

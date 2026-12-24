@@ -2,7 +2,7 @@
 
 Two robots for the search after a disaster, in NVIDIA Isaac Sim. A drone maps the site and finds the people, and a
 custom four-legged robot walks over the rubble to one of them. The next step is a search inside damaged buildings, where
-there is no GPS. For that there is a LiDAR SLAM, written from scratch in C++ with a ROS 2 node.
+there is no GPS. For that there is a LiDAR SLAM in C++ with a ROS 2 node. It uses no SLAM library, only Eigen.
 
 [![tests](https://github.com/Wavy-Hec/drone-search-rescue/actions/workflows/tests.yml/badge.svg)](https://github.com/Wavy-Hec/drone-search-rescue/actions/workflows/tests.yml)
 ![Isaac Sim 6.2](https://img.shields.io/badge/Isaac%20Sim-6.2-76B900?logo=nvidia&logoColor=white)
@@ -13,11 +13,17 @@ there is no GPS. For that there is a LiDAR SLAM, written from scratch in C++ wit
 [![License: MIT / AGPL-3.0](https://img.shields.io/badge/license-MIT%20%2F%20AGPL--3.0-blue)](#licensing)
 
 <p align="center">
-  <img src="docs/media/hero.gif" width="900"
+  <img src="docs/media/hero.gif" height="430"
        alt="The ground station's map filling in during the mission: the elevation map, the flown path and a pin on every person and object the drone finds, until it lands back on its pad">
+  <img src="docs/media/slam.gif" height="430"
+       alt="The SLAM draws the floor of an office building: corridors and rooms appear one after the other while the robot drives through them">
 </p>
 
-[Demo video](https://github.com/Wavy-Hec/drone-search-rescue/releases/latest/download/drone-sar-demo.mp4)
+Left: the drone maps the disaster site in the simulator and marks the people it finds. Right: the SLAM maps a real
+office building from a [public recording](indoor/README.md#2-the-slam-on-a-recording-of-a-real-robot), 45 minutes in 14
+seconds.
+
+[Demo video of the drone](https://github.com/Wavy-Hec/drone-search-rescue/releases/latest/download/drone-sar-demo.mp4)
 
 ## Outside: find the people and walk to them
 
@@ -57,7 +63,7 @@ the SLAM. Right: the real floor.
        alt="Two maps of one floor of an office building. By the odometry alone the walls lie in a tangle and the path runs off. With the SLAM the rooms, the corridors and the path through them are clear">
 </p>
 
-The same SLAM on a [public recording of a real robot](indoor/README.md#2-the-slam-on-a-recording-of-a-real-robot): 45
+The same SLAM on the [public recording of a real robot](indoor/README.md#2-the-slam-on-a-recording-of-a-real-robot): 45
 minutes and about 500 m through the Intel Research Lab in Seattle.
 
 ## Results
@@ -66,11 +72,13 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 |---|---|
 | People found by the drone, one flight | all 10 in the survey area, no false alarm, placed 6 cm off on average |
 | Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107 |
-| Walking to a person | on the drone's map 160 of 160 walks arrived, to five different people; on ten layouts of the site, with the simulator's own map, 320 of 320 |
-| LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.6 cm off on average; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
+| Walking to a person, 32 robots at a time | on the drone's map 160 of 160 arrived, on routes to five people; on ten layouts of the site, with the simulator's own map, 320 of 320 |
+| LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.6 cm off on average, with a laser that stays level and measures all rays at once; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
 | LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 2 cm apart (median), more than 20 cm in a quarter of the places, 39 cm at most |
 
 Everything else is simulation. None of it has run on a real robot yet.
+
+Worth a look: why the walking policy got worse in Isaac Lab 3.0, and [what the cause was](quadruped/PORT_NOTES.md).
 
 ## Run it
 
@@ -101,14 +109,30 @@ Every run gets its own folder in `gcs/runs/` and `sim/runs/`; the script prints 
 
 The search inside, with the training and the SLAM: [indoor/README.md](indoor/README.md).
 
-**Without a GPU** the ground station runs with a simple simulated drone, and the
-[SLAM](indoor/README.md#without-isaac-lab) with recorded drives:
+**Without a GPU** the SLAM runs on drives from a simple 2-D simulator, and the ground station with a simulated drone.
+That needs Ubuntu with Python 3.12 and about 150 MB of packages, but no conda. First the SLAM:
 
 ```bash
-conda activate vision
-python gcs/scripts/gcs.py --detector blob --name first_look &
-python gcs/scripts/fake_drone.py --speedup 4
+sudo apt install cmake g++ libeigen3-dev libgtest-dev python3-venv
+python3 -m venv .venv && source .venv/bin/activate
+python -m pip install -e gcs opencv-python pillow scipy matplotlib
+scripts/check.sh lidar_slam                                      # builds and tests the SLAM
+python indoor/scripts/make_lidar_log.py --seed 200 --out logs    # a drive through a building, half a minute
+indoor/lidar_slam/build/run_log logs/floor_200.log --trajectory logs/slam.tum --map logs/slam.pgm
+python indoor/scripts/draw_map.py logs/floor_200.log logs/slam.tum logs/slam.pgm \
+    --truth logs/floor_200.truth.tum --floor 200 --out logs/slam.png
 ```
+
+`logs/slam.png` shows what the odometry alone would draw, the map of the SLAM and the real floor, as in the picture
+[above](#inside-search-a-building). [More about it, and ROS 2](indoor/README.md#without-isaac-lab). Then the ground
+station:
+
+```bash
+python gcs/scripts/gcs.py --detector blob --name first_look &
+python gcs/scripts/fake_drone.py --speedup 4                     # 1 to 3 minutes, as fast as the computer can
+```
+
+When the drone has landed, press `q` in the window. The report is in `gcs/runs/first_look/report.md`.
 
 **The tests** need an environment of their own, because their pinned packages would replace those of the other two:
 
