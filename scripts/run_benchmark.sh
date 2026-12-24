@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# Fly the search-and-rescue mission on several sites, one after another, and put the scorecards in one table.
-# One mission on one site says little about how often people are found: this gives the rate and its spread.
-#
-#   scripts/run_benchmark.sh --seeds 0-9                         # ten sites on the standard terrain
-#   scripts/run_benchmark.sh --seeds 0-4 --terrain-seeds 17,3,5  # every site seed on every terrain seed
-#   scripts/run_benchmark.sh --seeds 0-9 --record                # keep each mission's link stream for replays
-#   scripts/run_benchmark.sh --seeds 0-2 --dry-run               # print the commands only
-#
-# Options: --seeds LIST (site seeds, e.g. 0-9 or 0,3,7; required), --terrain-seeds LIST (default: the standard
-# terrain only), --name NAME (prefix of the run folders, default bench), --record, --dry-run.
-#
-# Every mission is one headless scripts/run_demo.sh run named <name>_s<seed> (with _t<terrain seed> when terrain
-# seeds are given); a mission that fails is reported and the benchmark goes on. At the end
-# gcs/scripts/aggregate_runs.py writes gcs/runs/<name>_benchmark/benchmark.md, .csv and .json.
 set -euo pipefail
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-NAME=bench SEEDS="" TERRAIN_SEEDS="" RECORD=0 DRY=0
+source "$(dirname "$0")/common.sh"
 
-usage() { sed -n '2,15s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; }
+usage() {
+  cat <<'END'
+Fly the drone's mission on several sites, one after another without windows, and put the results in one table.
+
+  scripts/run_benchmark.sh --seeds 0-9                         # ten layouts of the site
+  scripts/run_benchmark.sh --seeds 0-4 --terrain-seeds 17,3,5  # each of five layouts on three terrains
+
+  --seeds LIST           layouts of the site, such as 0-9 or 0,3,7 (required)
+  --terrain-seeds LIST   terrains under them (default: the standard one)
+  --name NAME            start of the run folders' names (default bench)
+  --record               keep what the ground station receives, for replays
+  --dry-run              only print the commands
+
+The runs are gcs/runs/NAME_s<seed>, with _t<terrain seed> behind it if terrains are given. The table is in
+gcs/runs/NAME_benchmark, as benchmark.md, .csv and .json. If a mission fails, the others still run.
+END
+}
+
+NAME=bench SEEDS="" TERRAIN_SEEDS="" RECORD=0 DRY=0
 while (($#)); do
   case $1 in
     --seeds) SEEDS=${2:?--seeds needs a list}; shift ;;
@@ -26,77 +29,42 @@ while (($#)); do
     --record) RECORD=1 ;;
     --dry-run) DRY=1 ;;
     -h | --help) usage; exit 0 ;;
-    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    *) usage >&2; die "unknown option: $1" 2 ;;
   esac
   shift
 done
-
-# expand_list "0-2,7" -> "0 1 2 7"
-expand_list() {
-  local part parts lo hi i out=()
-  IFS=, read -ra parts <<<"$1"
-  for part in "${parts[@]}"; do
-    if [[ $part =~ ^([0-9]+)-([0-9]+)$ ]]; then
-      lo=$((10#${BASH_REMATCH[1]})) hi=$((10#${BASH_REMATCH[2]})) # base 10: 08 is eight, not an octal error
-      ((lo <= hi)) || { echo "bad range '$part'" >&2; return 1; }
-      for ((i = lo; i <= hi; i++)); do out+=("$i"); done
-    elif [[ $part =~ ^[0-9]+$ ]]; then
-      out+=("$((10#$part))")
-    else
-      echo "bad seed '$part' (use e.g. 0-9 or 0,3,7)" >&2
-      return 1
-    fi
-  done
-  # a seed twice would run its mission twice into <name>_2, and the table would read the first run twice
-  local twice
-  twice=$(printf '%s\n' "${out[@]}" | sort -n | uniq -d)
-  if [[ -n $twice ]]; then
-    echo "seed listed twice: ${twice//$'\n'/ }" >&2
-    return 1
-  fi
-  echo "${out[*]}"
-}
-
-[[ -n $SEEDS ]] || { echo "--seeds is required" >&2; usage >&2; exit 2; }
-list=$(expand_list "$SEEDS") || exit 2
-read -ra seeds <<<"$list"
-terrain_seeds=("")
+[[ -n $SEEDS ]] || { usage >&2; die "--seeds is required" 2; }
+seeds=$(expand_seeds "$SEEDS")
+terrain_seeds=("") # "": the standard terrain
 if [[ -n $TERRAIN_SEEDS ]]; then
-  list=$(expand_list "$TERRAIN_SEEDS") || exit 2
-  read -ra terrain_seeds <<<"$list"
+  list=$(expand_seeds "$TERRAIN_SEEDS")
+  terrain_seeds=($list)
 fi
 
-names=()
+names=() sites=() terrains=()
 for t in "${terrain_seeds[@]}"; do
-  for s in "${seeds[@]}"; do names+=("${NAME}_s${s}${t:+_t$t}"); done
-done
-if ((!DRY)); then
-  for n in "${names[@]}"; do
-    # the ground station never overwrites a run folder (it would write <name>_2), and the table would read the old one
-    if [[ -d $ROOT/gcs/runs/$n && -n $(ls -A "$ROOT/gcs/runs/$n") ]]; then
-      echo "gcs/runs/$n exists already: choose another --name or remove it" >&2
-      exit 1
+  for s in $seeds; do
+    name=${NAME}_s$s${t:+_t$t}
+    # the ground station would write into NAME_2, and the table would read the old run
+    if ((!DRY)) && [[ -n $(ls -A "$ROOT/gcs/runs/$name" 2>/dev/null) ]]; then
+      die "gcs/runs/$name exists already: choose another --name or remove it"
     fi
-  done
-fi
-
-echo "== benchmark '$NAME': ${#names[@]} missions (site seeds ${seeds[*]}; terrain seeds ${TERRAIN_SEEDS:-standard})"
-failed=() k=0
-for t in "${terrain_seeds[@]}"; do
-  for s in "${seeds[@]}"; do
-    k=$((k + 1))
-    name=${NAME}_s${s}${t:+_t$t}
-    args=(--headless --seed "$s" --name "$name")
-    [[ -n $t ]] && args+=(--terrain-seed "$t")
-    ((RECORD)) && args+=(--record)
-    ((DRY)) && args+=(--dry-run)
-    echo "== mission $k/${#names[@]}: $name"
-    "$ROOT/scripts/run_demo.sh" "${args[@]}" || failed+=("$name")
+    names+=("$name") sites+=("$s") terrains+=("$t")
   done
 done
 
-run_dirs=()
-for n in "${names[@]}"; do run_dirs+=("$ROOT/gcs/runs/$n"); done
+echo "== benchmark '$NAME': ${#names[@]} missions (site seeds $seeds; terrain seeds ${TERRAIN_SEEDS:-standard})"
+failed=()
+for k in "${!names[@]}"; do
+  args=(--headless --seed "${sites[k]}" --name "${names[k]}")
+  [[ -n ${terrains[k]} ]] && args+=(--terrain-seed "${terrains[k]}")
+  ((RECORD)) && args+=(--record)
+  ((DRY)) && args+=(--dry-run)
+  echo "== mission $((k + 1))/${#names[@]}: ${names[k]}"
+  "$ROOT/scripts/run_demo.sh" "${args[@]}" || failed+=("${names[k]}")
+done
+
+run_dirs=("${names[@]/#/"$ROOT/gcs/runs/"}") # puts the path in front of every name
 table=(python3 "$ROOT/gcs/scripts/aggregate_runs.py" "${run_dirs[@]}" --out "$ROOT/gcs/runs/${NAME}_benchmark")
 if ((DRY)); then
   printf '%q ' "${table[@]}"

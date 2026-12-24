@@ -1,33 +1,33 @@
-# Python and tooling
+# Python and tools
 __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
-.mypy_cache/
 .venv/
 build/
 dist/
+
+# colcon
 install/
 log/
-.ipynb_checkpoints/
 
-# Run outputs: sim/ and gcs/ write runs/ next to their scripts, Isaac Lab training writes logs/
+# What the scripts write
 runs/
 logs/
 outputs/
 videos/
-wandb/
 datasets/
+wandb/
 .pretrained_checkpoints/
 
-# Release assets (trained policies, detector weights, demo videos): downloaded by scripts/download_assets.sh
+# Trained weights, videos and data: release assets, brought by scripts/download_assets.sh
 downloads/
 *.mp4
-*.mov
 *.mkv
 *.webm
 *.avi
+*.mov
 *.pt
 *.pth
 *.ckpt
@@ -46,11 +46,10 @@ downloads/
 *.tgz
 *.7z
 
-# Editor and local settings, secrets
-.vscode/settings.json
-.vscode/launch.json
-pyrightconfig.json
+# Editors and secrets
+.vscode/
 .idea/
+pyrightconfig.json
 *.swp
 *~
 .DS_Store

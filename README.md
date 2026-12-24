@@ -81,7 +81,7 @@ have only run on a CPU so far, on PhysX, the physics engine of Isaac Sim.
 sudo apt install git-lfs ffmpeg && git lfs install   # Git LFS holds the robot model, ffmpeg writes the videos
 git clone https://github.com/Wavy-Hec/drone-search-rescue.git
 cd drone-search-rescue
-scripts/download_assets.sh                     # the trained policies and the detector
+scripts/download_assets.sh                           # the trained policies and the detector
 ```
 
 There are two conda environments:
@@ -135,11 +135,12 @@ scripts/check.sh
 - **AGPL-3.0** ([gcs/LICENSE](gcs/LICENSE)): the ground-control station in `gcs/`, because it uses
   [Ultralytics YOLO](https://github.com/ultralytics/ultralytics), which is AGPL-3.0. The fine-tuned detector
   weights published with the releases are derived from YOLO weights and are AGPL-3.0 as well. The sender side of
-  the link that the simulator imports (in `gcs/drone_gcs/`: `__init__.py`, `link.py`, `protocol.py`, `geometry.py`
-  and `isaac_bridge.py`; NumPy only, no YOLO) is MIT, so `sim/` does not depend on AGPL code.
-- **BSD-3-Clause**: files that come from Isaac Lab keep its license and say so in their headers: the files
-  generated from the Isaac Lab project template, and the quadruped's robot, task and agent configurations, which
-  started from Isaac Lab's Unitree A1 example.
+  the link that the simulator imports (in `gcs/drone_gcs/`: `__init__.py`, `link.py`, `message_queue.py`,
+  `protocol.py`, `geometry.py` and `isaac_bridge.py`; NumPy only, no YOLO) is MIT, so `sim/` does not depend on AGPL
+  code.
+- **BSD-3-Clause** ([LICENSE-ISAACLAB](LICENSE-ISAACLAB)): files that come from Isaac Lab keep its license and say so in
+  their headers: files from its project template, and the quadruped's robot, task and agent configurations, which
+  started from its Unitree A1 example.
 
 Isaac Sim and the robot and scene assets it loads at run time keep their own licenses; none of them is
 redistributed here.

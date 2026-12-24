@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      # The CPU tests read no Git LFS file (robot models, README images), so LFS stays off.
+      # without Git LFS: no test here reads a robot model or a picture
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
@@ -31,8 +31,7 @@ jobs:
       - name: Install the CI dependencies
         run: python -m pip install -r .github/requirements-ci.txt
 
-      # The tests of the carrot and of the reference trajectories (the pilot's path-following logic) need PyTorch
-      # and nothing else; 2.11.0 is the version Isaac Lab 3.0 pins. If the install fails they skip, as before.
+      # The version Isaac Lab 3.0 pins. If this fails, the tests that need PyTorch are skipped.
       - name: Install PyTorch (CPU build)
         continue-on-error: true
         run: python -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
@@ -63,7 +62,7 @@ jobs:
           sudo apt-get install -y libeigen3-dev libgtest-dev
           scripts/check.sh lidar_slam
 
-  # The C++ SLAM again, now with its ROS 2 node: built with colcon and tested over real topics.
+  # The C++ SLAM with its ROS 2 node, tested over real topics.
   ros:
     name: ROS 2 node (Jazzy)
     runs-on: ubuntu-24.04

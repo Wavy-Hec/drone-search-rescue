@@ -1,0 +1,44 @@
+# Lint and format rules for all four projects.
+line-length = 120
+target-version = "py310"  # gcs/ and indoor/ also run outside Isaac Lab, on older Pythons
+# where our own modules are, so that their imports come after those of others
+src = [
+    "gcs",
+    "gcs/scripts",
+    "indoor",
+    "indoor/scripts",
+    "quadruped/scripts",
+    "quadruped/src",
+    "sim/scripts",
+    "sim/src",
+    "sim/tests",
+]
+
+[lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[lint.flake8-bugbear]
+extend-immutable-calls = ["isaaclab.managers.SceneEntityCfg"]  # Isaac Lab takes it as a default argument
+
+[lint.isort]
+known-first-party = ["drone_gcs", "drone_lab", "indoor_sar", "quadruped_lab"]
+section-order = ["future", "standard-library", "third-party", "isaaclab", "first-party", "local-folder"]
+
+[lint.isort.sections]
+isaaclab = [
+    "isaaclab",
+    "isaaclab_assets",
+    "isaaclab_newton",
+    "isaaclab_ov",
+    "isaaclab_physx",
+    "isaaclab_rl",
+    "isaaclab_tasks",
+]
+
+[lint.per-file-ignores]
+"**/__init__.py" = ["F401", "F403"]
+"**/scripts/*.py" = ["E402"]  # they set the search paths first
+"**/tests/*.py" = ["E402"]
+
+[format]
+docstring-code-format = true

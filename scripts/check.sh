@@ -1,58 +1,44 @@
 #!/usr/bin/env bash
-# Lint and CPU tests of the four projects: the same checks as CI (.github/workflows/tests.yml).
+# The checks that also run on GitHub: ruff, the tests of the four projects, and the C++ SLAM. None needs a GPU.
 #
 #   python -m pip install -r .github/requirements-ci.txt   # Python 3.12
-#   scripts/check.sh                                       # every step
-#   scripts/check.sh lint gcs                              # selected steps: lint, sim, gcs, quadruped, indoor,
-#                                                          # lidar_slam
+#   scripts/check.sh                                       # everything
+#   scripts/check.sh lint gcs                              # or some of: lint sim gcs quadruped indoor lidar_slam
 #
-# Isaac Lab, PyTorch and Ultralytics are optional: the tests that need them skip when they cannot be imported,
-# and run in the full environments of the README.
+# Tests that need PyTorch, Isaac Lab or Ultralytics are skipped where these are not installed.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "$0")/.."
 export MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1 CUDA_VISIBLE_DEVICES=
 PYTHON=${PYTHON:-python}
+STEPS=(lint sim gcs quadruped indoor lidar_slam)
 
-run_lint() {
-  ruff check .
-  ruff format --check .
-}
+run_pytest() { (cd "$1" && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
 
-run_sim() { (cd sim && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
-
-run_gcs() { (cd gcs && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
+run_lint() { ruff check . && ruff format --check .; }
+run_sim() { run_pytest sim; }
+run_gcs() { run_pytest gcs; }
+run_indoor() { run_pytest indoor; }
 
 run_quadruped() {
-  # Every quadruped test needs Isaac Lab. Without it pytest skips them all and exits with 5 ("no tests ran").
   local rc=0
-  (cd quadruped && PYTHONPATH=src "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests) || rc=$?
-  if ((rc == 5)); then
-    echo "quadruped: every test was skipped (they need Isaac Lab)"
-    rc=0
-  fi
-  return "$rc"
+  run_pytest quadruped || rc=$?
+  ((rc == 5)) || return "$rc"
+  # pytest exits with 5 when it runs no test at all
+  echo "quadruped: every test was skipped (they need Isaac Lab)"
 }
 
-# indoor/ finds drone_lab (the A*) in ../sim/src by itself (indoor/tests/conftest.py).
-run_indoor() { (cd indoor && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
-
-# The C++ SLAM without its ROS 2 node, which colcon builds and tests (indoor/README.md). Needs CMake, a C++17 compiler
-# and two packages: sudo apt install libeigen3-dev libgtest-dev
+# Needs CMake, a C++17 compiler, libeigen3-dev and libgtest-dev. The ROS 2 node is left out: colcon builds that one.
 run_lidar_slam() {
   local build=indoor/lidar_slam/build
-  cmake -S indoor/lidar_slam -B "$build" -DCMAKE_DISABLE_FIND_PACKAGE_ament_cmake=ON > /dev/null &&
+  cmake -S indoor/lidar_slam -B "$build" -DCMAKE_DISABLE_FIND_PACKAGE_ament_cmake=ON >/dev/null &&
     cmake --build "$build" -j 4 &&
     ctest --test-dir "$build" --output-on-failure -j 4
 }
 
-steps=("$@")
-((${#steps[@]})) || steps=(lint sim gcs quadruped indoor lidar_slam)
+(($#)) || set -- "${STEPS[@]}"
 failed=()
-for step in "${steps[@]}"; do
-  case $step in
-    lint | sim | gcs | quadruped | indoor | lidar_slam) ;;
-    *) echo "unknown step '$step' (choose from: lint sim gcs quadruped indoor lidar_slam)" >&2 && exit 2 ;;
-  esac
+for step in "$@"; do
+  [[ " ${STEPS[*]} " == *" $step "* ]] || { echo "unknown step '$step' (choose from: ${STEPS[*]})" >&2; exit 2; }
   printf '\n== %s\n' "$step"
   if "run_$step"; then
     echo "== $step: passed"
@@ -65,4 +51,4 @@ if ((${#failed[@]})); then
   printf '\nFailed: %s\n' "${failed[*]}"
   exit 1
 fi
-printf '\nAll passed: %s\n' "${steps[*]}"
+printf '\nAll passed: %s\n' "$*"
