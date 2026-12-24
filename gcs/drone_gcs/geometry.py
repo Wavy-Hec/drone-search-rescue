@@ -1,17 +1,12 @@
 # Copyright (c) 2026 Hector Lugo
 # SPDX-License-Identifier: MIT
 
-"""Rotations, camera conventions and the pinhole camera model (numpy only).
+"""Rotations, camera conventions and the pinhole camera (numpy only, the simulator side uses it too).
 
-Conventions (see PROTOCOL.md):
-
-* quaternions are **(w, x, y, z)**, Hamilton, unit norm; ``q`` rotates frame-local vectors into the world:
-  ``v_world = R(q) @ v_local``. Isaac Lab 3.0 stores (x, y, z, w): use :func:`quat_xyzw_to_wxyz`.
-* world frame: Isaac Sim stage frame, Z up, treated as local ENU (+X east, +Y north).
-* body frame: FLU (x forward, y left, z up).
-* camera frame: ROS optical (x right, y down, z forward / into the scene).
-* pixels: continuous image coordinates; pixel index ``(u, v)`` covers ``[u, u+1) x [v, v+1)`` so its centre
-  is ``(u + 0.5, v + 0.5)`` (Isaac Lab's K has ``cx = W/2``). Use ``pixel_center=0`` for OpenCV-style K.
+* Quaternions are (w, x, y, z) and rotate local vectors into the world. Isaac Lab 3.0 stores (x, y, z, w).
+* World: x east, y north, z up. Body: x forward, y left, z up. Camera: x right, y down, z into the scene (ROS optical).
+* Detection boxes are in continuous image coordinates, where pixel ``u`` covers ``[u, u+1)``. The camera's methods take
+  pixel indices and add ``pixel_center``: 0.5 as in Isaac Lab, where ``cx = W/2``, or 0 for an OpenCV-style K.
 """
 
 from __future__ import annotations
@@ -24,28 +19,21 @@ import numpy as np
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike
 
-# Rotation from Isaac Lab's "world" camera convention (x forward, y left, z up) to the ROS optical convention:
-# R_world_ros = R_world_worldconv @ C_WORLDCONV_TO_ROS. Columns = ROS optical axes expressed in the "world"
-# convention camera frame: x_right = -y, y_down = -z, z_fwd = +x.
-C_WORLDCONV_TO_ROS = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
-Q_WORLDCONV_TO_ROS = np.array([0.5, -0.5, 0.5, -0.5])  # (w, x, y, z) of C_WORLDCONV_TO_ROS
-# OpenGL / USD camera (x right, y up, z backward) -> ROS optical: rotate 180 deg about x.
-C_OPENGL_TO_ROS = np.diag([1.0, -1.0, -1.0])
+# Isaac Lab's "world" camera convention (x forward, y left, z up) and the OpenGL / USD one (x right, y up, z backward)
+# to ROS optical, multiplied from the right.
+Q_WORLDCONV_TO_ROS = np.array([0.5, -0.5, 0.5, -0.5])
 Q_OPENGL_TO_ROS = np.array([0.0, 1.0, 0.0, 0.0])
-# Body FLU -> downward camera looking along -Z_body with the image top towards the nose:
-# x_right = -y_body, y_down = -x_body, z_fwd = -z_body.
+# A camera looking straight down with the image top towards the nose. The columns are its axes in the body frame.
 C_BODY_TO_NADIR_CAM = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
 
 
-# ---------------------------------------------------------------------------------------------------- quaternions
 def quat_xyzw_to_wxyz(q: ArrayLike) -> np.ndarray:
-    """Reorder (x, y, z, w) -> (w, x, y, z): Isaac Lab -> wire."""
+    """Isaac Lab's order to the order used here."""
     q = np.asarray(q, dtype=np.float64)
     return q[..., [3, 0, 1, 2]]
 
 
 def quat_wxyz_to_xyzw(q: ArrayLike) -> np.ndarray:
-    """Reorder (w, x, y, z) -> (x, y, z, w)."""
     q = np.asarray(q, dtype=np.float64)
     return q[..., [1, 2, 3, 0]]
 
@@ -58,7 +46,6 @@ def quat_normalize(q: ArrayLike) -> np.ndarray:
 
 
 def quat_to_matrix(q: ArrayLike) -> np.ndarray:
-    """(w, x, y, z) -> rotation matrix (..., 3, 3)."""
     w, x, y, z = np.moveaxis(quat_normalize(q), -1, 0)
     return np.stack(
         [
@@ -71,7 +58,7 @@ def quat_to_matrix(q: ArrayLike) -> np.ndarray:
 
 
 def matrix_to_quat(R: ArrayLike) -> np.ndarray:
-    """Rotation matrix (3, 3) -> (w, x, y, z) with w >= 0."""
+    """Quaternion with w >= 0 of one 3 x 3 matrix."""
     R = np.asarray(R, dtype=np.float64)
     tr = R[0, 0] + R[1, 1] + R[2, 2]
     if tr > 0:
@@ -91,7 +78,7 @@ def matrix_to_quat(R: ArrayLike) -> np.ndarray:
 
 
 def quat_multiply(a: ArrayLike, b: ArrayLike) -> np.ndarray:
-    """Hamilton product a * b, both (w, x, y, z)."""
+    """The rotation ``b`` followed by ``a``."""
     aw, ax, ay, az = np.moveaxis(np.asarray(a, dtype=np.float64), -1, 0)
     bw, bx, by, bz = np.moveaxis(np.asarray(b, dtype=np.float64), -1, 0)
     return np.stack(
@@ -106,7 +93,7 @@ def quat_multiply(a: ArrayLike, b: ArrayLike) -> np.ndarray:
 
 
 def quat_from_euler(roll: float, pitch: float, yaw: float) -> np.ndarray:
-    """ZYX (yaw-pitch-roll) Euler angles [rad] -> (w, x, y, z)."""
+    """From ZYX (yaw-pitch-roll) Euler angles [rad]."""
     cr, sr = math.cos(roll / 2), math.sin(roll / 2)
     cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
     cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
@@ -121,7 +108,7 @@ def quat_from_euler(roll: float, pitch: float, yaw: float) -> np.ndarray:
 
 
 def euler_from_quat(q: ArrayLike) -> tuple[float, float, float]:
-    """(w, x, y, z) -> ZYX ``(roll, pitch, yaw)`` [rad]."""
+    """ZYX angles ``(roll, pitch, yaw)`` [rad]."""
     w, x, y, z = quat_normalize(q)
     roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
     pitch = math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x))))
@@ -130,18 +117,17 @@ def euler_from_quat(q: ArrayLike) -> tuple[float, float, float]:
 
 
 def yaw_from_quat(q: ArrayLike) -> float:
-    """Yaw [rad] of a body->world quaternion: angle of the body x axis from world +X, counter-clockwise."""
+    """Yaw [rad]: 0 = east, counter-clockwise."""
     return euler_from_quat(q)[2]
 
 
 def compass_heading_deg(yaw: float) -> float:
-    """ENU yaw [rad] (0 = east, CCW) -> compass heading [deg] (0 = north, clockwise)."""
+    """Compass heading [deg] (0 = north, clockwise) of a yaw [rad]."""
     return (90.0 - math.degrees(yaw)) % 360.0
 
 
 def camera_quat_to_ros(q_wxyz: ArrayLike, convention: str = "ros") -> np.ndarray:
-    """Convert a camera orientation (w, x, y, z) given in Isaac Lab's ``"world"`` / ``"opengl"`` / ``"ros"``
-    camera convention into the ROS optical convention used on the wire."""
+    """Camera orientation in Isaac Lab's ``"world"``, ``"opengl"`` or ``"ros"`` convention -> ROS optical."""
     q = quat_normalize(q_wxyz)
     if convention == "ros":
         return q
@@ -152,15 +138,14 @@ def camera_quat_to_ros(q_wxyz: ArrayLike, convention: str = "ros") -> np.ndarray
     raise ValueError(f"unknown camera convention {convention!r}")
 
 
-# ---------------------------------------------------------------------------------------------------- camera
 def intrinsics_from_fov(width: int, height: int, hfov_deg: float) -> np.ndarray:
-    """Square-pixel K for a horizontal field of view, principal point at the image centre (W/2, H/2)."""
+    """K for square pixels and a principal point in the image centre."""
     fx = (width / 2.0) / math.tan(math.radians(hfov_deg) / 2.0)
     return np.array([[fx, 0.0, width / 2.0], [0.0, fx, height / 2.0], [0.0, 0.0, 1.0]])
 
 
 class PinholeCamera:
-    """Pinhole camera with pose ``R_wc`` (ROS optical -> world) and optical centre ``t_wc`` [m, world]."""
+    """A camera with rotation ``R_wc`` (ROS optical -> world) at ``t_wc`` [m, world]."""
 
     def __init__(
         self, K: ArrayLike, width: int, height: int, R_wc: ArrayLike, t_wc: ArrayLike, pixel_center: float = 0.5
@@ -172,19 +157,6 @@ class PinholeCamera:
         self.t = np.asarray(t_wc, dtype=np.float64).reshape(3)
         self.pixel_center = float(pixel_center)
 
-    @classmethod
-    def from_pose(
-        cls,
-        K: ArrayLike,
-        width: int,
-        height: int,
-        pos: ArrayLike,
-        quat_wxyz: ArrayLike,
-        pixel_center: float = 0.5,
-    ) -> PinholeCamera:
-        """Camera at ``pos`` [m] with orientation ``quat_wxyz`` (ROS optical -> world)."""
-        return cls(K, width, height, quat_to_matrix(quat_wxyz), pos, pixel_center)
-
     @property
     def fx(self) -> float:
         """Focal length [px]."""
@@ -192,12 +164,10 @@ class PinholeCamera:
 
     @property
     def quat(self) -> np.ndarray:
-        """Orientation (w, x, y, z), ROS optical -> world."""
         return matrix_to_quat(self.R)
 
     @property
     def optical_axis(self) -> np.ndarray:
-        """Viewing direction in the world (unit)."""
         return self.R[:, 2].copy()
 
     def nadir_angle_deg(self) -> float:
@@ -205,25 +175,20 @@ class PinholeCamera:
         return math.degrees(math.acos(max(-1.0, min(1.0, -float(self.R[2, 2])))))
 
     def rays(self, u: ArrayLike, v: ArrayLike) -> np.ndarray:
-        """World directions (N, 3) through pixel indices (u, v), scaled so that camera-frame z = 1.
-
-        ``origin + d * ray`` is the point at depth (distance to the image plane) ``d``.
-        """
+        """World directions (N, 3) through the pixels, scaled so that ``t + depth * ray`` is the point seen there."""
         u = np.asarray(u, dtype=np.float64).reshape(-1) + self.pixel_center
         v = np.asarray(v, dtype=np.float64).reshape(-1) + self.pixel_center
         pix = np.stack([u, v, np.ones_like(u)], 0)
         return (self.R @ (self.K_inv @ pix)).T
 
     def backproject(self, u: ArrayLike, v: ArrayLike, depth: ArrayLike) -> np.ndarray:
-        """World points (N, 3) of pixels (u, v) with distance-to-image-plane ``depth`` [m]."""
+        """World points (N, 3) of pixels with their depth [m], the distance to the image plane."""
         d = np.asarray(depth, dtype=np.float64).reshape(-1, 1)
         return self.t + d * self.rays(u, v)
 
     def project(self, points: ArrayLike) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """World points (N, 3) -> pixel-index coordinates ``(u, v)`` and depth z.
-
-        Pixel centres sit at integer values (``round(u)`` is the pixel index), the inverse of :meth:`rays`.
-        """
+        """Pixel coordinates u, v and depth of world points (N, 3), the inverse of :meth:`backproject`: a pixel centre
+        is an integer."""
         P = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         pc = (P - self.t) @ self.R  # = R^T (P - t)
         z = pc[:, 2]
@@ -232,6 +197,6 @@ class PinholeCamera:
         return uv[:, 0] - self.pixel_center, uv[:, 1] - self.pixel_center, z
 
     def corner_pixels(self) -> tuple[np.ndarray, np.ndarray]:
-        """Pixel indices of the four image corners (top-left, top-right, bottom-right, bottom-left)."""
+        """u and v of the four image corners, clockwise from the top left."""
         w, h = self.width - 1, self.height - 1
         return np.array([0, w, w, 0], float), np.array([0, 0, h, h], float)

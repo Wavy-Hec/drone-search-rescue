@@ -1,15 +1,6 @@
-"""Image corruptions that make harder detector tests from a labelled split (numpy and OpenCV only).
+"""Image corruptions that make harder detector tests from clean simulator frames.
 
-The simulator's frames are sharp, well lit and seen from 5-12 m, and the fine-tuned detector finds nearly every
-object in them. A real camera adds noise, motion blur, low light, compression and haze, debris hides parts of
-people, and a drone flying higher sees everything smaller. Each function here makes one of these from a clean
-frame, so that ``scripts/degrade_dataset.py`` can write corrupted copies of a split and ``scripts/eval_robustness.py``
-can score the ground station's detector on them.
-
-Images are RGB uint8 (H, W, 3), in and out. The random corruptions draw from the numpy ``Generator`` they are
-given, so the same seed gives the same image. Labels are YOLO rows ``(class, cx, cy, w, h)``, normalised to the
-image size; boxes in pixels are ``(x1, y1, x2, y2)`` in continuous pixel coordinates (pixel ``u`` spans
-``[u, u+1)``), as in :mod:`drone_gcs.detector`.
+Images are RGB uint8 (H, W, 3), labels are YOLO rows (see :mod:`drone_gcs.yolo_files`).
 """
 
 from __future__ import annotations
@@ -21,11 +12,9 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-Label = tuple[int, float, float, float, float]
-"""One YOLO label: class, centre x, centre y, width, height (normalised to the image size)."""
+from .yolo_files import Label, pixel_box
 
-HAZE_GREY = 200
-"""Grey level the haze blends towards (a light, slightly bright sky)."""
+HAZE_GREY = 200  # the grey level haze blends towards
 
 
 def _to_uint8(image: np.ndarray) -> np.ndarray:
@@ -33,16 +22,12 @@ def _to_uint8(image: np.ndarray) -> np.ndarray:
 
 
 def gaussian_noise(rgb: np.ndarray, sigma: float, rng: np.random.Generator) -> np.ndarray:
-    """Independent Gaussian noise on every pixel and channel, std ``sigma`` [grey levels]."""
+    """Sensor noise with std ``sigma`` [grey levels], independent for every pixel and channel."""
     return _to_uint8(rgb + rng.normal(0.0, sigma, rgb.shape))
 
 
 def motion_blur(rgb: np.ndarray, length_px: int, angle_deg: float) -> np.ndarray:
-    """Blur along a straight line of ``length_px`` pixels (odd, so the kernel is centred on the pixel).
-
-    ``angle_deg`` is the direction of the motion, from the image's x axis (to the right) towards its y axis
-    (down): 0 is horizontal, 90 vertical, 45 from the top left to the bottom right.
-    """
+    """Blur along a line of ``length_px`` pixels (odd). The angle runs from right (0) towards down (90)."""
     if length_px < 1 or length_px % 2 == 0:
         raise ValueError(f"length_px must be an odd number of pixels, got {length_px}")
     half = (length_px - 1) // 2
@@ -53,76 +38,62 @@ def motion_blur(rgb: np.ndarray, length_px: int, angle_deg: float) -> np.ndarray
 
 
 def low_light(rgb: np.ndarray, gain: float, noise_sigma: float, rng: np.random.Generator) -> np.ndarray:
-    """A darker exposure: the pixel values times ``gain``, then sensor noise of std ``noise_sigma`` [grey levels]."""
+    """The pixel values times ``gain``, then sensor noise with std ``noise_sigma`` [grey levels]."""
     return _to_uint8(rgb * gain + rng.normal(0.0, noise_sigma, rgb.shape))
 
 
 def jpeg(rgb: np.ndarray, quality: int) -> np.ndarray:
-    """The image after JPEG encoding at ``quality`` (0-100) and decoding: block artefacts and smeared colour."""
-    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
-    if not ok:
-        raise RuntimeError("JPEG encoding failed")
+    """The image after JPEG compression at ``quality`` (0-100)."""
+    _, buf = cv2.imencode(".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality])
     return cv2.cvtColor(cv2.imdecode(buf, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
 
 
 def haze(rgb: np.ndarray, strength: float) -> np.ndarray:
-    """Every pixel blended towards :data:`HAZE_GREY` by the fraction ``strength`` (0-1); the contrast (the spread
-    of the pixel values) drops by the factor ``1 - strength``."""
+    """Blend towards :data:`HAZE_GREY` by ``strength`` (0-1). The contrast drops by the same share."""
     return _to_uint8((1.0 - strength) * rgb + strength * HAZE_GREY)
 
 
-def occlude(
-    rgb: np.ndarray,
-    boxes_xyxy: Sequence[Sequence[float]],
-    fraction: float,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """Hide about ``fraction`` of every box under a strip of ground, as debris or a branch would.
+def occlude(rgb: np.ndarray, boxes: Sequence[Sequence[float]], fraction: float, rng: np.random.Generator) -> np.ndarray:
+    """Hide about ``fraction`` of every pixel box (x1, y1, x2, y2) under a strip of ground, as debris would.
 
-    The strip crosses the box from side to side (across or down, at random) at a random place, and is ``fraction``
-    of the box's height or width wide, rounded to whole pixels. Its pixels are copied from a place of the same image
-    that lies outside all boxes, chosen at random; a box for which no such place exists is left as it is. The
-    labels stay: the object is still there, partly visible. Boxes are pixel ``(x1, y1, x2, y2)``; a box covers the
-    pixels it touches.
+    The strip crosses the box from side to side or from top to bottom, at a random place. It is a copy of a random spot
+    of the image outside all boxes. Where no spot is large enough, the box stays as it is.
     """
     out = rgb.copy()
     height, width = rgb.shape[:2]
-    cells = []  # (row0, row1, col0, col1) of every box, end exclusive
-    for x1, y1, x2, y2 in boxes_xyxy:
+    in_box = np.zeros((height, width), np.int64)
+    cells = []  # first and last row, first and last column of every box, the last ones exclusive
+    for x1, y1, x2, y2 in boxes:
         r0, r1 = max(0, math.floor(y1)), min(height, math.ceil(y2))
         c0, c1 = max(0, math.floor(x1)), min(width, math.ceil(x2))
         if r1 > r0 and c1 > c0:
             cells.append((r0, r1, c0, c1))
-    in_box = np.zeros((height, width), np.int64)
-    for r0, r1, c0, c1 in cells:
-        in_box[r0:r1, c0:c1] = 1
+            in_box[r0:r1, c0:c1] = 1
     area = np.pad(in_box.cumsum(0).cumsum(1), ((1, 0), (1, 0)))  # area[r, c]: box pixels above and left of (r, c)
     for r0, r1, c0, c1 in cells:
-        h, w = r1 - r0, c1 - c0
-        if rng.random() < 0.5:  # a strip across the box
-            sh, sw = round(fraction * h), w
-            top, left = r0 + int(rng.integers(0, h - sh + 1)), c0
-        else:  # a strip down the box
-            sh, sw = h, round(fraction * w)
-            top, left = r0, c0 + int(rng.integers(0, w - sw + 1))
-        if sh == 0 or sw == 0:
+        box_h, box_w = r1 - r0, c1 - c0
+        if rng.random() < 0.5:
+            h, w = round(fraction * box_h), box_w
+            top, left = r0 + int(rng.integers(0, box_h - h + 1)), c0
+        else:
+            h, w = box_h, round(fraction * box_w)
+            top, left = r0, c0 + int(rng.integers(0, box_w - w + 1))
+        if h == 0 or w == 0:
             continue
-        # box pixels in the sh x sw window at every top-left corner; the windows without any are the ground
-        inside = area[sh:, sw:] - area[:-sh, sw:] - area[sh:, :-sw] + area[:-sh, :-sw]
+        # the number of box pixels in every window of h x w pixels, by its top-left corner
+        inside = area[h:, w:] - area[:-h, w:] - area[h:, :-w] + area[:-h, :-w]
         free = np.argwhere(inside == 0)
         if len(free) == 0:
             continue
-        sr, sc = free[rng.integers(len(free))]
-        out[top : top + sh, left : left + sw] = rgb[sr : sr + sh, sc : sc + sw]
+        row, col = free[rng.integers(len(free))]
+        out[top : top + h, left : left + w] = rgb[row : row + h, col : col + w]
     return out
 
 
 def shrink_mosaic(images: Sequence[np.ndarray], labels: Sequence[Sequence[Label]], k: int) -> tuple[np.ndarray, list]:
-    """Tile ``k * k`` frames of one size into one frame of that size, each shrunk to ``1/k`` of its size.
+    """``k * k`` frames of one size in one frame of that size, row by row, and its labels.
 
-    Every object comes out ``k`` times smaller, as seen from ``k`` times the height with the same camera. The frames
-    fill the tiles row by row (frame ``i`` goes to row ``i // k``, column ``i % k``); ``labels[i]`` are the labels
-    of frame ``i``. Returns the tiled frame and its labels, in the order of the frames.
+    Every object comes out ``k`` times smaller, as if seen by the same camera from ``k`` times the height.
     """
     if len(images) != k * k or len(labels) != k * k:
         raise ValueError(f"shrink_mosaic needs {k * k} frames and their labels, got {len(images)} and {len(labels)}")
@@ -138,27 +109,25 @@ def shrink_mosaic(images: Sequence[np.ndarray], labels: Sequence[Sequence[Label]
     return tiled, out
 
 
-def _pixel_boxes(labels: Sequence[Label], rgb: np.ndarray) -> list[tuple[float, float, float, float]]:
-    height, width = rgb.shape[:2]
-    return [
-        ((cx - w / 2) * width, (cy - h / 2) * height, (cx + w / 2) * width, (cy + h / 2) * height)
-        for _, cx, cy, w, h in labels
-    ]
+def _hide_objects(fraction: float) -> Callable[[np.ndarray, Sequence[Label], np.random.Generator], np.ndarray]:
+    def corrupt(rgb: np.ndarray, labels: Sequence[Label], rng: np.random.Generator) -> np.ndarray:
+        height, width = rgb.shape[:2]
+        return occlude(rgb, [pixel_box(label, width, height) for label in labels], fraction, rng)
+
+    return corrupt
 
 
 @dataclass(frozen=True)
 class Preset:
-    """One corruption with its settings: either ``frame`` corrupts every frame on its own, or ``k`` > 1 tiles
-    ``k * k`` frames into one with :func:`shrink_mosaic`."""
+    """One corruption: ``frame`` changes each frame and leaves its labels, or ``k * k`` frames go into one with
+    :func:`shrink_mosaic`."""
 
-    about: str
-    """One line for the reports."""
+    about: str  # for the reports
     frame: Callable[[np.ndarray, Sequence[Label], np.random.Generator], np.ndarray] | None = None
-    """``frame(rgb, labels, rng)`` -> the corrupted frame; its labels stay the same."""
     k: int = 1
 
 
-PRESETS: dict[str, Preset] = {
+PRESETS = {
     "noise": Preset("sensor noise, std 15 grey levels", lambda rgb, labels, rng: gaussian_noise(rgb, 15.0, rng)),
     "blur": Preset("motion blur over 11 px, horizontal", lambda rgb, labels, rng: motion_blur(rgb, 11, 0.0)),
     "dark": Preset(
@@ -167,15 +136,8 @@ PRESETS: dict[str, Preset] = {
     ),
     "jpeg": Preset("JPEG compression at quality 15", lambda rgb, labels, rng: jpeg(rgb, 15)),
     "haze": Preset("haze: halfway to a light grey, half the contrast", lambda rgb, labels, rng: haze(rgb, 0.5)),
-    "occlude30": Preset(
-        "30 % of every object under a strip of ground",
-        lambda rgb, labels, rng: occlude(rgb, _pixel_boxes(labels, rgb), 0.3, rng),
-    ),
-    "occlude60": Preset(
-        "60 % of every object under a strip of ground",
-        lambda rgb, labels, rng: occlude(rgb, _pixel_boxes(labels, rgb), 0.6, rng),
-    ),
+    "occlude30": Preset("30 % of every object under a strip of ground", _hide_objects(0.3)),
+    "occlude60": Preset("60 % of every object under a strip of ground", _hide_objects(0.6)),
     "altitude2": Preset("2 x 2 frames in one: objects half the size, as from twice the height", k=2),
     "altitude3": Preset("3 x 3 frames in one: objects a third of the size, as from three times the height", k=3),
 }
-"""The corrupted copies that ``scripts/degrade_dataset.py`` writes, in order."""

@@ -1,11 +1,10 @@
-"""The sender must import with only the standard library + numpy (it runs inside Isaac Sim's Python)."""
+"""The sender works with only numpy installed, as in the Python environment of Isaac Sim."""
 
 import os
 import shutil
 import subprocess
 import sys
 import textwrap
-import time
 import unittest
 from pathlib import Path
 
@@ -14,11 +13,11 @@ import numpy as np
 from drone_gcs import protocol as P
 from drone_gcs.link import Receiver
 
-from ._util import ROOT, rmtree, short_tmpdir
+from ._util import ROOT, collect, rmtree, short_tmpdir
 
 
 def conda_env_python(name: str) -> Path | None:
-    """``bin/python`` of the conda env ``name`` of the conda in use (``$CONDA_EXE``, else on PATH), if it exists."""
+    """The Python of the conda environment ``name``, if there is one."""
     conda = os.environ.get("CONDA_EXE") or shutil.which("conda")
     if not conda:
         return None
@@ -56,11 +55,14 @@ SENDER_SCRIPT = textwrap.dedent(
 
 class TestSenderImport(unittest.TestCase):
     def test_link_imports_without_heavy_modules(self):
+        """Nor does it load any of our files that are not MIT, like the ones it imports."""
         code = (
             f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
             "import drone_gcs.link, drone_gcs.isaac_bridge, drone_gcs.geometry; "
             "heavy = ('cv2', 'torch', 'ultralytics', 'PIL', 'matplotlib'); "
-            "print(sorted(m for m in sys.modules if m.split('.')[0] in heavy))"
+            "mit = ('link', 'message_queue', 'protocol', 'geometry', 'isaac_bridge'); "
+            "ours = {m for m in sys.modules if m.startswith('drone_gcs.')} - {'drone_gcs.' + m for m in mit}; "
+            "print(sorted(m for m in sys.modules if m.split('.')[0] in heavy) + sorted(ours))"
         )
         out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -68,7 +70,6 @@ class TestSenderImport(unittest.TestCase):
 
     @unittest.skipUnless(ISAAC_PY, "env_isaaclab not found")
     def test_isaaclab_env_sender_to_gcs_receiver(self):
-        """Sender in env_isaaclab (numpy 2.3) -> Receiver here (numpy 2.5): arrays arrive bit-exact."""
         tmp = short_tmpdir("dgcs_x")
         try:
             addr = f"unix:{tmp}/x.sock"
@@ -79,17 +80,13 @@ class TestSenderImport(unittest.TestCase):
                     capture_output=True, text=True, timeout=120, env=env, cwd=tmp,
                 )  # fmt: skip
                 self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-                msgs = []
-                t0 = time.monotonic()
-                while len(msgs) < 7 and time.monotonic() - t0 < 5:
-                    msgs += rx.drain()
-                    time.sleep(0.02)
+                msgs = collect(rx, 7)
             by = {}
             for m in msgs:
                 by.setdefault(m.type, []).append(m)
             self.assertEqual(by[P.HELLO][0].fields["name"], "isaac-env-test")
-            self.assertNotEqual(by[P.HELLO][0].fields["numpy"], np.__version__)  # really two numpy versions
-            self.assertEqual(by[P.MISSION][0].fields["note"], "none")  # no cv2/torch/... imported by the sender
+            self.assertNotEqual(by[P.HELLO][0].fields["numpy"], np.__version__)  # two versions
+            self.assertEqual(by[P.MISSION][0].fields["note"], "none")
             scan = by[P.SCAN][0]
             np.testing.assert_array_equal(scan.arrays["points"], np.arange(30, dtype=np.float32).reshape(10, 3))
             np.testing.assert_array_equal(scan.arrays["valid"], np.arange(10) % 2 == 0)
@@ -98,12 +95,8 @@ class TestSenderImport(unittest.TestCase):
             np.testing.assert_array_equal(cams[0].arrays["rgb"], rgb)
             self.assertEqual(cams[0].arrays["depth"].shape, (48, 64))
             self.assertAlmostEqual(float(cams[0].arrays["depth"][-1, -1]), 2.0, places=6)
-            self.assertEqual(cams[1].arrays["rgb"].shape, (48, 64, 3))  # JPEG (cv2/PIL in env_isaaclab) decoded here
+            self.assertEqual(cams[1].arrays["rgb"].shape, (48, 64, 3))  # was sent as JPEG
             self.assertEqual(by[P.END][0].fields["reason"], "complete")
             self.assertIn("numpy 2.", out.stdout)
         finally:
             rmtree(tmp)
-
-
-if __name__ == "__main__":
-    unittest.main()

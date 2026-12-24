@@ -1,3 +1,5 @@
+"""The fake world and its drone, and the detectors."""
+
 import math
 import os
 import time
@@ -11,10 +13,15 @@ from drone_gcs import detector
 from drone_gcs.detector import COCO_WEIGHTS, ColorBlobDetector, Detection, DetectorWorker
 from drone_gcs.geometry import C_BODY_TO_NADIR_CAM, PinholeCamera, intrinsics_from_fov, quat_from_euler, quat_to_matrix
 from drone_gcs.mapping import GridSpec
-from drone_gcs.sim.fake_world import FakeWorld
+from drone_gcs.sim.fake_world import OBJECT_CLASSES, FakeWorld
 from drone_gcs.sim.flight import CarrotFlight, lawnmower
 
 from ._util import rmtree, short_tmpdir
+
+
+def camera_over(x, y, z, yaw=0.0, tilt=0.0):
+    R = quat_to_matrix(quat_from_euler(tilt, 0.0, yaw)) @ C_BODY_TO_NADIR_CAM
+    return PinholeCamera(intrinsics_from_fov(640, 480, 75), 640, 480, R, [x, y, z])
 
 
 class TestFakeWorld(unittest.TestCase):
@@ -25,10 +32,6 @@ class TestFakeWorld(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.w.close()
-
-    def cam_over(self, x, y, z, yaw=0.0, tilt=0.0):
-        R = quat_to_matrix(quat_from_euler(tilt, 0.0, yaw)) @ C_BODY_TO_NADIR_CAM
-        return PinholeCamera(intrinsics_from_fov(640, 480, 75), 640, 480, R, [x, y, z])
 
     def test_deterministic(self):
         w2 = FakeWorld(area=(-12, 12, -12, 12), seed=3)
@@ -41,28 +44,26 @@ class TestFakeWorld(unittest.TestCase):
         self.assertEqual(len(pts), 21 * 21)
         self.assertTrue(valid.all())
         np.testing.assert_allclose(pts[:, 2], self.w.height_at(pts[:, 0], pts[:, 1]), atol=1e-4)
-        # rotated grid: the corner ray sits at yaw-rotated offset
+        # the grid turns with the yaw
         c, s = math.cos(0.3), math.sin(0.3)
         np.testing.assert_allclose(pts[0, :2], [c * -2.5 - s * -2.5, s * -2.5 + c * -2.5], atol=1e-5)
 
     def test_render_depth_and_projection_consistent(self):
         o = self.w.objects[0]
-        cam = self.cam_over(o.x + 2.0, o.y - 1.0, 14.0, yaw=0.5, tilt=0.08)
+        cam = camera_over(o.x + 2.0, o.y - 1.0, 14.0, yaw=0.5, tilt=0.08)
         rgb, depth = self.w.render(cam)
         self.assertEqual(rgb.shape, (480, 640, 3))
         self.assertTrue(np.isfinite(depth).all())
-        # every pixel's back-projected depth point lies on the height field
+        # the points in the depth image lie on the height field
         rng = np.random.default_rng(0)
         u, v = rng.integers(0, 640, 300), rng.integers(0, 480, 300)
         P = cam.backproject(u, v, depth[v, u])
         err = np.abs(P[:, 2] - self.w.height_at(P[:, 0], P[:, 1]))
         self.assertLess(np.median(err), 0.01)
-        self.assertLess(np.percentile(err, 95), 0.08)  # walls/edges are the worst case
-        # the object's top centre projects onto its own colour
+        self.assertLess(np.percentile(err, 95), 0.08)  # the worst are at walls and edges
+        # and the top of an object has its colour in the image
         uo, vo, _ = cam.project([[o.x, o.y, o.z + (o.height if o.shape != "pyramid" else 0.3)]])
         px = rgb[int(round(vo[0])), int(round(uo[0]))].astype(int)
-        from drone_gcs.sim.fake_world import OBJECT_CLASSES
-
         ref = np.array(OBJECT_CLASSES[o.cls]["color"])
         self.assertLess(np.abs(px - ref * px.sum() / max(1, ref.sum())).max(), 60)
 
@@ -94,8 +95,7 @@ class TestFlight(unittest.TestCase):
         self.assertTrue(f.done)
         self.assertLess(f.t, f.length / 3.0 * 1.6)
         self.assertLess(max(speeds), 3.0 * 1.35)
-        q = f.quat
-        self.assertAlmostEqual(float(np.linalg.norm(q)), 1.0, places=9)
+        self.assertAlmostEqual(float(np.linalg.norm(f.quat)), 1.0, places=9)
 
 
 class TestDetectors(unittest.TestCase):
@@ -105,13 +105,10 @@ class TestDetectors(unittest.TestCase):
             det = ColorBlobDetector()
             found = 0
             for o in w.objects:
-                R = quat_to_matrix(quat_from_euler(0, 0, 0)) @ C_BODY_TO_NADIR_CAM
-                cam = PinholeCamera(intrinsics_from_fov(640, 480, 75), 640, 480, R, [o.x, o.y, w.hmax + 4])
-                rgb, _ = w.render(cam)
+                rgb, _ = w.render(camera_over(o.x, o.y, w.hmax + 4))
                 dets = det.detect(rgb)
                 hit = [d for d in dets if d.cls == o.cls and d.box[0] < 320 < d.box[2] and d.box[1] < 240 < d.box[3]]
                 found += bool(hit)
-                # no detection of a class that is not in view
                 self.assertTrue(all(d.conf > 0.5 for d in dets))
             self.assertEqual(found, len(w.objects))
         finally:
@@ -129,11 +126,10 @@ class TestDetectors(unittest.TestCase):
         time.sleep(0.25)
         res = wk.poll()
         wk.close()
-        ctx = [r[0] for r in res]
-        self.assertIn(9, ctx)  # the newest frame is always processed
-        self.assertLess(len(res), 10)  # older ones were dropped
+        self.assertIn(9, [r[0] for r in res])
+        self.assertLess(len(res), 10)
         self.assertGreater(wk.n_dropped, 0)
-        self.assertGreater(res[0][2], 40)  # inference ms reported
+        self.assertGreater(res[0][2], 40)  # ms per frame
 
     def test_default_weights(self):
         tmp = Path(short_tmpdir("dgcs_w"))
@@ -141,7 +137,7 @@ class TestDetectors(unittest.TestCase):
             sar = tmp / "sar.pt"
             with mock.patch.object(detector, "SAR_WEIGHTS", sar), mock.patch.dict(os.environ, clear=False) as env:
                 env.pop("DRONE_GCS_WEIGHTS", None)
-                self.assertEqual(detector.default_weights(), COCO_WEIGHTS)  # no fine-tuned model yet
+                self.assertEqual(detector.default_weights(), COCO_WEIGHTS)
                 sar.write_bytes(b"")
                 self.assertEqual(detector.default_weights(), sar)
                 env["DRONE_GCS_WEIGHTS"] = "~/other.pt"
@@ -176,21 +172,15 @@ class TestDetectors(unittest.TestCase):
             self.assertTrue(0 <= x1 < x2 <= rgb.shape[1] and 0 <= y1 < y2 <= rgb.shape[0])
         det2 = YoloDetector(COCO_WEIGHTS, device="cpu", conf=0.4, classes="person", class_map="person=human")
         self.assertEqual({d.cls for d in det2.detect(rgb)}, {"human"})
-        # class filters are checked against the model, and also match names after --class-map
+        # --classes matches the names after --class-map
         ids = {n: i for i, n in det2.names.items()}
         det3 = YoloDetector(COCO_WEIGHTS, device="cpu", classes="car", class_map="truck=car")
         self.assertEqual(det3.class_ids, sorted([ids["car"], ids["truck"]]))
         with self.assertRaises(ValueError) as cm:
-            YoloDetector(COCO_WEIGHTS, device="cpu", classes="persn")  # a typo must not silently remove every detection
+            YoloDetector(COCO_WEIGHTS, device="cpu", classes="persn")  # a typo would remove every detection
         self.assertIn("persn", str(cm.exception))
         with self.assertRaises(ValueError):
             YoloDetector(COCO_WEIGHTS, device="cpu", classes="bench", class_map="bench=")  # nothing would be left
-        det4 = YoloDetector(
-            COCO_WEIGHTS, device="cpu", classes="person,tarp"
-        )  # one unknown next to a valid one: warned, ignored
+        det4 = YoloDetector(COCO_WEIGHTS, device="cpu", classes="person,tarp")
         self.assertEqual((det4.class_ids, det4.ignored_classes), ([ids["person"]], ["tarp"]))
-        self.assertEqual(YoloDetector(COCO_WEIGHTS).device, "cpu")  # the default never touches the GPU
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual(YoloDetector(COCO_WEIGHTS).device, "cpu")

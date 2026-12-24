@@ -1,1 +1,1 @@
-"""Stand-in simulator pieces (synthetic world, flight model) used by ``scripts/fake_drone.py`` and the tests."""
+"""A stand-in for the simulator: a synthetic world and a simple flight model."""

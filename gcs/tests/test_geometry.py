@@ -1,3 +1,5 @@
+"""Rotations, camera conventions and the pinhole camera."""
+
 import math
 import unittest
 
@@ -6,21 +8,23 @@ import numpy as np
 from drone_gcs import geometry as G
 
 
-def rx(a):
+def rot_x(a):
     c, s = math.cos(a), math.sin(a)
     return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
 
 
-def ry(a):
+def rot_y(a):
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
 
 
+def random_quats(seed, n):
+    return G.quat_normalize(np.random.default_rng(seed).normal(size=(n, 4)))
+
+
 class TestRotations(unittest.TestCase):
     def test_quat_matrix_roundtrip(self):
-        rng = np.random.default_rng(0)
-        for _ in range(50):
-            q = G.quat_normalize(rng.normal(size=4))
+        for q in random_quats(0, 50):
             q = -q if q[0] < 0 else q
             np.testing.assert_allclose(G.matrix_to_quat(G.quat_to_matrix(q)), q, atol=1e-9)
 
@@ -32,41 +36,33 @@ class TestRotations(unittest.TestCase):
         self.assertAlmostEqual(G.compass_heading_deg(math.pi), 270.0)
 
     def test_xyzw_wxyz(self):
-        q = np.array([0.1, 0.2, 0.3, 0.9])  # Isaac Lab 3.0 order (x, y, z, w)
+        q = np.array([0.1, 0.2, 0.3, 0.9])
         np.testing.assert_allclose(G.quat_xyzw_to_wxyz(q), [0.9, 0.1, 0.2, 0.3])
         np.testing.assert_allclose(G.quat_wxyz_to_xyzw(G.quat_xyzw_to_wxyz(q)), q)
 
     def test_matches_isaaclab_3_warp_constants(self):
-        # isaaclab/utils/warp/warp_math.py (Isaac Lab 3.0): q_out = q_in * q_const, constants in (x, y, z, w):
-        #   ("world", "ros"): (-0.5, 0.5, -0.5, 0.5)     ("opengl", "ros"): (1, 0, 0, 0)
-        world_to_ros = G.quat_xyzw_to_wxyz(np.array([-0.5, 0.5, -0.5, 0.5]))
-        opengl_to_ros = G.quat_xyzw_to_wxyz(np.array([1.0, 0.0, 0.0, 0.0]))
-        rng = np.random.default_rng(3)
-        for _ in range(10):
-            q = G.quat_normalize(rng.normal(size=4))
-            for conv, c in (("world", world_to_ros), ("opengl", opengl_to_ros)):
-                expected = G.quat_to_matrix(G.quat_multiply(q, c))
-                np.testing.assert_allclose(G.quat_to_matrix(G.camera_quat_to_ros(q, conv)), expected, atol=1e-12)
+        # isaaclab/utils/warp/warp_math.py multiplies from the right with these (x, y, z, w)
+        world_to_ros = G.quat_xyzw_to_wxyz([-0.5, 0.5, -0.5, 0.5])
+        opengl_to_ros = G.quat_xyzw_to_wxyz([1.0, 0.0, 0.0, 0.0])
+        for q in random_quats(3, 10):
+            for convention, constant in (("world", world_to_ros), ("opengl", opengl_to_ros)):
+                expected = G.quat_to_matrix(G.quat_multiply(q, constant))
+                actual = G.quat_to_matrix(G.camera_quat_to_ros(q, convention))
+                np.testing.assert_allclose(actual, expected, atol=1e-12)
 
     def test_isaac_world_convention_to_ros_matches_isaaclab_formula(self):
-        # Re-implementation (no Isaac Lab import) of the 2.x matrix formula behind
-        # isaaclab.utils.math.convert_camera_frame_orientation_convention("world" -> "ros"):
-        # R_gl = R_world @ R_X(pi/2) R_Y(-pi/2); R_ros = R_gl with columns 1 and 2 negated
-        rng = np.random.default_rng(1)
-        for _ in range(10):
-            q_world = G.quat_normalize(rng.normal(size=4))
-            Rw = G.quat_to_matrix(q_world)
-            R_gl = Rw @ rx(math.pi / 2) @ ry(-math.pi / 2)
-            R_ros = R_gl.copy()
-            R_ros[:, 1:] *= -1
+        # the matrix formula of isaaclab.utils.math.convert_camera_frame_orientation_convention in Isaac Lab 2.x
+        for q_world in random_quats(1, 10):
+            R_gl = G.quat_to_matrix(q_world) @ rot_x(math.pi / 2) @ rot_y(-math.pi / 2)
+            R_ros = R_gl * [1, -1, -1]
             np.testing.assert_allclose(G.quat_to_matrix(G.camera_quat_to_ros(q_world, "world")), R_ros, atol=1e-9)
             q_gl = G.matrix_to_quat(R_gl)
             np.testing.assert_allclose(G.quat_to_matrix(G.camera_quat_to_ros(q_gl, "opengl")), R_ros, atol=1e-9)
 
     def test_nadir_mount_looks_down_with_image_top_forward(self):
-        R = G.quat_to_matrix(G.quat_from_euler(0, 0, 0.0)) @ G.C_BODY_TO_NADIR_CAM
+        R = G.C_BODY_TO_NADIR_CAM
         np.testing.assert_allclose(R[:, 2], [0, 0, -1])  # optical axis down
-        np.testing.assert_allclose(-R[:, 1], [1, 0, 0])  # image "up" (-y_cam) = body forward
+        np.testing.assert_allclose(-R[:, 1], [1, 0, 0])  # up in the image is forward
         self.assertAlmostEqual(np.linalg.det(R), 1.0)
 
 
@@ -78,23 +74,15 @@ class TestPinhole(unittest.TestCase):
 
     def test_principal_point_is_isaac_style(self):
         self.assertAlmostEqual(self.K[0, 2], 320.0)
-        self.assertAlmostEqual(self.K[0, 0], 320.0)  # 90 deg hfov
+        self.assertAlmostEqual(self.K[0, 0], 320.0)
 
     def test_backproject_project_roundtrip(self):
         rng = np.random.default_rng(2)
         u, v = rng.uniform(0, 639, 100), rng.uniform(0, 479, 100)
         d = rng.uniform(2, 20, 100)
-        P = self.cam.backproject(u, v, d)
-        uu, vv, z = self.cam.project(P)
-        np.testing.assert_allclose(uu, u, atol=1e-8)
-        np.testing.assert_allclose(vv, v, atol=1e-8)
-        np.testing.assert_allclose(z, d, atol=1e-8)
+        projected = self.cam.project(self.cam.backproject(u, v, d))
+        np.testing.assert_allclose(projected, (u, v, d), atol=1e-8)
 
     def test_center_pixel_ray_is_optical_axis(self):
-        # pixel-index coordinate (W/2 - 0.5) is the continuous image centre W/2 = cx
-        r = self.cam.rays([319.5], [239.5])[0]
+        r = self.cam.rays([319.5], [239.5])[0]  # pixel index 319.5 is the image centre, 320
         np.testing.assert_allclose(r / np.linalg.norm(r), self.cam.optical_axis, atol=1e-12)
-
-
-if __name__ == "__main__":
-    unittest.main()

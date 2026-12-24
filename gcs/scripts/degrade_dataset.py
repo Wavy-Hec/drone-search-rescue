@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
-"""Write corrupted copies of one split of a YOLO dataset: harder tests for the detector.
+"""Write corrupted copies of one split of a YOLO dataset, as harder tests for the detector.
 
-For every preset of :data:`drone_gcs.corruptions.PRESETS` (default: all of them) this writes
-``OUT/<preset>/images/<split>/*.png``, ``OUT/<preset>/labels/<split>/*.txt`` and ``OUT/<preset>/data.yaml`` (the
-class names of the source, ``path`` = that folder, ``<split>: images/<split>``), so that
-``scripts/eval_detector.py --data OUT/<preset>/data.yaml --splits <split>`` scores it like the source split. The
-Ultralytics validator refuses a data.yaml without both a ``train`` and a ``val`` key, so both point at the
-corrupted split too: the copies are for testing, not for training.
-
-The noise, blur, dark, jpeg and haze presets change the pixels only, and the occlusion presets hide part of
-every labelled object; their labels are those of the source frame. The altitude presets tile consecutive groups
-of ``k * k`` frames (in sorted file order) into one frame of the same size, with the labels moved and shrunk to
-match; a last group with fewer frames is dropped and reported. Every preset draws its random numbers from its own
-generator seeded with ``--seed``, so a copy does not depend on which other presets are written.
-
-Example::
+Every preset of drone_gcs/corruptions.py becomes a dataset of its own in OUT/<preset>/.
 
     python scripts/degrade_dataset.py --data ../datasets/drone_sar_yolo_v2/yolo/data.yaml --split val \\
         --out runs/degraded_val --presets dark,occlude30,altitude2
@@ -23,7 +10,6 @@ Example::
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import sys
 from pathlib import Path
 
@@ -33,94 +19,77 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.corruptions import PRESETS, Label, shrink_mosaic  # noqa: E402
+from drone_gcs.corruptions import PRESETS, Preset, shrink_mosaic  # noqa: E402
+from drone_gcs.yolo_files import Label, list_images, read_data_yaml, read_labels, write_data_yaml  # noqa: E402
 
-_spec = importlib.util.spec_from_file_location("eval_detector", PROJECT_ROOT / "scripts" / "eval_detector.py")
-ev = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(ev)  # read_labels and IMAGE_SUFFIXES; it imports Ultralytics only inside its functions
-
-
-def read_data_yaml(data: Path) -> tuple[Path, dict[str, str], dict[int, str]]:
-    """Dataset root, split -> image folder, and class names of a data.yaml written by seg_to_yolo.
-
-    The same as ``eval_detector.read_names``, which needs Ultralytics' YAML reader; this one reads only that
-    file's plain ``key: value`` lines and the ``id: name`` lines indented under ``names:``.
-    """
-    root, splits, names = data.parent, {}, {}
-    for line in data.read_text().splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        key, _, value = (s.strip() for s in line.partition(":"))
-        if line[0].isspace():
-            names[int(key)] = value
-        elif key == "path" and value:
-            root = Path(value)
-        elif key in ("train", "val", "test") and value:
-            splits[key] = value
-    return root, splits, names
+Frame = tuple[str, np.ndarray, list[Label]]  # file stem, RGB image, labels
 
 
-def write_frame(out: Path, split: str, stem: str, rgb: np.ndarray, labels: list[Label]) -> None:
-    """One frame as ``images/<split>/<stem>.png`` and its ``labels/<split>/<stem>.txt`` under ``out``."""
-    cv2.imwrite(str(out / "images" / split / f"{stem}.png"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-    lines = [f"{c} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}" for c, cx, cy, w, h in labels]
-    (out / "labels" / split / f"{stem}.txt").write_text("".join(line + "\n" for line in lines))
-
-
-def degrade(data: Path, split: str, out: Path, presets: list[str], seed: int = 0) -> dict[str, dict]:
-    """Write one corrupted copy of ``split`` per preset into ``out/<preset>`` (see the module docstring).
-
-    Returns ``{preset: {"frames": written, "labels": written, "dropped_frames": source frames left out}}``.
-    Raises ``FileExistsError`` when ``out/<preset>`` exists already (its old frames would be scored with the new).
-    """
-    root, splits, names = read_data_yaml(data)
-    if split not in splits:
-        raise ValueError(f"{data} has no split {split!r} (it has {', '.join(splits) or 'none'})")
-    image_dir = root / splits[split]
-    paths = sorted(p for p in image_dir.iterdir() if p.suffix.lower() in ev.IMAGE_SUFFIXES)
-    labels = ev.read_labels(root, splits[split])
-    frames = []  # (stem, rgb, labels) of the source split, in sorted file order
-    for path in paths:
+def read_split(root: Path, image_dir: str) -> list[Frame]:
+    """The frames of a split, sorted by file name."""
+    labels = read_labels(root, image_dir)
+    frames = []
+    for path in list_images(root / image_dir):
         bgr = cv2.imread(str(path))
         if bgr is None:
             raise OSError(f"cannot read {path}")
         frames.append((path.stem, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), labels.get(path.stem, [])))
+    return frames
+
+
+def corrupt(frames: list[Frame], preset: Preset, rng: np.random.Generator) -> list[Frame]:
+    """The frames of the copy. A preset that tiles ``k * k`` frames leaves out the last ones that fill no tile."""
+    if preset.frame is not None:
+        return [(stem, preset.frame(rgb, labels, rng), labels) for stem, rgb, labels in frames]
+    n = preset.k * preset.k
+    tiled = []
+    for start in range(0, len(frames) - n + 1, n):
+        stems, images, labels = zip(*frames[start : start + n], strict=True)
+        tiled.append((f"{stems[0]}_to_{stems[-1]}", *shrink_mosaic(images, labels, preset.k)))
+    return tiled
+
+
+def write_split(folder: Path, split: str, frames: list[Frame]) -> None:
+    """The frames as PNG images and label files under ``folder``."""
+    for sub in ("images", "labels"):
+        (folder / sub / split).mkdir(parents=True)
+    for stem, rgb, labels in frames:
+        cv2.imwrite(str(folder / "images" / split / f"{stem}.png"), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        lines = [f"{c} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n" for c, cx, cy, w, h in labels]
+        (folder / "labels" / split / f"{stem}.txt").write_text("".join(lines))
+
+
+def degrade(data: Path, split: str, out: Path, presets: list[str], seed: int = 0) -> dict[str, dict]:
+    """Write a copy of ``split`` per preset. Returns the number of frames, labels and left-out source frames of each.
+
+    An existing copy is refused, as its old frames would be scored together with the new ones.
+    """
+    root, splits, names = read_data_yaml(data)
+    if split not in splits:
+        raise ValueError(f"{data} has no split {split!r} (it has {', '.join(splits) or 'none'})")
     for name in presets:
         if (out / name).exists():
             raise FileExistsError(f"{out / name} exists already: choose another output folder")
+    frames = read_split(root, splits[split])
+    # Ultralytics refuses a data.yaml without train and val, so all three names point at this split.
+    copy_splits = {key: f"images/{split}" for key in ("train", "val", split)}
     stats = {}
     for name in presets:
-        preset, dest = PRESETS[name], out / name
-        for sub in ("images", "labels"):
-            (dest / sub / split).mkdir(parents=True)
-        rng = np.random.default_rng(seed)
-        n_labels, n = 0, preset.k * preset.k
-        if preset.frame is not None:
-            for stem, rgb, frame_labels in frames:
-                write_frame(dest, split, stem, preset.frame(rgb, frame_labels, rng), frame_labels)
-                n_labels += len(frame_labels)
-            written, dropped = len(frames), 0
-        else:
-            written, dropped = len(frames) // n, len(frames) % n
-            for g in range(written):
-                group = frames[g * n : (g + 1) * n]
-                rgb, tiled_labels = shrink_mosaic([f[1] for f in group], [f[2] for f in group], preset.k)
-                write_frame(dest, split, f"{group[0][0]}_to_{group[-1][0]}", rgb, tiled_labels)
-                n_labels += len(tiled_labels)
-        names_yaml = "".join(f"  {i}: {c}\n" for i, c in sorted(names.items()))
-        # train and val as well, only because the Ultralytics validator requires both: all of them name this split
-        split_lines = "".join(f"{key}: images/{split}\n" for key in dict.fromkeys(("train", "val", split)))
-        (dest / "data.yaml").write_text(
-            f"# written by drone_gcs degrade_dataset: {name} ({preset.about}), from {split} of {data}\n"
-            f"path: {dest.resolve()}\n{split_lines}names:\n{names_yaml}"
-        )
-        stats[name] = {"frames": written, "labels": n_labels, "dropped_frames": dropped}
+        preset = PRESETS[name]
+        copy = corrupt(frames, preset, np.random.default_rng(seed))  # the same noise, whatever else is written
+        write_split(out / name, split, copy)
+        about = f"degrade_dataset: {name} ({preset.about}), from {split} of {data}"
+        write_data_yaml(out / name, about, copy_splits, names)
+        stats[name] = {
+            "frames": len(copy),
+            "labels": sum(len(labels) for _, _, labels in copy),
+            "dropped_frames": len(frames) - len(copy) * preset.k * preset.k,
+        }
     return stats
 
 
 def parse_presets(text: str | None) -> list[str]:
-    """``"dark,blur"`` -> ``["dark", "blur"]``; None or empty -> every preset. Raises ``ValueError`` on an unknown
-    name."""
+    """``"dark,blur"`` -> ``["dark", "blur"]``, and every preset for None or an empty text."""
     names = [s.strip() for s in text.split(",") if s.strip()] if text else list(PRESETS)
     unknown = [s for s in names if s not in PRESETS]
     if unknown or not names:

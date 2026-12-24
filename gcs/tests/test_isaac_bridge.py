@@ -1,53 +1,19 @@
-"""IsaacLabStreamer with duck-typed stand-ins for Isaac Lab 3.0 objects (no isaaclab / torch import)."""
+"""IsaacLabStreamer on stand-ins for the objects of Isaac Lab."""
 
 import unittest
 from types import SimpleNamespace
-from typing import ClassVar
 
 import numpy as np
 
 from drone_gcs import geometry as G
 from drone_gcs.isaac_bridge import IsaacLabStreamer, row
 
-
-class FakeTensor:
-    """torch-like: indexing gives a view, .cpu() records how many elements leave the 'GPU'."""
-
-    transferred: ClassVar[list] = []
-
-    def __init__(self, a):
-        self.a = np.asarray(a)
-
-    def __getitem__(self, i):
-        return FakeTensor(self.a[i])
-
-    def detach(self):
-        return self
-
-    def cpu(self):
-        FakeTensor.transferred.append(self.a.size)
-        return self
-
-    def numpy(self):
-        return self.a
-
-
-class FakeProxy:
-    """isaaclab.utils.warp.ProxyArray look-alike (class-level .torch / .warp)."""
-
-    def __init__(self, a):
-        self._t = FakeTensor(a)
-
-    @property
-    def torch(self):
-        return self._t
-
-    @property
-    def warp(self):
-        return None
+from ._util import FakeProxy
 
 
 class RecordingSender:
+    """Keeps the arguments of every ``send_*`` call."""
+
     def __init__(self):
         self.calls = []
 
@@ -84,19 +50,42 @@ def make_camera(n=2, h=6, w=8):
 
 class TestIsaacBridge(unittest.TestCase):
     def test_row_copies_only_one_env(self):
-        FakeTensor.transferred.clear()
         x = FakeProxy(np.zeros((16, 48, 64, 3), np.uint8))
         r = row(x, 3)
         self.assertEqual(r.shape, (48, 64, 3))
-        self.assertEqual(FakeTensor.transferred, [48 * 64 * 3])  # not 16x that
+        self.assertEqual(x.tensor.transferred, [48 * 64 * 3])
         np.testing.assert_array_equal(row(np.arange(6).reshape(2, 3), 1), [3, 4, 5])
+
+    def test_robot_and_scan_arrive_in_the_frame_of_the_environment(self):
+        q = G.quat_normalize(np.array([0.9, 0.1, -0.2, 0.3]))
+        robot = SimpleNamespace(
+            data=SimpleNamespace(
+                root_pos_w=FakeProxy([[0, 0, 0], [11, 22, 33]]),
+                root_quat_w=FakeProxy([[0, 0, 0, 1], xyzw(q)]),
+                root_lin_vel_w=FakeProxy([[0, 0, 0], [1, 2, 3]]),
+                root_ang_vel_w=FakeProxy([[0, 0, 0], [4, 5, 6]]),
+            )
+        )
+        hits = np.array([[[0, 0, 0]] * 2, [[10, 20, 30], [np.inf, np.inf, np.inf]]], np.float32)
+        scanner = SimpleNamespace(data=SimpleNamespace(ray_hits_w=FakeProxy(hits), pos_w=robot.data.root_pos_w))
+        tx = RecordingSender()
+        s = IsaacLabStreamer(tx, env_id=1, origin=[10, 20, 30])
+        self.assertTrue(s.telemetry(0.5, robot, wp_index=2, carrot=FakeProxy([12, 20, 30]), phase="survey"))
+        self.assertTrue(s.scan(0.5, scanner))
+        (_, (t, pos, quat, vel), kw), (_, (_, points), kw_scan) = tx.calls
+        self.assertEqual((t, kw["wp_index"], kw["phase"], kw["drone_id"]), (0.5, 2, "survey", 1))
+        np.testing.assert_allclose(pos, [1, 2, 3])
+        np.testing.assert_allclose(quat, q)
+        np.testing.assert_allclose((vel, kw["ang_vel"], kw["carrot"]), [[1, 2, 3], [4, 5, 6], [2, 0, 0]])
+        np.testing.assert_allclose(points, [[0, 0, 0], [np.inf, np.inf, np.inf]])
+        np.testing.assert_allclose(kw_scan["origin"], [1, 2, 3])
 
     def test_camera_sends_each_capture_once(self):
         cam, q_ros = make_camera()
         tx = RecordingSender()
         s = IsaacLabStreamer(tx, env_id=1)
         self.assertTrue(s.camera(0.1, cam))
-        self.assertFalse(s.camera(0.12, cam))  # same capture (update_period > step): not re-sent
+        self.assertFalse(s.camera(0.12, cam))  # still the same capture
         self.assertFalse(s.camera(0.14, cam))
         cam.frame = FakeProxy(np.array([2, 2], np.int64))
         self.assertTrue(s.camera(0.2, cam))
@@ -110,7 +99,6 @@ class TestIsaacBridge(unittest.TestCase):
         np.testing.assert_allclose(G.quat_to_matrix(quat), G.quat_to_matrix(q_ros[1]), atol=1e-6)
 
     def test_camera_async_capture_pose(self):
-        # OVRTX async rendering: the image is one capture old; its pose is in info[rgb]["capture"]
         cam, _ = make_camera()
         q_world = G.quat_normalize(np.array([0.9, 0.1, -0.2, 0.3]))
         cam.data.info = {
@@ -128,7 +116,7 @@ class TestIsaacBridge(unittest.TestCase):
         self.assertTrue(s.camera(1.0, cam))
         _, (_, _, K, pos, quat), kw = tx.calls[-1]
         self.assertEqual(kw["frame_id"], 7)
-        np.testing.assert_allclose(pos, [9, 18, 27])  # capture pose, minus the env origin
+        np.testing.assert_allclose(pos, [9, 18, 27])  # the capture's position minus the origin
         np.testing.assert_allclose(K, np.eye(3) * 2)
         np.testing.assert_allclose(quat, G.camera_quat_to_ros(q_world, "world"), atol=1e-6)
 
@@ -162,7 +150,3 @@ class TestIsaacBridge(unittest.TestCase):
         (_, (h, x0, y0, res), kt) = tx.calls[-1]
         np.testing.assert_allclose(h, 3.0)
         self.assertEqual((x0, y0, res, kt["drone_id"]), (-26.0, -26.0, 0.5, 2))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,21 +1,14 @@
 #!/usr/bin/env python3
-"""drone_gcs ground-control station: live map + detection dashboard for a simulated drone survey.
+"""The ground station: a live map with the people and objects the drone finds, a video and a mission report.
 
-Run it in the conda env ``vision``, then start the simulator (``drone_lab/scripts/sar_mission.py`` in Isaac Sim, or
-``scripts/fake_drone.py``). Keys in the window: m layer (elevation / photo / coverage), e elevation statistic
-(mean / max), g show ground truth, c next drone camera, s screenshot, q / Esc quit.
+Start it before the simulator (sim/scripts/sar_mission.py, or scripts/fake_drone.py for a try without one).
 
-Examples::
+    python scripts/gcs.py                                             # window and video, YOLO on the CPU
+    python scripts/gcs.py --detector blob                             # for the fake drone, needs no YOLO
+    python scripts/gcs.py --headless --record                         # no window, keep the link stream
+    python scripts/gcs.py --headless --replay runs/demo/link.dgcrec   # process a recording again
 
-    python scripts/gcs.py                                  # window + mp4, YOLO on the CPU (fine-tuned model if present)
-    python scripts/gcs.py --weights models/yolo26n.pt      # the stock COCO model
-    python scripts/gcs.py --detector gt                    # boxes from the simulator (sar_mission.py --gt_boxes)
-    python scripts/gcs.py --detector blob --name demo      # colour-blob stand-in for the fake world
-    python scripts/gcs.py --headless --detector blob       # record only, exit after END
-    python scripts/gcs.py --addr tcp://127.0.0.1:47800     # TCP instead of the default UNIX socket
-    python scripts/gcs.py --record                         # also save the link stream to <run>/link.dgcrec
-    python scripts/gcs.py --replay runs/demo/link.dgcrec --headless   # process a saved stream again, no simulator
-    python scripts/gcs.py --replay runs/demo/link.dgcrec --headless --noise pos=0.5,att=1   # ... with sensor noise
+Keys in the window: m map layer, e mean or highest elevation, g ground truth, c next drone, s screenshot, q quit.
 """
 
 from __future__ import annotations
@@ -28,139 +21,125 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.app import AppConfig, GCSApp, parse_size  # noqa: E402
+from drone_gcs.app import AppConfig, GCSApp  # noqa: E402
 from drone_gcs.detector import COCO_WEIGHTS, MODELS_DIR, SAR_WEIGHTS  # noqa: E402
 from drone_gcs.link import default_address  # noqa: E402
 from drone_gcs.noise import KEYS, parse_noise  # noqa: E402
 from drone_gcs.state import GCSConfig  # noqa: E402
 
 
-def main(argv=None) -> int:
+def parse_size(s: str) -> tuple[int, int]:
+    w, h = s.lower().split("x")
+    return int(w), int(h)
+
+
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--addr", default=None, help=f"link address (default {default_address()}; env DRONE_GCS_ADDR)")
-    p.add_argument("--name", default=None, help="run name under runs/ (default: timestamp)")
-    p.add_argument("--out-dir", default=str(PROJECT_ROOT / "runs"), help="parent directory of the run folders")
-    p.add_argument("--headless", action="store_true", help="no window: record the dashboard to mp4 only")
-    p.add_argument("--fps", type=float, default=12.0, help="dashboard refresh / video frame rate (default 12)")
-    p.add_argument("--size", type=parse_size, default=(1600, 900), help="canvas size WxH (default 1600x900)")
-    p.add_argument(
-        "--detector",
-        choices=("yolo", "blob", "gt", "none"),
-        default="yolo",
-        help="yolo (default) | blob (colour stand-in for the fake drone) | gt (boxes sent by the simulator) | none",
-    )
-    p.add_argument(
-        "--weights",
-        default=None,
+    g = p.add_argument_group("run")
+    g.add_argument("--name", default=None, help="name of the run folder (default: a time stamp)")
+    g.add_argument("--out-dir", default=str(PROJECT_ROOT / "runs"), help="folder of the run folders")
+    g.add_argument("--headless", action="store_true", help="no window")
+    exit_group = g.add_mutually_exclusive_group()
+    exit_group.add_argument(
+        "--exit-on-end", dest="exit_on_end", action="store_true", default=None,
+        help="quit after the mission's END (default with --headless)",
+    )  # fmt: skip
+    exit_group.add_argument("--stay", dest="exit_on_end", action="store_false", help="keep running after END")
+    g.add_argument("--linger", type=float, default=2.0, help="time to go on after END [s]")
+    g.add_argument("--max-time", type=float, default=None, help="quit after this time [s]")
+    g.add_argument("-v", "--verbose", action="store_true")
+
+    g = p.add_argument_group("link")
+    g.add_argument("--addr", default=None, help=f"link address (default {default_address()}, or $DRONE_GCS_ADDR)")
+    source = g.add_mutually_exclusive_group()
+    source.add_argument(
+        "--record", nargs="?", const="", default=None, metavar="PATH",
+        help="save the link stream (default PATH: link.dgcrec in the run folder; .gz at the end compresses it)",
+    )  # fmt: skip
+    source.add_argument("--replay", default=None, metavar="FILE", help="process a recording instead of the link")
+    g.add_argument(
+        "--replay-speed", type=float, default=0.0, metavar="X",
+        help="0 (default): as fast as possible without skipping a frame, 1: real time, N: N times faster",
+    )  # fmt: skip
+    g.add_argument(
+        "--noise", default=None, metavar="SPEC",
+        help=f"add sensor noise to the messages, e.g. 'pos=0.5,att=1,seed=1' (keys: {', '.join(KEYS)})",
+    )  # fmt: skip
+
+    g = p.add_argument_group("detector")
+    g.add_argument(
+        "--detector", choices=("yolo", "blob", "gt", "none"), default="yolo",
+        help="yolo (default), blob (colours, for the fake drone), gt (boxes sent by the simulator) or none",
+    )  # fmt: skip
+    g.add_argument(
+        "--weights", default=None,
         help=f"YOLO weights (default: $DRONE_GCS_WEIGHTS, else {SAR_WEIGHTS.name} if it exists, else "
         f"{COCO_WEIGHTS.name}, both in {MODELS_DIR})",
-    )
-    p.add_argument(
-        "--device", default="cpu",
-        help="YOLO device: cpu (default: the GPU belongs to the sim and the RL jobs) | cuda:0 | "
-             "auto (cuda:0 only if nvidia-smi shows >= 2 GiB free)",
     )  # fmt: skip
-    p.add_argument("--conf", type=float, default=0.25, help="YOLO confidence threshold")
-    p.add_argument("--iou", type=float, default=0.45, help="YOLO NMS IoU threshold")
-    p.add_argument("--imgsz", type=int, default=640, help="YOLO inference size")
-    p.add_argument("--classes", default=None, help="comma-separated class names to keep (YOLO)")
-    p.add_argument("--class-map", default=None, help="rename/drop classes, e.g. 'truck=car,bench='")
-    p.add_argument("--layer", choices=("elevation", "photo", "coverage"), default="elevation", help="initial map layer")
-    p.add_argument("--show-gt", action="store_true", help="show ground-truth objects on the map (key g)")
-    p.add_argument(
-        "--photo-mode", choices=("nadir", "latest", "blend"), default="nadir", help="orthomosaic cell update rule"
+    g.add_argument("--device", default="cpu", help="cpu (default), cuda:0 or auto (cuda:0 if at least 2 GiB are free)")
+    g.add_argument("--conf", type=float, default=0.25, help="YOLO confidence threshold")
+    g.add_argument("--iou", type=float, default=0.45, help="YOLO NMS IoU threshold")
+    g.add_argument("--imgsz", type=int, default=640, help="YOLO inference size [px]")
+    g.add_argument("--classes", default=None, help="comma-separated class names to keep")
+    g.add_argument("--class-map", default=None, help="rename or drop classes, e.g. 'truck=car,bench='")
+
+    g = p.add_argument_group("maps and pins")
+    g.add_argument(
+        "--photo-mode", choices=("nadir", "latest", "blend"), default="nadir",
+        help="photo map: the view closest to straight down (default), the newest, or a mean",
+    )  # fmt: skip
+    g.add_argument("--depth-elevation", action="store_true", help="also add the camera depth to the elevation map")
+    g.add_argument(
+        "--no-surface-map", action="store_true",
+        help="no second height map from the camera depth (maps/surface_*.npy in the report)",
+    )  # fmt: skip
+    g.add_argument(
+        "--depth-min", type=float, default=0.5, help="nearer camera depth is the drone itself and ignored [m]"
     )
-    p.add_argument("--depth-elevation", action="store_true", help="also add camera depth points to the elevation map")
-    p.add_argument(
-        "--no-surface-map",
-        action="store_true",
-        help="do not build the surface map (heights from the camera depth: the terrain and what stands on it; "
-        "maps/surface_*.npy in the report)",
+    g.add_argument(
+        "--merge-radius", type=float, default=2.0,
+        help="detections of a class within this distance are one object [m]. Fixed for person (1.5), vehicle (3), "
+        "crate, barrel, cone (0.8) and pallet (1)",
+    )  # fmt: skip
+    g.add_argument("--min-hits", type=int, default=2, help="detections that confirm an object")
+    g.add_argument(
+        "--min-rate", type=float, default=0.0, metavar="X",
+        help="and only if they are in at least this fraction of the frames that had it in view (default 0 = off)",
+    )  # fmt: skip
+    g.add_argument(
+        "--det-ref", choices=("auto", "center", "bottom"), default="auto", help="point of a box that is located"
     )
-    p.add_argument(
-        "--merge-radius",
-        type=float,
-        default=2.0,
-        help="tracker merge radius [m] of classes without their own (person 1.5, vehicle 3, crate / barrel / cone "
-        "0.8, pallet 1)",
-    )
-    p.add_argument("--min-hits", type=int, default=2, help="detections needed to confirm an object")
-    p.add_argument(
-        "--min-rate",
-        type=float,
-        default=0.0,
-        metavar="X",
-        help="a pin also needs to be detected in at least this fraction of the frames that had it in view "
-        "(default 0 = off)",
-    )
-    p.add_argument(
-        "--det-ref", choices=("auto", "center", "bottom"), default="auto", help="geolocation reference pixel"
-    )
-    p.add_argument(
-        "--edge-margin",
-        type=float,
-        default=3.0,
-        help="boxes within N px of the image border are not mapped (0 = map all)",
-    )
-    p.add_argument(
-        "--depth-min", type=float, default=0.5, help="ignore depth closer than this (the drone's own legs/props) [m]"
-    )
-    exit_g = p.add_mutually_exclusive_group()
-    exit_g.add_argument(
-        "--exit-on-end",
-        dest="exit_on_end",
-        action="store_true",
-        default=None,
-        help="quit after END (default when headless)",
-    )
-    exit_g.add_argument("--stay", dest="exit_on_end", action="store_false", help="keep running after END")
-    p.add_argument("--linger", type=float, default=2.0, help="seconds to keep showing/recording after END")
-    p.add_argument("--max-time", type=float, default=None, help="quit after this many wall-clock seconds")
-    p.add_argument("--no-video", action="store_true", help="do not record dashboard.mp4")
-    p.add_argument("--no-transcode", action="store_true", help="keep OpenCV's mp4v video (skip the H.264 re-encode)")
-    p.add_argument("--screenshot-at", default="", help="comma-separated wall seconds for automatic canvas screenshots")
-    p.add_argument("--auto-layer-cycle", type=float, default=None, help="demo: switch map layer every N seconds")
-    p.add_argument("--window-pos", type=int, nargs=2, default=None, metavar=("X", "Y"), help="window position")
-    link_g = p.add_mutually_exclusive_group()
-    link_g.add_argument(
-        "--record",
-        nargs="?",
-        const="",
-        default=None,
-        metavar="PATH",
-        help="save the link stream for --replay (default PATH: link.dgcrec in the run folder; a PATH ending in "
-        ".gz is gzip-compressed)",
-    )
-    link_g.add_argument(
-        "--replay", default=None, metavar="FILE", help="process a stream saved with --record instead of the live link"
-    )
-    p.add_argument(
-        "--replay-speed",
-        type=float,
-        default=0.0,
-        metavar="X",
-        help="0 (default): as fast as possible with every frame processed; 1: real time; N: N times faster",
-    )
-    p.add_argument(
-        "--noise",
-        default=None,
-        metavar="SPEC",
-        help="add sensor noise to the messages as they arrive, e.g. 'pos=0.5,att=1,depth=0.02,seed=1' "
-        f"(keys: {', '.join(KEYS)}; see drone_gcs/noise.py). Meant for --replay experiments (one recorded mission "
-        "at many noise levels, scripts/noise_sweep.py), but it also works on the live link",
-    )
-    p.add_argument("-v", "--verbose", action="store_true")
+    g.add_argument(
+        "--edge-margin", type=float, default=3.0,
+        help="boxes this close to the image border are not mapped [px] (0 = map all)",
+    )  # fmt: skip
+
+    g = p.add_argument_group("dashboard and video")
+    g.add_argument("--fps", type=float, default=12.0, help="frame rate of the dashboard and its video")
+    g.add_argument("--size", type=parse_size, default=(1600, 900), help="size WxH (default 1600x900)")
+    g.add_argument("--window-pos", type=int, nargs=2, default=None, metavar=("X", "Y"), help="window position")
+    g.add_argument("--layer", choices=("elevation", "photo", "coverage"), default="elevation", help="first map layer")
+    g.add_argument("--show-gt", action="store_true", help="show the ground truth on the map")
+    g.add_argument("--auto-layer-cycle", type=float, default=None, help="switch the map layer this often [s]")
+    g.add_argument("--screenshot-at", default="", help="take screenshots at these times, comma-separated [s]")
+    g.add_argument("--no-video", action="store_true", help="do not write dashboard.mp4")
+    g.add_argument("--no-transcode", action="store_true", help="keep OpenCV's mp4v video, no H.264")
+
     a = p.parse_args(argv)
     if a.replay_speed < 0:
         p.error("--replay-speed must be 0 or more")
     if not 0 <= a.min_rate <= 1:
         p.error("--min-rate must be between 0 and 1")
-    noise = None
     if a.noise is not None:
         try:
-            noise = parse_noise(a.noise)
+            a.noise = parse_noise(a.noise)
         except ValueError as e:
             p.error(f"--noise: {e}")
+    return a
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if a.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
@@ -194,7 +173,7 @@ def main(argv=None) -> int:
         record=a.record,
         replay=Path(a.replay) if a.replay else None,
         replay_speed=a.replay_speed,
-        noise=noise,
+        noise=a.noise,
         gcs=GCSConfig(
             photo_mode=a.photo_mode,
             depth_elevation=a.depth_elevation,
@@ -204,7 +183,7 @@ def main(argv=None) -> int:
             min_rate=a.min_rate,
             det_ref=a.det_ref,
             edge_margin=a.edge_margin,
-            depth_min_range=a.depth_min,
+            depth_min_range=max(0.0, a.depth_min),  # depth 0 and below is invalid
         ),
     )
     return GCSApp(cfg).run()

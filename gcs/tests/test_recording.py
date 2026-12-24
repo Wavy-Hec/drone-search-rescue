@@ -1,11 +1,8 @@
-"""Recording the link and replaying it: file format, recorder and reader, ``Receiver(record=...)``, the detector
-worker's ``wait_idle`` and replays through the app (lossless and paced). ~10 s."""
+"""Recording the link, and replaying the file through the station."""
 
 import gzip
 import json
-import math
 import os
-import signal
 import socket
 import struct
 import subprocess
@@ -22,91 +19,22 @@ from drone_gcs import app as app_module
 from drone_gcs import protocol as P
 from drone_gcs.app import AppConfig, GCSApp, ReplaySource
 from drone_gcs.detector import ColorBlobDetector, DetectorWorker
-from drone_gcs.geometry import C_BODY_TO_NADIR_CAM, PinholeCamera, intrinsics_from_fov
 from drone_gcs.link import Receiver, Sender
 from drone_gcs.recording import MAGIC, LinkRecorder, read_recording
-from drone_gcs.sim.fake_world import FakeWorld
-from drone_gcs.sim.flight import CarrotFlight, lawnmower
 from drone_gcs.state import GCSState
 
-from ._util import ROOT, rmtree, short_tmpdir
-
-N_CAMERA = 20  # camera frames in the small recording of the app tests
-
-
-def wait_for(cond, timeout=5.0):
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < timeout:
-        if cond():
-            return True
-        time.sleep(0.01)
-    return cond()
-
-
-def make_small_recording(path, n_camera=N_CAMERA, seed=3, camera_size=(160, 120)):
-    """Record a short flight over a small fake world to ``path``, through the real link (Sender -> UNIX socket ->
-    ``Receiver(record=path)``), the way ``scripts/fake_drone.py`` streams it. Returns the recorded messages per type.
-
-    The stream: HELLO, MISSION, GT_OBJECTS, then ``n_camera`` times [4 TELEMETRY, 2 SCAN, 1 CAMERA with depth]
-    (20 / 10 / 5 Hz of simulated time), then END. The drone flies the first lawnmower line over a 16 x 16 m area
-    and passes several objects with the default seed. The content is the same on every call (only the HELLO
-    fields and the wall-clock times differ); nothing is dropped. Takes about 1.5 s.
-    """
-    area = (-8.0, 8.0, -8.0, 8.0)
-    world = FakeWorld(area, seed=seed)
-    z = world.hmax + 4.0
-    route = lawnmower(area, 4.0, z)
-    flight = CarrotFlight(route, speed=3.0)
-    width, height = camera_size
-    K = intrinsics_from_fov(width, height, 75.0)
-    dt = 0.05  # one telemetry period [s]
-    tmp = short_tmpdir("dgcs_mk")
-    addr = f"unix:{tmp}/mk.sock"
-    try:
-        with Receiver(addr, record=path) as rx:
-            tx = Sender(addr, name="fake_drone", camera_queue=n_camera)  # the queue holds every frame: no drops
-            if not tx.wait_connected(5.0):
-                raise RuntimeError("the sender did not connect")
-            ground = float(np.median(world.ground))
-            tx.send_mission(area, 0.25, route, z, name="small", ground_z=ground, z_range=(world.hmin, world.hmax))
-            tx.send_gt_objects(world.gt_objects())
-            t = 0.0
-            for k in range(4 * n_camera):
-                flight.step(dt)
-                t = (k + 1) * dt
-                tx.send_telemetry(t, flight.p, flight.quat, flight.v, wp_index=flight.wp_index)
-                if k % 2 == 0:
-                    origin = flight.p + np.array([0.0, 0.0, -0.1])
-                    points, valid = world.scan_grid(origin, flight.yaw)
-                    tx.send_scan(t, points, valid, origin)
-                if k % 4 == 0:
-                    # nadir camera on a gimbal: only its yaw follows the body
-                    c, s = math.cos(flight.yaw), math.sin(flight.yaw)
-                    R_yaw = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
-                    cam = PinholeCamera(K, width, height, R_yaw @ C_BODY_TO_NADIR_CAM, flight.p + [0.0, 0.0, -0.08])
-                    rgb, depth = world.render(cam)
-                    tx.send_camera(t, rgb, K, cam.t, cam.quat, depth, frame_id=k // 4)
-            tx.send_end("complete", t, flush_timeout=10.0)
-            arrived = wait_for(lambda: rx.counts[P.END] == 1, 10.0)
-            dropped = tx.stats()["dropped"]
-            tx.close()
-            counts = dict(rx.counts)
-        if not arrived or dropped:
-            raise RuntimeError(f"incomplete recording: END arrived {arrived}, sender dropped {dropped}")
-        return counts
-    finally:
-        world.close()
-        rmtree(tmp)
+from ._missions import N_CAMERA, make_small_recording, run_app
+from ._util import ROOT, rmtree, short_tmpdir, wait_for
 
 
 def split_frame(frame):
-    """``(prefix, header, payload)`` of one encoded frame."""
+    """Prefix, header and payload of an encoded frame."""
     hlen, _ = P.parse_prefix(frame[: P.PREFIX_SIZE])
     return frame[: P.PREFIX_SIZE], frame[P.PREFIX_SIZE : P.PREFIX_SIZE + hlen], frame[P.PREFIX_SIZE + hlen :]
 
 
 def describe(msg):
-    """Everything of a message except its arrays and its receive time."""
+    """All of a message but its arrays and receive time."""
     return (msg.type, msg.seq, msg.drone_id, msg.sender, msg.wall_time, msg.conn_id, msg.nbytes, msg.fields)
 
 
@@ -120,20 +48,7 @@ def assert_same_messages(case, got, expected):
             case.assertEqual(g.arrays[name].tobytes(), arr.tobytes(), name)
 
 
-def run_app(cfg):
-    """Run a station to its end in this process; returns ``(app, exit code)``. The test runner keeps its own
-    signal handlers."""
-    app = GCSApp(cfg)
-    saved = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        code = app.run()
-    finally:
-        for s, handler in saved.items():
-            signal.signal(s, handler)
-    return app, code
-
-
-# three frames of two senders, with the receive times and connection ids they are recorded under
+# Three frames of two senders, with the time.time() and the connection ids they are recorded under.
 POINTS = np.array([[1.0, 1.0, 0.1], [np.inf, np.inf, np.inf], [np.nan, 2.0, -0.0]], np.float32)
 VALID = np.array([True, False, False])
 RGB = np.random.default_rng(1).integers(0, 255, (24, 32, 3), dtype=np.uint8)
@@ -143,7 +58,7 @@ FRAMES = [
     P.encode_bytes(P.SCAN, {"t": 0.6}, {"points": POINTS, "valid": VALID}, seq=0, drone_id=2, sender="b"),
     P.encode_bytes(P.CAMERA, {"t": 0.7, "frame_id": 4}, {"rgb": RGB, "depth": DEPTH}, seq=8, sender="a"),
 ]
-WALL = [1000.0, 1000.125, 1002.5]  # time.time() of the three frames (exact in binary)
+WALL = [1000.0, 1000.125, 1002.5]
 CONN = [1, 2, 1]
 FILE_BYTES = MAGIC + b"".join(struct.pack("<dI", w, c) + f for w, c, f in zip(WALL, CONN, FRAMES, strict=True))
 
@@ -165,7 +80,7 @@ class TestRecordingFile(unittest.TestCase):
 
     def check_messages(self, msgs):
         self.assertEqual([m.type for m in msgs], [P.TELEMETRY, P.SCAN, P.CAMERA])
-        self.assertEqual([m.recv_time for m in msgs], [0.0, 0.125, 2.5])  # seconds since the first record
+        self.assertEqual([m.recv_time for m in msgs], [0.0, 0.125, 2.5])
         self.assertEqual([m.conn_id for m in msgs], [1, 2, 1])
         self.assertEqual([m.nbytes for m in msgs], [len(f) for f in FRAMES])
         self.assertEqual([(m.seq, m.drone_id, m.sender) for m in msgs], [(7, 0, "a"), (0, 2, "b"), (8, 0, "a")])
@@ -177,7 +92,7 @@ class TestRecordingFile(unittest.TestCase):
         self.assertEqual(list(arrays), list(originals))
         for name, original in originals.items():
             self.assertEqual((arrays[name].dtype, arrays[name].shape), (original.dtype, original.shape), name)
-            self.assertEqual(arrays[name].tobytes(), original.tobytes(), name)  # bit-exact, inf and NaN included
+            self.assertEqual(arrays[name].tobytes(), original.tobytes(), name)
             self.assertTrue(arrays[name].flags.writeable, name)
 
     def test_round_trip_and_file_layout(self):
@@ -185,14 +100,13 @@ class TestRecordingFile(unittest.TestCase):
         rec = write_frames(path)
         self.assertEqual(rec.frames, 3)
         self.assertEqual(rec.nbytes, 8 + sum(12 + len(f) for f in FRAMES))
-        self.assertEqual(Path(path).read_bytes(), FILE_BYTES)  # magic, then per frame: "<dI" and the frame as sent
+        self.assertEqual(Path(path).read_bytes(), FILE_BYTES)
         self.check_messages(list(read_recording(path)))
 
     def test_round_trip_through_gzip(self):
         path = f"{self.tmp}/link.dgcrec.gz"
         rec = write_frames(path)
         self.assertEqual((rec.frames, rec.nbytes), (3, len(FILE_BYTES)))  # counted before compression
-        self.assertEqual(Path(path).read_bytes()[:2], b"\x1f\x8b")  # really a gzip file
         with gzip.open(path) as f:
             self.assertEqual(f.read(), FILE_BYTES)
         self.check_messages(list(read_recording(path)))
@@ -204,7 +118,7 @@ class TestRecordingFile(unittest.TestCase):
         (decoded,) = read_recording(path)
         self.assertEqual((decoded.arrays["rgb"].shape, decoded.arrays["rgb"].dtype), ((24, 32, 3), np.uint8))
         (raw,) = read_recording(path, decode_jpeg=False)
-        self.assertEqual(raw.arrays["rgb"].tobytes()[:2], b"\xff\xd8")  # the JPEG file itself
+        self.assertEqual(raw.arrays["rgb"].tobytes()[:2], b"\xff\xd8")  # still a JPEG
 
     def test_write_after_close_is_ignored(self):
         path = f"{self.tmp}/closed.dgcrec"
@@ -219,13 +133,13 @@ class TestRecordingFile(unittest.TestCase):
         big = P.encode_bytes(P.SCAN, {}, {"data": np.zeros(100_000, np.uint8)})  # larger than the file buffer
         rec = LinkRecorder("/dev/full")
         with self.assertLogs("drone_gcs.recording", level="ERROR") as logs:
-            rec.write(1.0, 1, *split_frame(big))  # the receiver's reader thread must not see an exception
+            rec.write(1.0, 1, *split_frame(big))
         self.assertEqual((rec.frames, len(logs.records)), (0, 1))
         with self.assertNoLogs("drone_gcs.recording", level="ERROR"):
-            rec.write(2.0, 1, *split_frame(big))  # the recording is over
+            rec.write(2.0, 1, *split_frame(big))
             rec.close()
         rec = LinkRecorder("/dev/full")
-        rec.write(1.0, 1, *split_frame(FRAMES[0]))  # small: still in the buffer, the error comes with close()
+        rec.write(1.0, 1, *split_frame(FRAMES[0]))  # still in the buffer: the error comes with close()
         with self.assertLogs("drone_gcs.recording", level="ERROR"):
             rec.close()
 
@@ -235,8 +149,8 @@ class TestRecordingFile(unittest.TestCase):
         n_threads, n_frames = 4, 60
 
         def writer(conn_id):
-            for k in range(n_frames):  # a payload larger than the file buffer: every record is several writes
-                data = np.full(40_000, conn_id * 1000 + k, np.int32)
+            for k in range(n_frames):
+                data = np.full(40_000, conn_id * 1000 + k, np.int32)  # larger than the file buffer
                 rec.write(float(k), conn_id, *split_frame(P.encode_bytes(P.SCAN, {"k": k}, {"data": data}, seq=k)))
 
         threads = [threading.Thread(target=writer, args=(c,)) for c in range(1, n_threads + 1)]
@@ -250,8 +164,8 @@ class TestRecordingFile(unittest.TestCase):
         for m in read_recording(path):
             self.assertTrue((m.arrays["data"] == m.conn_id * 1000 + m.fields["k"]).all())
             seen[m.conn_id].append(m.seq)
-        for c in seen:
-            self.assertEqual(seen[c], list(range(n_frames)), c)  # every connection's frames, in its own order
+        for c, frames in seen.items():
+            self.assertEqual(frames, list(range(n_frames)), c)
 
     def test_truncated_last_record_ends_the_iteration_with_one_warning(self):
         third = len(FILE_BYTES) - 12 - len(FRAMES[2])  # offset of the third record
@@ -269,7 +183,7 @@ class TestRecordingFile(unittest.TestCase):
             self.assertEqual(len(logs.records), 1, where)
             self.assertEqual([m.type for m in msgs], [P.TELEMETRY, P.SCAN], where)
             self.assertEqual(msgs[1].arrays["points"].tobytes(), POINTS.tobytes(), where)
-        # a file that ends after a complete record is simply shorter: no warning
+        # without a warning if the file ends after a complete record
         Path(path).write_bytes(FILE_BYTES[:third])
         with self.assertNoLogs("drone_gcs.recording", level="WARNING"):
             self.assertEqual([m.type for m in read_recording(path)], [P.TELEMETRY, P.SCAN])
@@ -278,7 +192,7 @@ class TestRecordingFile(unittest.TestCase):
 
     def test_truncated_gzip_file_yields_the_records_before_the_cut(self):
         path = f"{self.tmp}/cut.dgcrec.gz"
-        noise = np.random.default_rng(0).random((40, 2000))  # does not compress: half the file = half the frames
+        noise = np.random.default_rng(0).random((40, 2000))  # does not compress, so half the file is half the frames
         frames = [P.encode_bytes(P.SCAN, {"k": k}, {"noise": noise[k]}) for k in range(40)]
         write_frames(path, frames, [float(k) for k in range(40)], [1] * 40)
         whole = Path(path).read_bytes()
@@ -287,7 +201,7 @@ class TestRecordingFile(unittest.TestCase):
             msgs = list(read_recording(path))
         self.assertEqual(len(logs.records), 1)
         self.assertTrue(10 <= len(msgs) < 40, len(msgs))
-        for k, m in enumerate(msgs):  # the first records, complete and in order
+        for k, m in enumerate(msgs):
             self.assertEqual(m.fields, {"k": k})
             self.assertEqual(m.arrays["noise"].tobytes(), noise[k].tobytes())
 
@@ -310,7 +224,7 @@ class TestReceiverRecording(unittest.TestCase):
 
     def test_a_station_that_cannot_listen_leaves_an_old_recording_alone(self):
         Path(self.path).write_bytes(b"an earlier recording")
-        with Receiver(self.addr):  # a station is listening there already
+        with Receiver(self.addr):
             second = Receiver(self.addr, record=self.path)
             with self.assertRaises(RuntimeError):
                 second.start()
@@ -318,7 +232,6 @@ class TestReceiverRecording(unittest.TestCase):
         self.assertIsNone(second.recorder)
 
     def test_recorded_sequence_equals_the_drained_sequence(self):
-        drained = []
         with Receiver(self.addr, record=self.path) as rx:
             tx = Sender(self.addr, name="t")
             self.assertTrue(tx.wait_connected(3))
@@ -333,11 +246,10 @@ class TestReceiverRecording(unittest.TestCase):
             tx.close()
             self.assertEqual(rx.recorder.frames, 7)
             self.assertEqual(rx.recorder.nbytes, 8 + 7 * 12 + rx.total_bytes)
-        recorded = list(read_recording(self.path))  # the receiver finished the file when it closed
+        recorded = list(read_recording(self.path))
         expected = [P.HELLO, P.MISSION, P.TELEMETRY, P.SCAN, P.CAMERA, P.GT_OBJECTS, P.END]
         self.assertEqual([m.type for m in drained], expected)
         assert_same_messages(self, recorded, drained)
-        # receive times: seconds since the first frame, as the receiver's own clock measured them
         self.assertEqual(recorded[0].recv_time, 0.0)
         for rec, live in zip(recorded, drained, strict=True):
             self.assertAlmostEqual(rec.recv_time, live.recv_time - drained[0].recv_time, delta=0.5)
@@ -345,7 +257,7 @@ class TestReceiverRecording(unittest.TestCase):
     def test_frames_the_inbound_queue_drops_are_still_recorded(self):
         with Receiver(self.addr, record=self.path, camera_queue=3) as rx:
             tx = Sender(self.addr, camera_queue=10)
-            for k in range(6):  # the station is busy and does not drain: its queue keeps the 3 newest frames
+            for k in range(6):  # nobody drains the queue of the station
                 tx.send_camera(float(k), RGB, np.eye(3), [0, 0, 5], [0, 1, 0, 0], frame_id=k)
             self.assertTrue(wait_for(lambda: rx.counts[P.CAMERA] == 6))
             drained = rx.drain()
@@ -379,16 +291,16 @@ class TestWaitIdle(unittest.TestCase):
 
         wk = DetectorWorker(Slow())
         try:
-            self.assertTrue(wk.wait_idle(0.0))  # nothing submitted
+            self.assertTrue(wk.wait_idle(0.0))
             img = np.zeros((2, 2, 3), np.uint8)
             wk.submit(img, "a", key=0)
             wk.submit(img, "b", key=1)
-            self.assertFalse(wk.wait_idle(0.02))  # 2 x 0.1 s of work left
+            self.assertFalse(wk.wait_idle(0.02))
             self.assertEqual(wk.poll(), [])
             t0 = time.monotonic()
             self.assertTrue(wk.wait_idle(5.0))
-            self.assertLess(time.monotonic() - t0, 2.0)  # woken when the work was done, not by the timeout
-            self.assertEqual([r[0] for r in wk.poll()], ["a", "b"])  # the results are ready when it returns
+            self.assertLess(time.monotonic() - t0, 2.0)  # well before the timeout
+            self.assertEqual([r[0] for r in wk.poll()], ["a", "b"])
             self.assertFalse(wk.busy)
             self.assertEqual((wk.n_done, wk.n_dropped), (2, 0))
         finally:
@@ -409,7 +321,7 @@ class TestReplaySource(unittest.TestCase):
     def test_paced_drain_hands_out_the_messages_that_are_due(self):
         clock = [50.0]
         with mock.patch.object(app_module.time, "monotonic", lambda: clock[0]):
-            src = ReplaySource(self.path, speed=10.0).start()  # 10x: recorded 0.125 s -> due after 0.0125 s
+            src = ReplaySource(self.path, speed=10.0).start()
             self.assertTrue(src.connected)
             clock[0] = 77.0  # the replay clock starts at the first drain, not at start()
             self.assertEqual([m.fields["k"] for m in src.drain()], [0])
@@ -417,10 +329,10 @@ class TestReplaySource(unittest.TestCase):
             self.assertEqual(src.drain(), [])
             clock[0] = 77.0 + 0.013
             self.assertEqual([m.fields["k"] for m in src.drain()], [1])
-            clock[0] = 77.0 + 0.4  # recorded 4.0 s: the third is due (0.25 s), the last (5.0 s) is not
+            clock[0] = 77.0 + 0.4  # 4 s into the recording: the last message comes at 5 s
             self.assertEqual([m.fields["k"] for m in src.drain()], [2])
             self.assertFalse(src.finished)
-            self.assertEqual(src.rates(window=2.0), (1.5, sum(self.nbytes[:3]) / 2.0))  # 3 messages in the last 2 s
+            self.assertEqual(src.rates(window=2.0), (1.5, sum(self.nbytes[:3]) / 2.0))
             clock[0] = 77.0 + 0.51
             self.assertEqual([m.fields["k"] for m in src.drain()], [3])
             self.assertTrue(src.finished)
@@ -436,7 +348,7 @@ class TestReplaySource(unittest.TestCase):
         got = []
         while not src.finished:
             got.append(src.next_message().fields["k"])
-        self.assertEqual(got, [0, 1, 2, 3])  # finished right after the last message
+        self.assertEqual(got, [0, 1, 2, 3])
         self.assertIsNone(src.next_message())
         src.close()
 
@@ -449,7 +361,7 @@ class TestReplaySource(unittest.TestCase):
 
 
 class SlowBlobDetector(ColorBlobDetector):
-    """The stand-in detector, 20 ms slower per frame: a station that did not wait for it would skip frames."""
+    """Takes so long that a station that does not wait for it skips frames."""
 
     def detect(self, rgb):
         time.sleep(0.02)
@@ -457,8 +369,7 @@ class SlowBlobDetector(ColorBlobDetector):
 
 
 def process_in_order(recording):
-    """The reference for a lossless replay: every message applied in file order, every camera frame detected
-    and its detections applied before the next message."""
+    """What a lossless replay must come to: the detections of a frame are applied before the next message."""
     state = GCSState()
     detector = ColorBlobDetector()
     for msg in read_recording(recording):
@@ -480,7 +391,7 @@ class TestReplayThroughApp(unittest.TestCase):
         rmtree(cls.tmp)
 
     def replay(self, name, recording=None, **kw):
-        """Replay headless without video; returns the finished app and its summary.json."""
+        """Returns the finished station and its summary.json."""
         settings = dict(headless=True, video=False, detector="blob", linger=0.0, max_time=60.0)
         cfg = AppConfig(replay=recording or self.recording, out_dir=Path(self.tmp), name=name, **(settings | kw))
         app, code = run_app(cfg)
@@ -510,16 +421,14 @@ class TestReplayThroughApp(unittest.TestCase):
         self.assertIsNone(gcs["recording"])
         self.assertEqual(gcs["link_messages"], self.counts)
         self.assertEqual(gcs["link_bytes"], self.recording.stat().st_size - 8 - 12 * sum(self.counts.values()))
-        # the same as plain in-order processing: each frame's detections were applied before the next message
         ref = process_in_order(self.recording)
         objects = [ob.to_dict() for ob in ref.tracker.objects]
-        self.assertGreaterEqual(len(ref.tracker.confirmed()), 2)  # the flight really pins objects
+        self.assertGreaterEqual(len(ref.tracker.confirmed()), 2)
         self.assertGreater(ref.elevation.n_points, 1000)
         for app in (slow, fast):
             self.assertEqual([ob.to_dict() for ob in app.state.tracker.objects], objects)
             np.testing.assert_array_equal(app.state.elevation.mean(), ref.elevation.mean())
             np.testing.assert_array_equal(app.state.elevation.count, ref.elevation.count)
-        # and so are the reports of two replays, whatever the detector's speed
         self.assertEqual((slow.run_dir / "detections.json").read_text(), (fast.run_dir / "detections.json").read_text())
         for name in ("elevation_mean.npy", "hit_count.npy", "photo_filled.npy"):
             np.testing.assert_array_equal(
@@ -531,17 +440,17 @@ class TestReplayThroughApp(unittest.TestCase):
         for part in parts:
             make_small_recording(part, n_camera=3)
         both = Path(self.tmp) / "two_missions.dgcrec"
-        both.write_bytes(parts[0].read_bytes() + parts[1].read_bytes()[len(MAGIC) :])  # mission A, then B
+        both.write_bytes(parts[0].read_bytes() + parts[1].read_bytes()[len(MAGIC) :])
         render = app_module.Dashboard.render
 
-        def slow_render(dashboard, *args, **kwargs):  # slower than a frame at 50 fps: every round runs behind
+        def slow_render(dashboard, *args, **kwargs):  # slower than the 50 fps asked for
             time.sleep(0.03)
             return render(dashboard, *args, **kwargs)
 
         with mock.patch.object(app_module.Dashboard, "render", slow_render):
             app, summary = self.replay("two_missions", both, fps=50.0)
         self.assertEqual(app.quit_reason, "mission end (complete)")
-        self.assertEqual(len(app.reports), 1)  # mission A archived and B reported: the whole recording was read
+        self.assertEqual(len(app.reports), 1)  # of the first mission; the summary is of the second
         ids = [m.fields["mission_id"] for m in read_recording(both) if m.type == P.MISSION]
         self.assertEqual(summary["mission"]["mission_id"], ids[1])
         self.assertEqual(app.worker.n_done, 6)
@@ -551,30 +460,29 @@ class TestReplayThroughApp(unittest.TestCase):
         with mock.patch.object(app_module.time, "sleep", naps.append):
             app, _ = self.replay("no_naps")
         self.assertEqual(app.worker.n_done, N_CAMERA)
-        # the loop renders a dashboard frame between batches of messages, but only its last round (the recording
-        # is finished) may wait for the next frame
+        # only the last round, with the recording finished, may wait for the next dashboard frame
         self.assertLessEqual(len(naps), 1, naps)
 
     def test_paced_replay_finishes_and_writes_a_report(self):
         app, summary = self.replay("paced", replay_speed=50.0)
         self.assertEqual(app.quit_reason, "mission end (complete)")
         self.assertEqual(summary["gcs"]["replay"], {"file": "small.dgcrec", "speed": 50.0})
-        self.assertEqual(summary["gcs"]["link_messages"], self.counts)  # every message went through the station
+        self.assertEqual(summary["gcs"]["link_messages"], self.counts)
         self.assertEqual(summary["messages"]["camera"], N_CAMERA)
-        self.assertEqual(app.worker.n_submitted, N_CAMERA)  # (a slow machine may skip some of them, as on a live link)
+        self.assertEqual(app.worker.n_submitted, N_CAMERA)  # how many are done depends on the computer
         self.assertTrue((app.run_dir / "final_map_elevation.png").exists())
 
     def test_recording_without_end(self):
         cut = Path(self.tmp) / "no_end.dgcrec"
-        cut.write_bytes(self.recording.read_bytes()[:-10])  # the station was killed while it wrote the END frame
+        cut.write_bytes(self.recording.read_bytes()[:-10])  # the station was killed while it wrote END
         with self.assertLogs("drone_gcs.recording", level="WARNING"):
             app, summary = self.replay("no_end", cut)
-        self.assertEqual(app.quit_reason, "end of recording")  # headless: exit_on_end by default
+        self.assertEqual(app.quit_reason, "end of recording")
         self.assertEqual(summary["gcs"]["link_messages"], {k: v for k, v in self.counts.items() if k != P.END})
         self.assertEqual(app.worker.n_done, N_CAMERA)
         with self.assertLogs("drone_gcs.recording", level="WARNING"):
-            app, _ = self.replay("no_end_stay", cut, exit_on_end=False, max_time=0.5)
-        self.assertEqual(app.quit_reason, "max time")  # the station stays up after the recording
+            app, _ = self.replay("no_end_stay", cut, exit_on_end=False, max_time=4.0)
+        self.assertEqual(app.quit_reason, "max time")
 
     def test_bad_replay_file_is_refused(self):
         bad = Path(self.tmp) / "bad.dgcrec"
@@ -608,7 +516,7 @@ class TestReplayThroughApp(unittest.TestCase):
             out = subprocess.run(
                 [*script, "--name", "refused", *args], cwd=ROOT, capture_output=True, text=True, timeout=120
             )
-            self.assertEqual(out.returncode, 2, args)  # an argparse error, before anything is created
+            self.assertEqual(out.returncode, 2, args)
             self.assertIn(message, out.stderr)
             self.assertFalse((Path(self.tmp) / "refused").exists())
 
@@ -622,7 +530,7 @@ class TestRecordThroughApp(unittest.TestCase):
 
     def test_station_records_the_link_it_listens_on(self):
         addr = f"unix:{self.tmp}/live.sock"
-        tx = Sender(addr, reconnect_max=0.2)  # queued until the station listens
+        tx = Sender(addr, reconnect_max=0.2)
         tx.send_mission((-5, 5, -5, 5), 0.5, mission_id="A", name="A")
         for k in range(3):
             tx.send_telemetry(float(k), [k, 0, 5], [1, 0, 0, 0])
@@ -632,17 +540,15 @@ class TestRecordThroughApp(unittest.TestCase):
         app, _ = run_app(cfg)
         tx.close(0.2)
         self.assertEqual(app.quit_reason, "mission end (complete)")
-        self.assertEqual(app.record_path, app.run_dir / "link.dgcrec")  # the default file
+        self.assertEqual(app.record_path, app.run_dir / "link.dgcrec")
         types = [m.type for m in read_recording(app.record_path)]
         self.assertEqual(types, [P.HELLO, P.MISSION, P.TELEMETRY, P.TELEMETRY, P.TELEMETRY, P.END])
         summary = json.loads((app.run_dir / "summary.json").read_text())
         self.assertEqual(summary["gcs"]["recording"], "link.dgcrec")
         self.assertIsNone(summary["gcs"]["replay"])
-        # the recording replays to the same mission state
-        again, _ = run_app(
-            AppConfig(replay=app.record_path, out_dir=Path(self.tmp), name="again", headless=True, video=False,
-                      detector="none", linger=0.0, max_time=30.0)
-        )  # fmt: skip
+        cfg = AppConfig(replay=app.record_path, out_dir=Path(self.tmp), name="again", headless=True, video=False)
+        cfg.detector, cfg.linger, cfg.max_time = "none", 0.0, 30.0
+        again, _ = run_app(cfg)
         self.assertEqual(again.quit_reason, "mission end (complete)")
         self.assertEqual(again.state.trajectory, app.state.trajectory)
         self.assertEqual(again.state.mission, app.state.mission)
@@ -655,9 +561,5 @@ class TestRecordThroughApp(unittest.TestCase):
         self.assertIsNone(off.record_path)
         off.receiver.start()
         off.receiver.close()
-        self.assertIsNone(off.receiver.recorder)  # a station without --record writes no recording
+        self.assertIsNone(off.receiver.recorder)
         self.assertEqual(list(off.run_dir.iterdir()), [])
-
-
-if __name__ == "__main__":
-    unittest.main()

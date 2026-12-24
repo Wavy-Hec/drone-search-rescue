@@ -1,98 +1,55 @@
-"""Anti-aliased TrueType text on OpenCV (BGR) images, with a cache. Falls back to Hershey fonts if PIL or the
-fonts are missing."""
+"""Anti-aliased TrueType text on OpenCV (BGR) images, with OpenCV's own letters where the fonts are missing."""
 
 from __future__ import annotations
 
-import collections
-import os
+import functools
+from pathlib import Path
 
+import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
-_FONT_CANDIDATES = {
-    "sans": ["/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
-    "medium": ["/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
-    "bold": ["/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
-    "mono": [
-        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    ],
-    "mono_bold": [
-        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-B.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-    ],
+FONT_DIR = Path("/usr/share/fonts/truetype")
+FONT_FILES = {  # the first one that exists is used
+    "sans": ("ubuntu/Ubuntu-R.ttf", "dejavu/DejaVuSans.ttf"),
+    "medium": ("ubuntu/Ubuntu-M.ttf", "dejavu/DejaVuSans-Bold.ttf"),
+    "bold": ("ubuntu/Ubuntu-B.ttf", "dejavu/DejaVuSans-Bold.ttf"),
+    "mono": ("ubuntu/UbuntuMono-R.ttf", "dejavu/DejaVuSansMono.ttf"),
+    "mono_bold": ("ubuntu/UbuntuMono-B.ttf", "dejavu/DejaVuSansMono-Bold.ttf"),
 }
 
 
+def _load_font(kind: str, size: int) -> ImageFont.FreeTypeFont | None:
+    for name in FONT_FILES[kind]:
+        if (FONT_DIR / name).exists():
+            return ImageFont.truetype(str(FONT_DIR / name), size)
+    return None
+
+
 class TextRenderer:
-    """``put(img, text, x, y, size, color, kind, anchor)``; anchor = horizontal (l|m|r) + vertical (t|m|b)."""
+    """Draws text and keeps the drawn strings, because the dashboard shows mostly the same ones in every frame."""
 
-    def __init__(self, cache_size: int = 4000, use_pil: bool = True):
-        self._fonts: dict = {}
-        self._cache: collections.OrderedDict = collections.OrderedDict()
-        self._cache_size = cache_size
-        self._pil = None
-        if use_pil:
-            try:
-                from PIL import Image, ImageDraw, ImageFont  # noqa: PLC0415
+    def __init__(self):
+        self._font = functools.cache(_load_font)
+        self._mask = functools.lru_cache(maxsize=4000)(self._draw_mask)
 
-                self._pil = (Image, ImageDraw, ImageFont)
-            except ImportError:
-                self._pil = None
-
-    @property
-    def truetype(self) -> bool:
-        """TrueType fonts are in use (else OpenCV's Hershey fonts)."""
-        return self._pil is not None and self._font("sans", 14) is not None
-
-    def _font(self, kind: str, size: int):
-        key = (kind, size)
-        if key not in self._fonts:
-            font = None
-            if self._pil is not None:
-                for path in _FONT_CANDIDATES.get(kind, _FONT_CANDIDATES["sans"]):
-                    if os.path.exists(path):
-                        try:
-                            font = self._pil[2].truetype(path, size)
-                            break
-                        except OSError:
-                            continue
-            self._fonts[key] = font
-        return self._fonts[key]
-
-    def _sprite(self, text: str, size: int, kind: str) -> np.ndarray:
-        """Alpha mask (h, w) float32 for ``text``; height = ascent + descent of the font (stable baselines)."""
-        key = (text, size, kind)
-        a = self._cache.get(key)
-        if a is not None:
-            self._cache.move_to_end(key)
-            return a
+    def _draw_mask(self, text: str, size: int, kind: str) -> np.ndarray:
+        """Opacity (h, w) of ``text``, 0 to 1. The height is that of the font, so baselines line up."""
         font = self._font(kind, size)
-        if font is not None:
-            Image, ImageDraw, _ = self._pil
-            ascent, descent = font.getmetrics()
-            w = max(1, int(np.ceil(font.getlength(text))) + 2)
-            h = ascent + descent
-            im = Image.new("L", (w, h), 0)
-            ImageDraw.Draw(im).text((1, 0), text, fill=255, font=font)
-            a = np.asarray(im, dtype=np.float32) / 255.0
+        if font is None:
+            scale, thickness = size / 30.0, 1 if kind in ("sans", "mono") else 2
+            (w, h), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+            mask = np.zeros((h + base + 2, w + 2), np.uint8)
+            cv2.putText(mask, text, (1, h + 1), cv2.FONT_HERSHEY_SIMPLEX, scale, 255, thickness, cv2.LINE_AA)
         else:
-            import cv2  # noqa: PLC0415
-
-            scale = size / 30.0
-            thick = 2 if kind in ("bold", "mono_bold", "medium") else 1
-            (w, h), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
-            im = np.zeros((h + base + 2, w + 2), np.uint8)
-            cv2.putText(im, text, (1, h + 1), cv2.FONT_HERSHEY_SIMPLEX, scale, 255, thick, cv2.LINE_AA)
-            a = im.astype(np.float32) / 255.0
-        self._cache[key] = a
-        if len(self._cache) > self._cache_size:
-            self._cache.popitem(last=False)
-        return a
+            mask = Image.new("L", (int(np.ceil(font.getlength(text))) + 2, sum(font.getmetrics())))
+            ImageDraw.Draw(mask).text((1, 0), text, fill=255, font=font)
+        return np.asarray(mask, dtype=np.float32) / 255.0
 
     def size(self, text: str, size: int = 14, kind: str = "sans") -> tuple[int, int]:
-        """Size ``(w, h)`` [px] that :meth:`put` would draw ``text`` at."""
-        a = self._sprite(text, size, kind)
-        return a.shape[1], a.shape[0]
+        """Width and height [px] of ``text`` as :meth:`put` draws it."""
+        h, w = self._mask(text, size, kind).shape
+        return w, h
 
     def put(
         self,
@@ -108,29 +65,24 @@ class TextRenderer:
         pad: int = 3,
         bg_alpha: float = 1.0,
     ) -> tuple[int, int, int, int]:
-        """Draw ``text``; returns its box ``(x0, y0, x1, y1)``. ``bg`` draws a filled box behind it."""
-        if not text:
-            return (int(x), int(y), int(x), int(y))
-        a = self._sprite(str(text), int(size), kind)
-        h, w = a.shape
-        x0 = int(round(x - (w / 2 if anchor[0] == "m" else w if anchor[0] == "r" else 0)))
-        y0 = int(round(y - (h / 2 if anchor[1] == "m" else h if anchor[1] == "b" else 0)))
-        H, W = img.shape[:2]
+        """Draw ``text`` and return its box (x0, y0, x1, y1).
+
+        ``anchor`` says which point of the text lies at (x, y): left, middle or right, then top, middle or bottom.
+        ``bg`` is the colour of a box behind the text, ``pad`` px larger than it.
+        """
+        mask = self._mask(text, size, kind)
+        h, w = mask.shape
+        x0 = round(x - {"l": 0, "m": w / 2, "r": w}[anchor[0]])
+        y0 = round(y - {"t": 0, "m": h / 2, "b": h}[anchor[1]])
+        height, width = img.shape[:2]
         if bg is not None:
-            bx0, by0, bx1, by1 = max(0, x0 - pad), max(0, y0 - pad + 1), min(W, x0 + w + pad), min(H, y0 + h + pad - 1)
-            if bx1 > bx0 and by1 > by0:
-                if bg_alpha >= 1.0:
-                    img[by0:by1, bx0:bx1] = bg
-                else:
-                    roi = img[by0:by1, bx0:bx1].astype(np.float32)
-                    img[by0:by1, bx0:bx1] = (roi * (1 - bg_alpha) + np.array(bg, np.float32) * bg_alpha).astype(
-                        np.uint8
-                    )
-        cx0, cy0 = max(0, x0), max(0, y0)
-        cx1, cy1 = min(W, x0 + w), min(H, y0 + h)
-        if cx1 <= cx0 or cy1 <= cy0:
-            return (x0, y0, x0 + w, y0 + h)
-        sub = a[cy0 - y0 : cy1 - y0, cx0 - x0 : cx1 - x0, None]
-        roi = img[cy0:cy1, cx0:cx1].astype(np.float32)
-        img[cy0:cy1, cx0:cx1] = (roi + (np.array(color, np.float32) - roi) * sub).astype(np.uint8)
-        return (x0, y0, x0 + w, y0 + h)
+            rows = slice(max(0, y0 - pad + 1), max(0, y0 + h + pad - 1))
+            cols = slice(max(0, x0 - pad), max(0, x0 + w + pad))
+            roi = img[rows, cols].astype(np.float32)
+            img[rows, cols] = (roi * (1 - bg_alpha) + np.array(bg, np.float32) * bg_alpha).astype(np.uint8)
+        top, left, bottom, right = max(0, y0), max(0, x0), min(height, y0 + h), min(width, x0 + w)
+        if right > left and bottom > top:
+            part = mask[top - y0 : bottom - y0, left - x0 : right - x0, None]
+            roi = img[top:bottom, left:right].astype(np.float32)
+            img[top:bottom, left:right] = (roi + (np.array(color, np.float32) - roi) * part).astype(np.uint8)
+        return x0, y0, x0 + w, y0 + h

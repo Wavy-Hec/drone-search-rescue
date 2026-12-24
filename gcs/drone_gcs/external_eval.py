@@ -1,19 +1,6 @@
 """Score a detector on labelled real aerial images, for the people only.
 
-The ground station's detector was trained and tested on simulator images. These functions score it, or any object
-with ``detect(rgb) -> list[Detection]``, on a labelled set of real images (e.g. a public drone dataset in YOLO
-format), so the gap between simulator and reality can be measured. The command is ``scripts/eval_external.py``.
-
-What :func:`evaluate_people` does with every image:
-
-1. resize it by ``scale``, so that people are about as large as in the mission camera;
-2. cut it into tiles of the mission camera's size that overlap, run the detector on every tile and keep once
-   what two tiles both found, whole or cut by a tile's border (:func:`detect_tiled`);
-3. match the "person" boxes to the labels, one to one (:func:`match_boxes`), and count the people found, the
-   people missed and the false alarms, also per label size (:func:`size_buckets`).
-
-Boxes are ``(x1, y1, x2, y2)`` in continuous pixel coordinates (pixel ``u`` spans ``[u, u+1)``), as in
-:mod:`drone_gcs.detector`. Needs numpy and OpenCV only.
+Boxes are (x1, y1, x2, y2) in continuous pixel coordinates, as in :mod:`drone_gcs.detector`.
 """
 
 from __future__ import annotations
@@ -25,54 +12,43 @@ import cv2
 import numpy as np
 
 from .detector import Detection, Detector
+from .yolo_files import pixel_box, read_label_file
 
 PERSON = "person"
-"""Class name of the detections that are scored."""
-MISSION_TILE = (640, 480)
-"""(width, height) [px] of the mission camera's image."""
-MERGE_IOS = 0.5
-"""Two boxes of one class from different tiles are the same object when the smaller one lies at least this much
-inside the larger one (their intersection over the smaller box's area)."""
-SIZE_EDGES = (16, 32, 64, 128)
-"""Borders [px] between the size buckets."""
+MISSION_TILE = (640, 480)  # (w, h) [px] of the mission camera's picture
+MERGE_IOS = 0.5  # boxes of two tiles are one object when this share of the smaller one lies in the larger one
+SIZE_EDGES = (16, 32, 64, 128)  # of the longer side of a label [px]
 SIZE_BUCKETS = ("<16", "16-32", "32-64", "64-128", ">=128")
-"""Names of the size buckets: the longer side of a label box [px]."""
 
 
-def read_yolo_labels(path: str | Path, width: int, height: int, keep_ids: Collection[int]) -> np.ndarray:
-    """Boxes (N, 4) ``(x1, y1, x2, y2)`` [px] of the labels of a YOLO label file whose class id is in ``keep_ids``.
-
-    Every line is ``<class id> <cx> <cy> <w> <h>``, normalised to the image (``width`` x ``height`` px); columns
-    after the fifth are ignored. A file that does not exist gives no boxes (an image without people).
-    """
-    path = Path(path)
-    boxes = []
-    if path.is_file():
-        for line in path.read_text().splitlines():
-            parts = line.split()
-            if not parts or int(parts[0]) not in keep_ids:
-                continue
-            cx, cy, w, h = (float(v) for v in parts[1:5])
-            boxes.append([(cx - w / 2) * width, (cy - h / 2) * height, (cx + w / 2) * width, (cy + h / 2) * height])
+def read_yolo_labels(path: Path, width: int, height: int, keep_ids: Collection[int]) -> np.ndarray:
+    """Pixel boxes (N, 4) of the labels with a class in ``keep_ids``. Without a label file there are none."""
+    labels = read_label_file(path) if path.is_file() else []
+    boxes = [pixel_box(label, width, height) for label in labels if label[0] in keep_ids]
     return np.array(boxes, float).reshape(-1, 4)
 
 
 def box_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Intersection over union (N, M) of every box of ``a`` (N, 4) with every box of ``b`` (M, 4); 0 for boxes
-    without area."""
+    """Intersection over union (N, M) of the boxes ``a`` (N, 4) and ``b`` (M, 4), 0 for boxes without area."""
     a, b = np.asarray(a, float)[:, None, :], np.asarray(b, float)[None, :, :]
     w = np.clip(np.minimum(a[..., 2], b[..., 2]) - np.maximum(a[..., 0], b[..., 0]), 0.0, None)
     h = np.clip(np.minimum(a[..., 3], b[..., 3]) - np.maximum(a[..., 1], b[..., 1]), 0.0, None)
     inter = w * h
-    union = (
-        (a[..., 2] - a[..., 0]) * (a[..., 3] - a[..., 1]) + (b[..., 2] - b[..., 0]) * (b[..., 3] - b[..., 1]) - inter
-    )
+    area_a = (a[..., 2] - a[..., 0]) * (a[..., 3] - a[..., 1])
+    area_b = (b[..., 2] - b[..., 0]) * (b[..., 3] - b[..., 1])
+    union = area_a + area_b - inter
     return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0)
 
 
+def box_ios(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    """Intersection of two boxes over the area of the smaller one: 1 when one lies inside the other."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return max(w, 0.0) * max(h, 0.0) / smaller if smaller > 0 else 0.0
+
+
 def _tile_starts(size: int, tile: int, overlap: float) -> list[int]:
-    """Start pixels of the tiles along one axis of ``size`` px: one tile every ``tile * (1 - overlap)`` px, and the
-    last one shifted back so that it ends at the border."""
     if size <= tile:
         return [0]
     step = max(1, round(tile * (1.0 - overlap)))
@@ -82,38 +58,25 @@ def _tile_starts(size: int, tile: int, overlap: float) -> list[int]:
 def tile_origins(
     width: int, height: int, tile: tuple[int, int] = MISSION_TILE, overlap: float = 0.2
 ) -> list[tuple[int, int]]:
-    """Top-left corners ``(x, y)`` [px] of the tiles that cover an image of ``width`` x ``height`` px, row by row.
+    """Top-left corners (x, y) of the tiles (w, h) that cover an image, row by row.
 
-    ``tile`` is (width, height) [px]; neighbours share the fraction ``overlap`` of a tile, to the nearest pixel.
-    The last tile of each row and column is shifted back so that it ends at the image border (it shares more).
-    An image smaller than a tile along an axis gets one tile along that axis, starting at 0.
+    Neighbours share the fraction ``overlap`` of a tile. The last tile of a row or column ends at the image border, so
+    it shares more.
     """
     if not 0.0 <= overlap < 1.0:
         raise ValueError(f"overlap must be at least 0 and below 1, got {overlap}")
-    xs = _tile_starts(width, tile[0], overlap)
-    return [(x, y) for y in _tile_starts(height, tile[1], overlap) for x in xs]
-
-
-def box_ios(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
-    """Intersection of two boxes over the area of the smaller one (1 when one lies inside the other); 0 when one
-    of them has no area."""
-    w = min(a[2], b[2]) - max(a[0], b[0])
-    h = min(a[3], b[3]) - max(a[1], b[1])
-    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
-    return max(w, 0.0) * max(h, 0.0) / smaller if smaller > 0 else 0.0
+    columns = _tile_starts(width, tile[0], overlap)
+    return [(x, y) for y in _tile_starts(height, tile[1], overlap) for x in columns]
 
 
 def merge_tiles(found: list[tuple[int, Detection]], ios: float = MERGE_IOS) -> list[Detection]:
-    """Every object once, from the detections of overlapping tiles.
+    """Every object once, from (tile index, detection) pairs with boxes in pixels of the whole image.
 
-    ``found`` holds ``(tile index, detection)`` pairs, boxes in pixels of the whole image. From the most to the
-    least confident, a detection joins an object kept before it when it has the same class, comes from a tile that
-    object was not seen in yet, and the smaller of the two boxes lies at least ``ios`` inside the other
-    (:func:`box_ios`). The object's box becomes the union of the two: a person whole in one tile and cut by the
-    border of the other, or cut in both, comes out whole, with the higher confidence. Two detections of one tile
-    are never merged: the detector has kept them apart already, as it does in a whole image.
+    The most confident detections come first. A later one of the same class that overlaps an object enough is taken as
+    another view of it, and the object's box grows to hold both, so a person cut by the border of a tile comes out
+    whole. Two detections of the same tile stay apart, because the detector has told them apart already.
     """
-    kept: list[tuple[set[int], Detection]] = []
+    kept: list[tuple[set[int], Detection]] = []  # the tiles an object was seen in, and the object
     for tile, det in sorted(found, key=lambda pair: pair[1].conf, reverse=True):
         for k, (tiles, ob) in enumerate(kept):
             if ob.cls == det.cls and tile not in tiles and box_ios(ob.box, det.box) >= ios:
@@ -129,11 +92,7 @@ def merge_tiles(found: list[tuple[int, Detection]], ios: float = MERGE_IOS) -> l
 def detect_tiled(
     detector: Detector, rgb: np.ndarray, tile: tuple[int, int] = MISSION_TILE, overlap: float = 0.2
 ) -> list[Detection]:
-    """Detections in an RGB image (H, W, 3) of any size, in pixels of the whole image.
-
-    The detector runs on every tile of :func:`tile_origins`, each box is shifted by its tile's corner, and an
-    object that overlapping tiles both found is kept once (:func:`merge_tiles`).
-    """
+    """Detections in an RGB image of any size, from overlapping tiles of (w, h) px."""
     height, width = rgb.shape[:2]
     found = []
     for k, (x, y) in enumerate(tile_origins(width, height, tile, overlap)):
@@ -146,12 +105,10 @@ def detect_tiled(
 def match_boxes(
     det_boxes: np.ndarray, det_conf: np.ndarray, gt_boxes: np.ndarray, iou: float = 0.45
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Match detections (D, 4) with confidences (D,) to label boxes (G, 4), one to one.
+    """Match detections to labels one to one: from the most confident on, each takes the free label it overlaps most,
+    if their IoU is at least ``iou``.
 
-    The detections take their turn from the most to the least confident; each takes the label it overlaps most
-    among those still free, if that IoU is at least ``iou``. Returns ``(matched, false_alarm)``: ``matched`` (G,)
-    is the index of the detection that found each label, or -1 for a missed label; ``false_alarm`` (D,) is True
-    for the detections that found no label.
+    Returns the index of its detection for every label (-1: missed), and for every detection if it is a false alarm.
     """
     overlaps = box_iou(det_boxes, gt_boxes)
     matched = np.full(len(gt_boxes), -1, int)
@@ -165,26 +122,24 @@ def match_boxes(
 
 
 def size_buckets(boxes: np.ndarray) -> np.ndarray:
-    """Index into :data:`SIZE_BUCKETS` of every box (N, 4): its longer side [px] is below 16, from 16 to below
-    32, from 32 to below 64, from 64 to below 128, or 128 and more."""
+    """Index into :data:`SIZE_BUCKETS` of every box (N, 4), by its longer side."""
     longer = np.maximum(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1])
     return np.digitize(longer, SIZE_EDGES)
 
 
 def scale_item(rgb: np.ndarray, boxes: np.ndarray, scale: float) -> tuple[np.ndarray, np.ndarray]:
-    """An RGB image (H, W, 3) resized by ``scale`` and its boxes (N, 4) [px] in the resized image."""
+    """An image resized by ``scale``, and its boxes in the resized image."""
     if scale == 1.0:
         return rgb, boxes
     height, width = rgb.shape[:2]
     new_w, new_h = max(1, round(width * scale)), max(1, round(height * scale))
-    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR  # area averaging avoids aliasing when shrinking
-    resized = cv2.resize(np.ascontiguousarray(rgb), (new_w, new_h), interpolation=interp)
-    kx, ky = new_w / width, new_h / height  # the true factors, after rounding the size to whole pixels
+    interpolation = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(np.ascontiguousarray(rgb), (new_w, new_h), interpolation=interpolation)
+    kx, ky = new_w / width, new_h / height  # not quite ``scale``: the size is rounded to whole pixels
     return resized, boxes * np.array([kx, ky, kx, ky])
 
 
 def _ratio(part: int, whole: int) -> float | None:
-    """``part / whole`` rounded to 4 digits; None when ``whole`` is 0."""
     return round(part / whole, 4) if whole else None
 
 
@@ -196,18 +151,10 @@ def evaluate_people(
     overlap: float = 0.2,
     iou: float = 0.45,
 ) -> dict:
-    """People found, missed and false alarms of ``detector`` on labelled images.
+    """Count the people a detector finds, misses and invents on ``items`` of (RGB image, boxes (N, 4) of its people).
 
-    ``items`` yields ``(rgb, boxes)``: an RGB image (H, W, 3) uint8 and the boxes (N, 4) [px] of the people
-    labelled in it. Every image is resized by ``scale`` first (the boxes with it), then cut into tiles of ``tile``
-    (width, height) [px] that overlap by the fraction ``overlap`` (:func:`detect_tiled`); with ``tile=None`` the
-    whole image goes to the detector. Only detections of class "person" count; they are matched to the labels
-    with :func:`match_boxes` at ``iou``.
-
-    Returns ``images``, ``people_labelled``, ``found``, ``missed``, ``false_alarms``, ``precision`` (found /
-    (found + false alarms)), ``recall`` (found / labelled) and ``by_size``: ``labelled``, ``found`` and ``recall``
-    per bucket of :data:`SIZE_BUCKETS`, by the longer side of the label box in the resized image. A ratio
-    without anything to divide by is None.
+    Every image is resized by ``scale`` and cut into tiles; with ``tile=None`` the detector gets it whole. The sizes
+    under ``by_size`` are those in the resized image. A ratio with nothing to divide by is None.
     """
     images = false_alarms = 0
     labelled = np.zeros(len(SIZE_BUCKETS), int)

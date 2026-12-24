@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Write YOLO label files for the VisDrone detection set, for ``scripts/eval_external.py``.
+"""Write YOLO label files for the VisDrone detection set (http://aiskyeye.com, real drone photos, for research use).
 
-VisDrone (http://aiskyeye.com, real drone photos; for research use) labels every image with one line per object in
-``annotations/<stem>.txt``: ``<left>,<top>,<width>,<height>,<score>,<category>,<truncation>,<occlusion>`` [px].
-This writes ``<out>/<stem>.txt`` with ``<class> <cx> <cy> <w> <h>`` normalised to the image, by the rule Ultralytics
-uses for its VisDrone dataset: lines with score 0 (the "ignored regions") are left out and ``class = category - 1``,
-so 0 is pedestrian and 1 is people (2 bicycle, 3 car, 4 van, 5 truck, 6 tricycle, 7 awning-tricycle, 8 bus,
-9 motor). The images stay where they are.
-
-Example (Ultralytics hosts the validation set as VisDrone2019-DET-val.zip in its assets releases)::
+The classes are numbered as in Ultralytics' VisDrone dataset: 0 pedestrian, 1 people, 2 bicycle, 3 car, 4 van, 5 truck,
+6 tricycle, 7 awning-tricycle, 8 bus, 9 motor. Ultralytics hosts the validation set as VisDrone2019-DET-val.zip in the
+releases of its assets repository.
 
     python scripts/visdrone_to_yolo.py --src ~/data/VisDrone2019-DET-val --out ~/data/VisDrone2019-DET-val/labels
     python scripts/eval_external.py --images ~/data/VisDrone2019-DET-val/images \\
@@ -23,9 +18,15 @@ from pathlib import Path
 
 import cv2
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from drone_gcs.yolo_files import list_images  # noqa: E402
+
 
 def convert_line(line: str, width: int, height: int) -> str | None:
-    """One VisDrone annotation line -> one YOLO label line, or None for an ignored region (score 0)."""
+    """The YOLO label of an annotation ``left,top,width,height,score,category,truncation,occlusion`` [px], or None for
+    an ignored region (score 0)."""
     fields = line.strip().split(",")
     if len(fields) < 6 or fields[4] == "0":
         return None
@@ -36,19 +37,19 @@ def convert_line(line: str, width: int, height: int) -> str | None:
 
 
 def convert(src: Path, out: Path) -> tuple[int, int]:
-    """Label files for every image of ``src/images`` into ``out``; returns (images, labels written)."""
+    """Write a label file for every image of ``src/images``. Returns the number of images and of labels."""
     out.mkdir(parents=True, exist_ok=True)
-    images = sorted(p for p in (src / "images").iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    images = list_images(src / "images")
     n_labels = 0
     for path in images:
         img = cv2.imread(str(path))
         if img is None:
             raise OSError(f"cannot read {path}")
         height, width = img.shape[:2]
-        ann = src / "annotations" / f"{path.stem}.txt"
-        lines = ann.read_text().splitlines() if ann.is_file() else []
-        labels = [y for y in (convert_line(line, width, height) for line in lines if line.strip()) if y is not None]
-        (out / f"{path.stem}.txt").write_text("".join(label + "\n" for label in labels))
+        annotations = src / "annotations" / f"{path.stem}.txt"
+        lines = annotations.read_text().splitlines() if annotations.is_file() else []
+        labels = [label for label in (convert_line(line, width, height) for line in lines) if label is not None]
+        (out / f"{path.stem}.txt").write_text("".join(f"{label}\n" for label in labels))
         n_labels += len(labels)
     return len(images), n_labels
 

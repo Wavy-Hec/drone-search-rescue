@@ -1,4 +1,4 @@
-"""scripts/aggregate_runs.py: the benchmark table of several runs, against hand-computed numbers."""
+"""The benchmark table of several runs (scripts/aggregate_runs.py) against numbers worked out by hand."""
 
 import contextlib
 import csv
@@ -10,20 +10,13 @@ from pathlib import Path
 
 from ._util import ROOT, rmtree, short_tmpdir
 
-
-def load_script():
-    spec = importlib.util.spec_from_file_location("aggregate_runs", ROOT / "scripts" / "aggregate_runs.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+spec = importlib.util.spec_from_file_location("aggregate_runs", ROOT / "scripts" / "aggregate_runs.py")
+AGG = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(AGG)
 
 
-AGG = load_script()
-
-
-def write_run(root: Path, name: str, card: dict | None, *, end: str = "landed", seed=None, terrain_seed=None,
-              evaluation: dict | None = None) -> Path:  # fmt: skip
-    """A run folder with the parts of summary.json the aggregator reads (``card`` None: no scorecard)."""
+def write_run(root, name, card, *, end="landed", seed=None, terrain_seed=None, evaluation=None):
+    """A run folder with a ``summary.json``, without a scorecard when ``card`` is None."""
     run = root / name
     run.mkdir(parents=True)
     summary = {
@@ -38,21 +31,18 @@ def write_run(root: Path, name: str, card: dict | None, *, end: str = "landed", 
     return run
 
 
-def card(found, total, alarms, pin, **extra) -> dict:
+def card(found, total, alarms, pin, **extra):
     return {"people_found": found, "people_total": total, "false_alarms": alarms, "pin_error_m": pin, **extra}
 
 
 class TestWilson(unittest.TestCase):
     def test_known_intervals(self):
-        low, high = AGG.wilson_interval(9, 10)
-        self.assertAlmostEqual(low, 0.5958, places=3)  # the textbook interval of 9 out of 10
-        self.assertAlmostEqual(high, 0.9821, places=3)
-        low, high = AGG.wilson_interval(10, 10)
-        self.assertAlmostEqual(low, 0.7225, places=3)  # all found: the interval still reaches down to 72 %
-        self.assertEqual(high, 1.0)
-        low, high = AGG.wilson_interval(0, 10)
-        self.assertEqual(low, 0.0)
-        self.assertAlmostEqual(high, 0.2775, places=3)
+        for found, low, high in ((9, 0.5958, 0.9821), (10, 0.7225, 1.0), (0, 0.0, 0.2775)):
+            interval = AGG.wilson_interval(found, 10)
+            self.assertAlmostEqual(interval[0], low, places=3)
+            self.assertAlmostEqual(interval[1], high, places=3)
+        self.assertEqual(AGG.wilson_interval(10, 10)[1], 1.0)  # exactly
+        self.assertEqual(AGG.wilson_interval(0, 10)[0], 0.0)
         self.assertIsNone(AGG.wilson_interval(0, 0))
 
     def test_more_trials_narrow_the_interval(self):
@@ -64,9 +54,7 @@ class TestWilson(unittest.TestCase):
 class TestAggregate(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(short_tmpdir("dgcs_agg"))
-
-    def tearDown(self):
-        rmtree(self.tmp)
+        self.addCleanup(rmtree, self.tmp)
 
     def test_read_run(self):
         extra = {"people_outside_area": {"found": 0, "total": 1}, "coverage_pct": 100.0, "flight_time_s": 376.0}
@@ -91,7 +79,7 @@ class TestAggregate(unittest.TestCase):
         rows = [
             AGG.read_run(write_run(self.tmp, "s0", card(10, 10, 0, 0.04), seed=0)),
             AGG.read_run(write_run(self.tmp, "s1", card(9, 10, 2, 0.06), seed=1, end="timeout")),
-            AGG.read_run(write_run(self.tmp, "s2", card(11, 12, 1, None), seed=2)),  # no pin error reported
+            AGG.read_run(write_run(self.tmp, "s2", card(11, 12, 1, None), seed=2)),
         ]
         agg = AGG.aggregate(rows)
         self.assertEqual((agg["runs"], agg["landed"]), (3, 2))
@@ -106,10 +94,10 @@ class TestAggregate(unittest.TestCase):
         self.assertEqual((alarms["total"], alarms["runs_without"], alarms["n"]), (3, 1, 3))
         self.assertAlmostEqual(alarms["mean"], 1.0)
         self.assertEqual(alarms["max"], 2.0)
-        pin = agg["pin_error_m"]  # the run without a pin error is left out of the mean, and the count says so
+        pin = agg["pin_error_m"]  # without the run that does not report it
         self.assertEqual(pin["n"], 2)
         self.assertAlmostEqual(pin["mean"], 0.05)
-        self.assertAlmostEqual(pin["std"], 0.0141421, places=6)  # sample standard deviation of 0.04 and 0.06
+        self.assertAlmostEqual(pin["std"], 0.0141421, places=6)  # of 0.04 and 0.06
         self.assertIsNone(agg["map_height_error_m"])  # no run reports it
         self.assertIsNone(agg["objects"])
 
@@ -122,7 +110,7 @@ class TestAggregate(unittest.TestCase):
         runs = [
             write_run(self.tmp, "bench_s0", card(10, 10, 0, 0.04, coverage_pct=100.0), seed=0),
             write_run(self.tmp, "bench_s1", card(9, 10, 2, 0.06, coverage_pct=99.5), seed=1),
-            write_run(self.tmp, "bench_s2", None, seed=2),  # crashed before the report: listed, not counted
+            write_run(self.tmp, "bench_s2", None, seed=2),  # crashed before the report
         ]
         out = self.tmp / "table"
         with contextlib.redirect_stdout(io.StringIO()) as printed:
@@ -155,7 +143,3 @@ class TestAggregate(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(AGG.main([str(run)]), 0)
         self.assertTrue((self.tmp / "benchmark" / "benchmark.md").is_file())
-
-
-if __name__ == "__main__":
-    unittest.main()

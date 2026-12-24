@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
-"""Fake drone: a stand-in simulator that flies a lawnmower survey over a synthetic world and streams
-MISSION / GT_OBJECTS / TELEMETRY / SCAN / CAMERA / END through the real link (drone_gcs.link.Sender).
+"""Fly a survey over a synthetic world and stream it to the ground station, in place of Isaac Sim.
 
-Synthetic world: hills, buildings, trees, a dirt road and coloured objects (car = red, tent = blue,
-person = magenta, tarp = yellow) with known positions. Sensors: a downward grid ray-caster (like Isaac Lab's
-RayCaster + GridPatternCfg, 5 x 5 m at 0.25 m) and a nadir RGB camera with depth (ray-marched height field).
-
-Examples (conda env 'vision', start scripts/gcs.py first or after - the link reconnects)::
-
-    python scripts/fake_drone.py                       # real time (~3 min survey of 40 x 40 m)
-    python scripts/fake_drone.py --speedup 8           # 8x faster than real time
-    python scripts/fake_drone.py --no-depth --jpeg     # GCS must intersect rays with its elevation map
+python scripts/fake_drone.py --speedup 8     # scripts/gcs.py may be started before or after it
 """
 
 from __future__ import annotations
@@ -32,37 +23,13 @@ from drone_gcs.link import Sender, default_address  # noqa: E402
 from drone_gcs.sim.fake_world import FakeWorld  # noqa: E402
 from drone_gcs.sim.flight import CarrotFlight, lawnmower  # noqa: E402
 
+log = logging.getLogger("fake_drone")
 
-def camera_pose(
-    flight: CarrotFlight, mount: str, offset: tuple[float, float, float] = (0.05, 0.0, -0.08)
-) -> tuple[np.ndarray, np.ndarray]:
-    """(R_wc ROS optical -> world, camera position) for a nadir camera on a gimbal or fixed to the body."""
-    R_wb = quat_to_matrix(flight.quat)
-    pos = flight.p + R_wb @ np.asarray(offset)
-    if mount == "gimbal":  # stabilised: only yaw follows the body
-        c, s = math.cos(flight.yaw), math.sin(flight.yaw)
-        R_yaw = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
-        return R_yaw @ C_BODY_TO_NADIR_CAM, pos
-    return R_wb @ C_BODY_TO_NADIR_CAM, pos
+CAMERA_OFFSET = np.array([0.05, 0.0, -0.08])  # m, in the body frame
+SCANNER_OFFSET = np.array([0.0, 0.0, -0.1])  # m, in the world frame
 
 
-def build(
-    args: argparse.Namespace,
-) -> tuple[tuple[float, float, float, float], FakeWorld, float, np.ndarray, CarrotFlight]:
-    """Survey area, world, flight height, lawnmower path and flight of the command-line settings."""
-    if len(args.area) == 2:
-        w, h = args.area
-        area = (-w / 2, w / 2, -h / 2, h / 2)
-    else:
-        area = tuple(args.area)
-    world = FakeWorld(area, seed=args.seed)
-    z = args.altitude if args.altitude is not None else world.hmax + args.clearance
-    path = lawnmower(area, args.spacing, z, direction=args.direction)
-    flight = CarrotFlight(path, speed=args.speed)
-    return area, world, z, path, flight
-
-
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--addr", default=None, help=f"GCS link address (default {default_address()})")
     p.add_argument("--name", default="fake_survey", help="mission name")
@@ -92,97 +59,114 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--wait-gcs", type=float, default=15.0, help="wait up to N s for the GCS before flying (0 = no)")
     p.add_argument("-q", "--quiet", action="store_true")
     a = p.parse_args(argv)
+    if len(a.area) == 2:
+        w, h = a.area
+        a.area = [-w / 2, w / 2, -h / 2, h / 2]
+    return a
+
+
+def camera_at(flight: CarrotFlight, K: np.ndarray, a: argparse.Namespace) -> PinholeCamera:
+    """The downward camera on the drone. On a gimbal only the drone's yaw turns it."""
+    body = quat_to_matrix(flight.quat)
+    mount = body
+    if a.mount == "gimbal":
+        c, s = math.cos(flight.yaw), math.sin(flight.yaw)
+        mount = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    return PinholeCamera(K, *a.camera_size, mount @ C_BODY_TO_NADIR_CAM, flight.p + body @ CAMERA_OFFSET)
+
+
+def fly(a: argparse.Namespace, world: FakeWorld, flight: CarrotFlight, sender: Sender) -> tuple[str, float, int]:
+    """Fly the path and stream the sensors. Returns how it ended, the simulated time [s] and the number of frames."""
+    rng = np.random.default_rng(a.seed + 1)
+    K = intrinsics_from_fov(*a.camera_size, a.hfov)
+    t = 0.0
+    next_telemetry = next_scan = next_camera = 0.0
+    next_status = 10.0
+    frames = 0
+    start = time.monotonic()
+    try:
+        while not flight.done and t < a.max_sim_time:
+            flight.step(a.sim_dt)
+            t += a.sim_dt
+            if t >= next_telemetry:
+                next_telemetry += 1.0 / a.telemetry_hz
+                carrot, _ = flight.carrot()
+                sender.send_telemetry(t, flight.p, flight.quat, flight.v, wp_index=flight.wp_index, carrot=carrot)
+            if t >= next_scan:
+                next_scan += 1.0 / a.scan_hz
+                origin = flight.p + SCANNER_OFFSET
+                points, valid = world.scan_grid(origin, flight.yaw, a.scan_size, a.scan_res, a.scan_noise, rng)
+                sender.send_scan(t, points, valid, origin)
+            if t >= next_camera:
+                next_camera += 1.0 / a.camera_hz
+                cam = camera_at(flight, K, a)
+                rgb, depth = world.render(cam)
+                if a.no_depth:
+                    depth = None
+                sender.send_camera(t, rgb, K, cam.t, cam.quat, depth, jpeg=a.jpeg, frame_id=frames)
+                frames += 1
+            if t >= next_status:
+                next_status += 10.0
+                stats = sender.stats()
+                log.info(
+                    f"t = {t:.0f} s, waypoint {flight.wp_index + 1}/{len(flight.path)}, "
+                    f"{t / (time.monotonic() - start):.1f}x real time, link {'up' if stats['connected'] else 'DOWN'}, "
+                    f"sent {stats.get('sent', 0)}, dropped {stats['dropped']}"
+                )
+            ahead = start + t / a.speedup - time.monotonic()
+            if ahead > 0:
+                time.sleep(ahead)
+    except KeyboardInterrupt:
+        return "aborted", t, frames
+    return "complete", t, frames
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parse_args(argv)
     logging.basicConfig(
         level=logging.WARNING if a.quiet else logging.INFO,
         format="%(asctime)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
-
-    t_build = time.monotonic()
-    area, world, z, path, flight = build(a)
-    W, H = a.camera_size
-    K = intrinsics_from_fov(W, H, a.hfov)
-    say = (lambda *x: None) if a.quiet else print
-    say(
-        f"[fake_drone] world {world.grid.nx}x{world.grid.ny} @ {world.grid.resolution} m, "
-        f"{len(world.objects)} objects, terrain {world.hmin:.1f}..{world.hmax:.1f} m, survey z {z:.1f} m, "
-        f"path {flight.length:.0f} m ({len(path)} waypoints), built in {time.monotonic() - t_build:.1f} s"
+    world = FakeWorld(a.area, seed=a.seed)
+    z = world.hmax + a.clearance if a.altitude is None else a.altitude
+    path = lawnmower(a.area, a.spacing, z, direction=a.direction)
+    flight = CarrotFlight(path, speed=a.speed)
+    log.info(
+        f"{len(world.objects)} objects, terrain {world.hmin:.1f} to {world.hmax:.1f} m, "
+        f"survey at {z:.1f} m, path {flight.length:.0f} m"
     )
 
     sender = Sender(a.addr, name="fake_drone")
     if a.wait_gcs > 0:
-        say(f"[fake_drone] waiting up to {a.wait_gcs:.0f} s for the GCS at {sender.address_str} ...")
+        log.info(f"waiting up to {a.wait_gcs:.0f} s for the GCS at {sender.address_str}")
         if not sender.wait_connected(a.wait_gcs):
-            say("[fake_drone] no GCS yet - flying anyway (data is dropped until it connects)")
+            log.info("no GCS yet, flying anyway (data is dropped until it connects)")
     sender.send_mission(
-        area, a.resolution, path, z, name=a.name, ground_z=float(np.median(world.ground)),
-        z_range=(world.hmin, world.hmax), pattern="lawnmower", spacing=a.spacing, speed=a.speed,
-    )  # fmt: skip
+        a.area,
+        a.resolution,
+        path,
+        z,
+        name=a.name,
+        ground_z=float(np.median(world.ground)),
+        z_range=(world.hmin, world.hmax),
+        pattern="lawnmower",
+        spacing=a.spacing,
+        speed=a.speed,
+    )
     if not a.no_gt:
         sender.send_gt_objects(world.gt_objects())
 
-    rng = np.random.default_rng(a.seed + 1)
-    dt = a.sim_dt
-    t = 0.0
-    next_tel = next_scan = next_cam = 0.0
-    frame_id = 0
-    wall0 = time.monotonic()
-    next_print = 10.0
-    render_ms = 0.0
-    aborted = False
-    try:
-        while not flight.done and t < a.max_sim_time:
-            flight.step(dt)
-            t += dt
-            if t >= next_tel:
-                next_tel += 1.0 / a.telemetry_hz
-                carrot, _ = flight.carrot()
-                sender.send_telemetry(t, flight.p, flight.quat, flight.v, wp_index=flight.wp_index, carrot=carrot)
-            if t >= next_scan:
-                next_scan += 1.0 / a.scan_hz
-                origin = flight.p + np.array([0.0, 0.0, -0.1])
-                pts, valid = world.scan_grid(origin, flight.yaw, a.scan_size, a.scan_res, a.scan_noise, rng)
-                sender.send_scan(t, pts, valid, origin)
-            if t >= next_cam:
-                next_cam += 1.0 / a.camera_hz
-                R_wc, cpos = camera_pose(flight, a.mount)
-                cam = PinholeCamera(K, W, H, R_wc, cpos)
-                t0 = time.perf_counter()
-                rgb, depth = world.render(cam)
-                render_ms = (
-                    0.8 * render_ms + 0.2 * (time.perf_counter() - t0) * 1000
-                    if frame_id
-                    else (time.perf_counter() - t0) * 1000
-                )
-                sender.send_camera(
-                    t, rgb, K, cpos, cam.quat, None if a.no_depth else depth, jpeg=a.jpeg, frame_id=frame_id
-                )
-                frame_id += 1
-            if t >= next_print:
-                next_print += 10.0
-                s = sender.stats()
-                px, py, pz = flight.p
-                link = "up" if s["connected"] else "DOWN"
-                say(
-                    f"[fake_drone] t={t:6.1f} s  wp {flight.wp_index + 1}/{len(path)}  "
-                    f"pos ({px:+6.1f}, {py:+6.1f}, {pz:4.1f})  sent {s.get('sent', 0)}  dropped {s['dropped']}  "
-                    f"link {link}  render {render_ms:.0f} ms  x{t / max(1e-6, time.monotonic() - wall0):.1f}"
-                )
-            sleep = wall0 + t / a.speedup - time.monotonic()
-            if sleep > 0:
-                time.sleep(sleep)
-    except KeyboardInterrupt:
-        aborted = True
-    sender.send_end("aborted" if aborted else "complete", t, flush_timeout=10.0, path_length=flight.length)
-    s = sender.stats()
+    start = time.monotonic()
+    outcome, t, frames = fly(a, world, flight, sender)
+    sender.send_end(outcome, t, flush_timeout=10.0, path_length=flight.length)
+    stats = sender.stats()
     sender.close(flush_timeout=2.0)
     world.close()
-    wall = time.monotonic() - wall0
-    say(
-        f"[fake_drone] {'aborted' if aborted else 'done'}: sim {t:.1f} s in {wall:.1f} s wall "
-        f"(x{t / max(wall, 1e-6):.1f}), {frame_id} camera frames, "
-        f"sent {s.get('sent', 0)} msgs / {s.get('sent_bytes', 0) / 1e6:.1f} MB, "
-        f"dropped {s['dropped']} {s['dropped_by_type'] or ''}"
+    log.info(
+        f"{outcome}: {t:.1f} s of flight in {time.monotonic() - start:.1f} s, {frames} camera frames, "
+        f"sent {stats.get('sent', 0)} messages ({stats.get('sent_bytes', 0) / 1e6:.1f} MB), "
+        f"dropped {stats['dropped_by_type'] or 'none'}"
     )
     return 0
 

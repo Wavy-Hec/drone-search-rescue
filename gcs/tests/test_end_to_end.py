@@ -1,8 +1,4 @@
-"""Whole pipeline: fake drone process -> UNIX socket -> headless GCS process -> report.
-
-Checks: coverage grows monotonically to ~100 %, elevation map vs synthetic truth, geolocation of every
-synthetic object (colour-blob stand-in detector), video written. ~20-30 s. Skip with DRONE_GCS_SKIP_E2E=1.
-"""
+"""A whole mission of the fake drone, with the station in a process of its own. DRONE_GCS_SKIP_E2E=1 skips it."""
 
 import csv
 import itertools
@@ -46,9 +42,8 @@ class TestEndToEnd(unittest.TestCase):
                     gcs.kill()
         cls.gcs_rc = gcs.returncode
         cls.run_dir = Path(cls.tmp) / "e2e"
-        cls.summary = (
-            json.loads((cls.run_dir / "summary.json").read_text()) if (cls.run_dir / "summary.json").exists() else None
-        )
+        summary = cls.run_dir / "summary.json"
+        cls.summary = json.loads(summary.read_text()) if summary.exists() else None
 
     @classmethod
     def tearDownClass(cls):
@@ -81,7 +76,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertGreater(len(cov), 20)
         self.assertTrue(all(b >= a for a, b in itertools.pairwise(cov)), "elevation coverage decreased")
         self.assertTrue(all(b >= a for a, b in itertools.pairwise(photo)), "photo coverage decreased")
-        self.assertLess(cov[len(cov) // 4], 0.6)  # it really grows during the flight
+        self.assertLess(cov[len(cov) // 4], 0.6)
         self.assertGreater(cov[-1], 0.98)
         self.assertGreater(photo[-1], 0.98)
         self.assertGreater(self.summary["coverage"]["elevation_pct"], 98.0)
@@ -91,7 +86,7 @@ class TestEndToEnd(unittest.TestCase):
         grid = GridSpec.from_dict(g["elevation_grid"])
         w = FakeWorld((-AREA / 2, AREA / 2, -AREA / 2, AREA / 2), seed=SEED)
         truth = w.truth_on_grid(grid)
-        # cells with a height step inside (walls, tree crowns): sampled by the ray lattice on one side only
+        # in a cell with a wall or the edge of a tree the rays hit only one side of the step
         k = 5
         fine = GridSpec(grid.x_min, grid.y_min, grid.resolution / k, grid.nx * k, grid.ny * k)
         xs, ys = fine.cell_centers()
@@ -122,7 +117,3 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(e["precision"], 1.0)
         self.assertLess(e["mean_err_xy_m"], 0.25)
         self.assertLess(e["max_err_xy_m"], 0.6)
-
-
-if __name__ == "__main__":
-    unittest.main()

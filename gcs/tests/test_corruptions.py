@@ -23,6 +23,7 @@ from drone_gcs.corruptions import (
     shrink_mosaic,
 )
 from drone_gcs.detector import Detection
+from drone_gcs.yolo_files import read_data_yaml
 
 from ._util import ROOT, rmtree, short_tmpdir
 
@@ -261,7 +262,7 @@ class TestDegradeDataset(unittest.TestCase):
             self.skipTest("torch or ultralytics not installed")
         self.dd.degrade(self.data, "val", self.tmp / "out", ["blur"])
         folder = (self.tmp / "out" / "blur").resolve()
-        self.assertEqual(self.dd.ev.read_names(folder / "data.yaml"), (folder, SPLITS, NAMES))
+        self.assertEqual(read_data_yaml(folder / "data.yaml"), (folder, SPLITS, NAMES))
 
 
 class StubDetector:
@@ -287,7 +288,7 @@ class TestEvalRobustness(unittest.TestCase):
             labels = ["0 0.500000 0.500000 0.250000 0.250000", "1 0.200000 0.300000 0.125000 0.250000"]
             # person x 24..40, y 18..30 [px]; crate x 8.8..16.8, y 8.4..20.4
             data = write_dataset(tmp / "src", [(np.full((H, W, 3), 180, np.uint8), labels)])
-            er.dd.degrade(data, "val", tmp / "out", ["dark"])
+            er.degrade(data, "val", tmp / "out", ["dark"])
             rows = er.score(StubDetector(), {er.CLEAN: data, "dark": tmp / "out" / "dark" / "data.yaml"}, "val")
             clean, dark = ({k: r[k] for k in er.COLUMNS} for r in rows)
             self.assertEqual(clean, dict(zip(er.COLUMNS, ("clean", 1, 1, 1, 1, 2, 2, 1), strict=True)))

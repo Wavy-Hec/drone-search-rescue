@@ -1,5 +1,4 @@
-"""Tracker statistics: the spread of a pin against brute force (with and without merges), the count of the frames
-that had a pin in view, the detection rate and the ``min_rate`` confirmation rule. ~1 s."""
+"""How sure a pin is: its spread, the frames that had it in view, its detection rate and the ``min_rate`` rule."""
 
 from __future__ import annotations
 
@@ -17,21 +16,19 @@ import numpy as np
 from drone_gcs.dashboard import PAL, Dashboard, render_report_map
 from drone_gcs.detector import Detection
 from drone_gcs.geometry import C_BODY_TO_NADIR_CAM, PinholeCamera
-from drone_gcs.mapping import ObjectTracker
 from drone_gcs.report import write_report
 from drone_gcs.state import CameraFrame, GCSConfig, GCSState
+from drone_gcs.tracking import ObjectTracker
 
 from ._util import ROOT, rmtree, short_tmpdir
 
-# A 320 x 240 camera with a focal length of 100 px. Looking straight down from 10 m, one metre on the ground is
-# 10 px; the image's right is world -y and its bottom is world -x (C_BODY_TO_NADIR_CAM).
+# Looking straight down from 10 m, one metre on the ground is 10 px. Right in the image is world -y, down is world -x.
 W, H = 320, 240
 K = np.array([[100.0, 0.0, 160.0], [0.0, 100.0, 120.0], [0.0, 0.0, 1.0]])
 
 
 def frame_at(x, y, z=10.0, depth=10.0):
-    """A camera frame looking straight down from (x, y, z) [m]. ``depth``: None, one value for every pixel [m]
-    or an (H, W) array."""
+    """A frame looking straight down from (x, y, z). ``depth`` is None, one value for all pixels or an image [m]."""
     cam = PinholeCamera(K, W, H, C_BODY_TO_NADIR_CAM, [x, y, z])
     if depth is not None and np.ndim(depth) == 0:
         depth = np.full((H, W), depth, np.float32)
@@ -39,7 +36,7 @@ def frame_at(x, y, z=10.0, depth=10.0):
 
 
 def box_of(frame, x=0.0, y=0.0, size=20.0):
-    """A ``size`` px square box around the ground point (x, y, 0) in a frame taken from 10 m up."""
+    """A square box of ``size`` px around the ground point (x, y) in a frame taken from 10 m up."""
     u = 160.0 + 10.0 * (frame.cam.t[1] - y)
     v = 120.0 + 10.0 * (frame.cam.t[0] - x)
     return Detection(0, "person", 0.9, (u - size / 2, v - size / 2, u + size / 2, v + size / 2))
@@ -56,7 +53,7 @@ def det(x, y=0.0, conf=0.5, z=0.0):
 
 
 def brute_force(xyz, conf):
-    """Confidence-weighted mean (3,) and RMS horizontal distance from it of detections (N, 3) [m]."""
+    """Weighted mean and spread of all detections at once."""
     xyz, conf = np.asarray(xyz, dtype=np.float64), np.asarray(conf, dtype=np.float64)
     mean = (conf[:, None] * xyz).sum(axis=0) / conf.sum()
     d2 = ((xyz[:, :2] - mean[:2]) ** 2).sum(axis=1)
@@ -69,7 +66,6 @@ class TestSpread(unittest.TestCase):
         tr.update([det(0.0)])
         self.assertEqual(tr.objects[0].spread, 0.0)
         tr.update([det(1.0)])
-        # mean 0.5, both 0.5 m from it
         self.assertAlmostEqual(tr.objects[0].spread, 0.5, places=12)
         tr.update([det(0.5, 1.5, conf=1.0)])
         # weights 0.5, 0.5, 1: mean (0.5, 0.75); squared distances 0.8125, 0.8125, 0.5625 -> sqrt(1.375 / 2)
@@ -105,16 +101,14 @@ class TestSpread(unittest.TestCase):
                 self.assertGreater(spread, 0.1)
 
     def test_random_sequences_with_merges(self):
-        # two sightings 2.2 m apart start two objects (radius 2 m); the sightings that follow fall between them
-        # and pull both together until they merge. From then on a second box in a frame starts a new object
-        # that is merged at once. In the end one object holds every sighting.
+        # Two detections 2.2 m apart start two objects. The next ones fall between them and pull them together until
+        # they merge. From then on a second box in a frame starts an object that is merged at once.
         for seed in range(5):
             rng = np.random.default_rng(100 + seed)
             tr = ObjectTracker(merge_radius=2.0)
-            start = [np.array([-1.1, 0.0, 0.2]), np.array([1.1, 0.0, -0.2])]
-            xyz, conf = list(start), [0.6, 0.4]
-            tr.update([{"cls": "person", "xyz": start[0], "conf": conf[0]}])
-            tr.update([{"cls": "person", "xyz": start[1], "conf": conf[1]}])
+            xyz, conf = [np.array([-1.1, 0.0, 0.2]), np.array([1.1, 0.0, -0.2])], [0.6, 0.4]
+            for p, c in zip(xyz, conf, strict=True):
+                tr.update([{"cls": "person", "xyz": p, "conf": c}])
             self.assertEqual(len(tr.objects), 2)
             merges = 0
             for _ in range(30):
@@ -125,8 +119,7 @@ class TestSpread(unittest.TestCase):
                     batch.append({"cls": "person", "xyz": xyz[-1], "conf": conf[-1]})
                 before = len(tr.objects)
                 tr.update(batch)
-                # one object before and after: every box but the first started an object that was merged
-                if before == 1 and len(tr.objects) == 1:
+                if before == 1 and len(tr.objects) == 1:  # every box but the first was merged
                     merges += len(batch) - 1
             self.assertEqual(len(tr.objects), 1, f"seed {seed}")
             self.assertGreater(merges, 5, f"seed {seed}")
@@ -143,10 +136,10 @@ class TestTrackerViews(unittest.TestCase):
         tr = ObjectTracker(merge_radius=2.0)
         tr.update([det(0.0), det(10.0)])
         a, b = tr.objects
-        self.assertEqual((a.views, a.detection_rate), (0, 1.0))  # nothing counted yet: no evidence against it
+        self.assertEqual((a.views, a.detection_rate), (0, 1.0))  # nothing counted yet
         tr.count_views([a.id, b.id])
         tr.count_views([a.id])
-        tr.count_views(iter([a.id, a.id, 99]))  # one frame is one view; an unknown id is ignored
+        tr.count_views(iter([a.id, a.id, 99]))  # one view; the unknown id is ignored
         self.assertEqual((a.hits, a.views, b.hits, b.views), (1, 3, 1, 1))
         self.assertAlmostEqual(a.detection_rate, 1 / 3)
         self.assertEqual(b.detection_rate, 1.0)
@@ -180,7 +173,7 @@ class TestTrackerViews(unittest.TestCase):
         self.assertEqual((a.hits, a.views), (4, 6))
 
     def test_views_never_fall_below_the_hits(self):
-        # two boxes of one frame on the same object: the second starts an object that is merged at once
+        # two boxes of one frame on the same object
         tr = ObjectTracker(merge_radius=2.0)
         tr.count_views([ob.id for ob in tr.update([det(0.0)])])
         touched = tr.update([det(0.1), det(0.3)])
@@ -219,7 +212,7 @@ class TestMinRate(unittest.TestCase):
 
     def test_min_rate_drops_the_rarely_detected(self):
         tr = self.tracker(min_rate=0.5)
-        # 3 of 5 = 0.6 passes, 2 of 5 = 0.4 fails, 2 of 4 = 0.5 is just enough, 1 of 5 has too few hits anyway
+        # rates 0.6, 0.4, 0.2 and 0.5
         self.assertEqual([round(o.pos[0]) for o in tr.confirmed()], [20, 30])
         self.assertEqual([tr.is_confirmed(o) for o in tr.objects], [True, False, False, True])
         tr.min_rate = 0.1  # the hits still count
@@ -231,7 +224,7 @@ class TestMinRate(unittest.TestCase):
 
 
 class TestViewsOfAFrame(unittest.TestCase):
-    """GCSState.apply_detections: which frames count as a view of a tracked object (a person at the origin)."""
+    """Which frames count as a view of a person at the origin."""
 
     def setUp(self):
         self.st = new_state()
@@ -266,7 +259,7 @@ class TestViewsOfAFrame(unittest.TestCase):
         self.assertEqual(self.look(frame_at(0.0, 0.0, z=-5.0, depth=None)), (1, 1))
 
     def test_at_the_border(self):
-        # the last box is 20 px wide and the margin 3 px: the centre may come within 13 px of the border
+        # box 20 px wide, margin 3 px: the centre may come within 13 px of the border
         self.assertEqual(self.look(frame_at(0.0, 14.0)), (1, 2))  # centre at u = 300: box up to 310 <= 317
         self.assertEqual(self.look(frame_at(0.0, 15.0)), (1, 2))  # centre at u = 310, in the image: box up to 320
         self.assertEqual(self.look(frame_at(0.0, -15.0)), (1, 2))  # left border
@@ -300,13 +293,13 @@ class TestViewsOfAFrame(unittest.TestCase):
             self.assertEqual(self.look(frame_at(0.0, 0.0, depth=bad)), (1, 2 + k), bad)
 
     def test_a_hit_counts_even_when_the_object_was_not_expected_in_view(self):
-        # hidden by the depth at its pixel, yet detected (the box geolocates through the pixels next to it)
+        # hidden by the depth at its pixel, but located with the pixels around it
         depth = np.full((H, W), 10.0, np.float32)
         depth[119:122, 159:162] = 6.0
         frame = frame_at(0.0, 0.0, depth=depth)
         self.assertEqual(self.st.objects_in_view(frame), set())
         self.assertEqual(self.look(frame, [box_of(frame)]), (2, 2))
-        # expected box across the border (the last box was 20 px), detected with a smaller box inside the margin
+        # expected with a box across the border, detected with a smaller one inside
         frame = frame_at(0.0, 15.0)
         self.assertEqual(self.st.objects_in_view(frame), set())
         self.assertEqual(self.look(frame, [box_of(frame, size=8.0)]), (3, 3))
@@ -323,20 +316,18 @@ class TestViewsOfAFrame(unittest.TestCase):
         self.assertEqual((self.ob.hits, self.ob.views, self.ob.detection_rate), (3, 3, 1.0))
 
     def test_the_expected_box_follows_the_reference_pixel(self):
-        # det_ref "bottom" (oblique views): the pin is the bottom of its box, 95 % of the way down (v = 129 here)
+        # with "bottom" the pin is at 95 % of the height of its box, here v = 129
         st = new_state(det_ref="bottom")
         frame = frame_at(0.0, 0.0)
         st.apply_detections(frame, [box_of(frame)], 0.0)  # the box spans v = 110..130
         ob = st.tracker.objects[0]
         np.testing.assert_allclose(ob.pos, [-0.9, 0.0, 0.0], atol=1e-6)
         self.assertEqual(st.objects_in_view(frame), {ob.id})
-        # from x = -10.9 the box would span v = 1..21: across the 3 px margin at the top, so not a view (a box
-        # centred on the pin, v = 10..30, would wrongly count it)
+        # from x = -10.9 the box spans v = 1..21, across the margin. One centred on the pin (10..30) would not.
         self.assertEqual(st.objects_in_view(frame_at(-10.9, 0.0)), set())
-        # from x = 10.5 it spans v = 215..235, inside the image (one centred on the pin, 224..244, would not be)
+        # from x = 10.5 it spans v = 215..235, inside. One centred on the pin (224..244) would not be.
         self.assertEqual(st.objects_in_view(frame_at(10.5, 0.0)), {ob.id})
-        # "auto" uses the centre for a camera looking straight down: the default rule, as above
-        self.assertEqual(new_state().objects_in_view(frame), set())  # (and no pins yet)
+        self.assertEqual(new_state().objects_in_view(frame), set())  # no pins yet
 
     def test_every_object_is_judged_on_its_own(self):
         frame = frame_at(0.0, 0.0)
@@ -364,24 +355,21 @@ class TestReportAndDashboard(unittest.TestCase):
 
     def test_report_lists_views_rate_and_min_rate(self):
         tmp = Path(short_tmpdir("dgcs_views"))
-        try:
-            summary = write_report(self.state, tmp / "run", map_size=300)
-            with open(tmp / "run" / "detections.csv", newline="") as fh:
-                rows = list(csv.DictReader(fh))
-            got = [(r["x"], r["hits"], r["views"], r["detection_rate"], r["confirmed"]) for r in rows]
-            self.assertEqual(got, [("-4.0", "2", "5", "0.4", "False"), ("4.0", "3", "5", "0.6", "True")])
-            objects = json.loads((tmp / "run" / "detections.json").read_text())["objects"]
-            self.assertEqual(
-                [(o["views"], o["detection_rate"], o["confirmed"]) for o in objects], [(5, 0.4, False), (5, 0.6, True)]
-            )
-            d = summary["detections"]
-            self.assertEqual((d["confirmed"], d["tentative"], d["min_hits"], d["min_rate"]), (1, 1, 2, 0.5))
-            self.assertEqual(summary["scorecard"]["people_found"], 1)
-            self.state.tracker.min_rate = 0.0
-            d = write_report(self.state, tmp / "run0", map_size=300)["detections"]
-            self.assertEqual((d["confirmed"], d["tentative"], d["min_rate"]), (2, 0, 0.0))
-        finally:
-            rmtree(tmp)
+        self.addCleanup(rmtree, tmp)
+        summary = write_report(self.state, tmp / "run", map_size=300)
+        with open(tmp / "run" / "detections.csv", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        got = [(r["x"], r["hits"], r["views"], r["detection_rate"], r["confirmed"]) for r in rows]
+        self.assertEqual(got, [("-4.0", "2", "5", "0.4", "False"), ("4.0", "3", "5", "0.6", "True")])
+        objects = json.loads((tmp / "run" / "detections.json").read_text())["objects"]
+        got = [(ob["views"], ob["detection_rate"], ob["confirmed"]) for ob in objects]
+        self.assertEqual(got, [(5, 0.4, False), (5, 0.6, True)])
+        d = summary["detections"]
+        self.assertEqual((d["confirmed"], d["tentative"], d["min_hits"], d["min_rate"]), (1, 1, 2, 0.5))
+        self.assertEqual(summary["scorecard"]["people_found"], 1)
+        self.state.tracker.min_rate = 0.0
+        d = write_report(self.state, tmp / "run0", map_size=300)["detections"]
+        self.assertEqual((d["confirmed"], d["tentative"], d["min_rate"]), (2, 0, 0.0))
 
     def test_map_draws_a_pin_below_the_rate_as_tentative(self):
         strict = render_report_map(self.state, "elevation", 300)
@@ -393,7 +381,7 @@ class TestReportAndDashboard(unittest.TestCase):
         np.testing.assert_array_equal(loose, same)  # 2 of 5 = 0.4 is enough for a minimum of 0.4
 
     def object_list(self, dash):
-        """(id, text colour) of the rows of the dashboard's object list, top to bottom."""
+        """(id, text colour) of the rows of the dashboard's object list."""
         ui = {"layer": "elevation", "stat": "mean", "active_drone": 0, "detector_on": True, "show_gt": False}
         id_column = dash.r_obj[0] + 10
         with mock.patch.object(dash.text, "put", wraps=dash.text.put) as put:
@@ -403,7 +391,6 @@ class TestReportAndDashboard(unittest.TestCase):
 
     def test_object_list_shows_a_pin_below_the_rate_as_tentative(self):
         dash = Dashboard((1600, 900))
-        # confirmed first, in the bright colour; the pin below the rate after it, dimmed
         self.assertEqual(self.object_list(dash), [("2", PAL["fg"]), ("1", PAL["dim"])])
         self.state.tracker.min_rate = 0.0
         self.assertEqual(self.object_list(dash), [("1", PAL["fg"]), ("2", PAL["fg"])])
@@ -417,7 +404,7 @@ class TestCommandLine(unittest.TestCase):
         spec.loader.exec_module(cls.script)
 
     def config(self, *args):
-        """The GCSConfig that ``gcs.py`` builds from ``args`` (no station is started)."""
+        """The GCSConfig that ``gcs.py`` builds, without starting the station."""
         with mock.patch.object(self.script, "GCSApp") as app, mock.patch.object(self.script.logging, "basicConfig"):
             self.script.main(list(args))
         return app.call_args.args[0].gcs
@@ -436,7 +423,3 @@ class TestCommandLine(unittest.TestCase):
                 self.config("--min-rate", bad)
             self.assertEqual(stop.exception.code, 2)
             self.assertIn("--min-rate", err.getvalue())
-
-
-if __name__ == "__main__":
-    unittest.main()

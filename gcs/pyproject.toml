@@ -19,16 +19,3 @@ gcs = ["opencv-python>=4.8", "pillow>=10", "ultralytics>=8.3"]
 
 [tool.setuptools]
 packages = ["drone_gcs", "drone_gcs.sim"]
-
-[tool.ruff]
-line-length = 120
-target-version = "py310"
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
-
-[tool.ruff.lint.isort]
-known-first-party = ["drone_gcs"]
-
-[tool.ruff.format]
-docstring-code-format = true

@@ -1,29 +1,8 @@
 #!/usr/bin/env python3
-"""Score the detector on labelled real aerial images, for the people only.
+"""Score the detector on real aerial images with YOLO labels, for the people only.
 
-The detector was trained and tested on simulator images. This script scores it on any labelled set of real aerial
-images in YOLO format, e.g. a public drone dataset, so the gap between simulator and reality can be measured for
-the class that matters. For every image of ``--images``:
-
-1. The labels are read from the file with the same stem in ``--labels`` (lines ``<class id> <cx> <cy> <w> <h>``,
-   normalised to the image). Only the class ids of ``--person-ids`` are kept, every other label is ignored: a
-   dataset may have more than one class of people (VisDrone as Ultralytics converts it: 0 pedestrian,
-   1 people). An image without a label file counts as having no people.
-2. The image is resized by ``--scale``, so that people are about as large as in the mission camera (640 x 480 px,
-   1.54 cm of ground per pixel: a lying person is about 110 px long and 28 px across the shoulders). Choose
-   ``--scale`` as the dataset's ground resolution in cm per pixel divided by 1.54, e.g. 3.08 / 1.54 = 2 for
-   images at 3.08 cm per pixel.
-3. The resized image is cut into 640 x 480 tiles that overlap by ``--overlap``; the detector runs on every tile
-   and a box that two tiles found twice is kept once. With ``--no-tile`` the whole image goes to the detector,
-   which resizes it to 640 px itself.
-4. The person boxes are matched to the labels, one to one, the most confident box first; a label is found by a
-   box that overlaps it with an IoU of at least ``--iou``. A box without a label is a false alarm.
-
-Writes ``external_eval.json`` and ``external_eval.md`` into ``--out`` (default: a time-stamped folder under
-``runs/``) and prints the Markdown: images, people labelled, found, missed, false alarms, precision and recall,
-and the recall per size of the label (the longer side of its box, in pixels of the resized image).
-
-Example (conda env 'vision')::
+People should be about as large as in the mission camera, which has 1.54 cm of ground per pixel. So ``--scale`` is the
+ground resolution of the images in cm per pixel, divided by 1.54.
 
     python scripts/eval_external.py --images ~/data/aerial/images/val --labels ~/data/aerial/labels/val \\
         --person-ids 0,1 --weights models/drone_sar_yolo26n.pt --scale 2
@@ -46,32 +25,29 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from drone_gcs.detector import Detector, YoloDetector  # noqa: E402
 from drone_gcs.external_eval import MISSION_TILE, PERSON, evaluate_people, read_yolo_labels  # noqa: E402
-
-IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+from drone_gcs.yolo_files import list_images  # noqa: E402
 
 
 def yolo_detector(a: argparse.Namespace) -> YoloDetector:
-    """The ground station's detector with the weights, device and confidence of the command line; it reports
-    people only."""
+    """The ground station's detector, for people only."""
     return YoloDetector(Path(a.weights).expanduser(), device=a.device, conf=a.conf, classes=PERSON)
 
 
 def load_items(images: list[Path], labels_dir: Path, person_ids: set[int]) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """``(rgb, boxes)`` of every image, read one at a time: the RGB image (H, W, 3) and the boxes (N, 4)
-    ``(x1, y1, x2, y2)`` [px] of its people. Prints the progress every 50 images."""
+    """RGB image and pixel boxes (N, 4) of the people for every image, read one at a time."""
     for k, path in enumerate(images, 1):
         bgr = cv2.imread(str(path))
         if bgr is None:
             raise OSError(f"cannot read {path}")
         height, width = bgr.shape[:2]
         boxes = read_yolo_labels(labels_dir / f"{path.stem}.txt", width, height, person_ids)
-        yield cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), boxes  # the station works in RGB
+        yield cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), boxes
         if k % 50 == 0:
             print(f"[{k}/{len(images)}] images", flush=True)
 
 
 def markdown(report: dict) -> str:
-    """The report as Markdown: the settings, the counts with precision and recall, and the recall per label size."""
+    """The report as Markdown."""
 
     def ratio(value: float | None) -> str:
         return "-" if value is None else f"{value:.3f}"
@@ -102,8 +78,7 @@ def markdown(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(argv: list[str] | None = None, make_detector: Callable[[argparse.Namespace], Detector] = yolo_detector) -> int:
-    """Run the evaluation. ``make_detector`` builds the detector from the parsed arguments (tests pass their own)."""
+def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--images", required=True, metavar="DIR", help="folder of the images (.png, .jpg, .jpeg)")
     p.add_argument("--labels", required=True, metavar="DIR", help="folder of the YOLO label files (<image stem>.txt)")
@@ -113,8 +88,7 @@ def main(argv: list[str] | None = None, make_detector: Callable[[argparse.Namesp
         "--scale",
         type=float,
         default=1.0,
-        help="resize every image by this factor first, so that people are as large as in the mission camera: "
-        "the dataset's ground resolution in cm per pixel divided by the mission's 1.54 (default 1)",
+        help="resize every image by this factor first: its cm of ground per pixel / 1.54 (default 1)",
     )
     p.add_argument("--no-tile", action="store_true", help="give the whole image to the detector, which resizes it")
     p.add_argument("--overlap", type=float, default=0.2, help="share of a tile that neighbours overlap (default 0.2)")
@@ -124,15 +98,15 @@ def main(argv: list[str] | None = None, make_detector: Callable[[argparse.Namesp
     p.add_argument("--limit", type=int, default=None, metavar="N", help="only the first N images, by file name")
     p.add_argument("--out", default=None, metavar="DIR", help="output folder (default: runs/<time>_external_eval)")
     a = p.parse_args(argv)
-    images_dir, labels_dir = Path(a.images).expanduser(), Path(a.labels).expanduser()
-    for flag, folder in (("--images", images_dir), ("--labels", labels_dir)):
+    a.images, a.labels = Path(a.images).expanduser(), Path(a.labels).expanduser()
+    for flag, folder in (("--images", a.images), ("--labels", a.labels)):
         if not folder.is_dir():
             p.error(f"{flag}: no such folder: {folder}")
     try:
-        person_ids = {int(s) for s in a.person_ids.split(",") if s.strip()}
+        a.person_ids = {int(s) for s in a.person_ids.split(",") if s.strip()}
     except ValueError:
         p.error("--person-ids must be whole numbers, e.g. 0,1")
-    if not person_ids:
+    if not a.person_ids:
         p.error("--person-ids needs at least one class id")
     if a.scale <= 0:
         p.error("--scale must be above 0")
@@ -140,21 +114,27 @@ def main(argv: list[str] | None = None, make_detector: Callable[[argparse.Namesp
         p.error("--overlap must be at least 0 and below 1")
     if a.limit is not None and a.limit < 1:
         p.error("--limit must be at least 1")
-    images = sorted(q for q in images_dir.iterdir() if q.suffix.lower() in IMAGE_SUFFIXES)[: a.limit]
+    images = list_images(a.images)[: a.limit]
     if not images:
-        p.error(f"--images: no image in {images_dir}")
-    if not any((labels_dir / f"{q.stem}.txt").is_file() for q in images):  # most likely the wrong folder
-        p.error(f"--labels: no label file in {labels_dir} has the name of an image")
+        p.error(f"--images: no image in {a.images}")
+    if not any((a.labels / f"{path.stem}.txt").is_file() for path in images):  # most likely the wrong folder
+        p.error(f"--labels: no label file in {a.labels} has the name of an image")
+    return a
 
+
+def main(argv: list[str] | None = None, make_detector: Callable[[argparse.Namespace], Detector] = yolo_detector) -> int:
+    """``make_detector`` builds the detector from the options. The tests pass their own."""
+    a = parse_args(argv)
     detector = make_detector(a)
     tile = None if a.no_tile else MISSION_TILE
-    result = evaluate_people(detector, load_items(images, labels_dir, person_ids), a.scale, tile, a.overlap, a.iou)
+    items = load_items(list_images(a.images)[: a.limit], a.labels, a.person_ids)
+    result = evaluate_people(detector, items, a.scale, tile, a.overlap, a.iou)
     report = {
         "created": f"{datetime.now():%Y-%m-%dT%H:%M:%S}",
-        "images_dir": str(images_dir),
-        "labels_dir": str(labels_dir),
-        "person_ids": sorted(person_ids),
-        "weights": str(a.weights),
+        "images_dir": str(a.images),
+        "labels_dir": str(a.labels),
+        "person_ids": sorted(a.person_ids),
+        "weights": a.weights,
         "detector": detector.describe(),
         "conf": a.conf,
         "scale": a.scale,
@@ -163,9 +143,8 @@ def main(argv: list[str] | None = None, make_detector: Callable[[argparse.Namesp
         "match_iou": a.iou,
         **result,
     }
-    out_dir = (
-        Path(a.out).expanduser() if a.out else PROJECT_ROOT / "runs" / f"{datetime.now():%Y%m%d_%H%M%S}_external_eval"
-    )
+    default_out = PROJECT_ROOT / "runs" / f"{datetime.now():%Y%m%d_%H%M%S}_external_eval"
+    out_dir = Path(a.out).expanduser() if a.out else default_out
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "external_eval.json").write_text(json.dumps(report, indent=2) + "\n")
     text = markdown(report)

@@ -12,7 +12,6 @@ from drone_gcs.dataset import (
     ConvertConfig,
     convert_dataset,
     frame_annotations,
-    frame_labels,
     instance_boxes,
     parse_id_mapping,
     split_keys,
@@ -84,10 +83,10 @@ class TestSegToYolo(unittest.TestCase):
         self.assertEqual(lines, EXPECTED)
         self.assertEqual(dict(dropped), {"tiny_area": 1, "truncated": 1, "unknown_class": 1})
         self.assertEqual(sorted(paint), [9, 11])
-        self.assertEqual(frame_labels(seg, parse_id_mapping(INFO), class_ids, cfg, sizes)[0], EXPECTED)
-        # with an unclipped (loose) box for instance 11 showing it is 75 % visible, it is kept
-        lines2, _ = frame_labels(seg, parse_id_mapping(INFO), class_ids, cfg, sizes, loose_boxes={11: (-2, 30, 5, 39)})
-        self.assertIn(CUT_CAR, lines2)
+        # the full box of instance 11 shows that 75 % of it is visible, so it stays
+        full_boxes = {11: (-2, 30, 5, 39)}
+        lines, _, _ = frame_annotations(seg, parse_id_mapping(INFO), class_ids, cfg, sizes, full_boxes)
+        self.assertIn(CUT_CAR, lines)
 
     def test_convert_dataset_end_to_end(self):
         tmp = Path(short_tmpdir("dgcs_ds"))

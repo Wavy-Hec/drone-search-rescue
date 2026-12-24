@@ -1,14 +1,11 @@
-"""The GCS application: receive (or replay a recording) -> map -> detect -> dashboard (window and/or mp4) -> report."""
+"""The ground station: takes the messages of the link or a recording, maps, detects, shows the dashboard, reports."""
 
 from __future__ import annotations
 
-import collections
 import contextlib
 import logging
 import os
-import shutil
 import signal
-import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -17,14 +14,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .dashboard import LAYERS, STATS, Dashboard
+from .dashboard import LAYERS, Dashboard
 from .detector import DetectorWorker, detections_from_boxes, make_detector
 from .link import Receiver
 from .noise import NoiseCfg, NoiseInjector
 from .protocol import CAMERA, MISSION, Message, ProtocolError
-from .recording import read_recording
+from .replay import ReplaySource
 from .report import format_summary, write_report
 from .state import GCSConfig, GCSState
+from .video import VideoRecorder
 
 log = logging.getLogger("drone_gcs.app")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -32,249 +30,100 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 @dataclass
 class AppConfig:
-    """Settings of :class:`GCSApp` (``scripts/gcs.py`` fills them from its command line)."""
-
-    addr: str | None = None
-    name: str | None = None
+    addr: str | None = None  # link address, None = the default socket
+    name: str | None = None  # run folder in out_dir, None = a time stamp
     out_dir: Path = PROJECT_ROOT / "runs"
     headless: bool = False
-    fps: float = 12.0
-    size: tuple[int, int] = (1600, 900)
-    detector: str = "yolo"
+    fps: float = 12.0  # dashboard and video
+    size: tuple[int, int] = (1600, 900)  # [px]
+    detector: str = "yolo"  # yolo | blob | gt | none
     weights: str | None = None
-    device: str = "cpu"  # the GPU belongs to the simulator / RL jobs; "auto" or "cuda:0" to opt in
+    device: str = "cpu"  # the GPU belongs to the simulator
     conf: float = 0.25
     iou: float = 0.45
     imgsz: int = 640
     classes: str | None = None
     class_map: str | None = None
     layer: str = "elevation"
-    stat: str = "mean"
     show_gt: bool = False
-    exit_on_end: bool | None = None  # default: True when headless
-    linger: float = 2.0
-    max_time: float | None = None
+    exit_on_end: bool | None = None  # None = only when headless
+    linger: float = 2.0  # time to go on after END [s]
+    max_time: float | None = None  # [s]
     video: bool = True
     transcode: bool = True
-    screenshot_at: list[float] = field(default_factory=list)
-    auto_layer_cycle: float | None = None
+    screenshot_at: list[float] = field(default_factory=list)  # [s]
+    auto_layer_cycle: float | None = None  # switch the map layer this often [s]
     window_pos: tuple[int, int] | None = None
-    record: str | None = None  # save the link stream to this file ("" = link.dgcrec in the run folder)
-    replay: Path | None = None  # process this saved link stream instead of listening on the link
-    replay_speed: float = 0.0  # 0 = as fast as possible, no frame skipped; 1 = real time; N = N times faster
-    noise: NoiseCfg | None = None  # sensor noise added to the messages as they arrive (None = off)
+    record: str | None = None  # save the link stream here, "" = link.dgcrec in the run folder
+    replay: Path | None = None  # recording to process instead of the link
+    replay_speed: float = 0.0  # 0 = as fast as possible without skipping a frame, 1 = real time
+    noise: NoiseCfg | None = None  # added to the messages as they arrive
     gcs: GCSConfig = field(default_factory=GCSConfig)
 
 
-class VideoRecorder:
-    """cv2.VideoWriter (mp4v) at a fixed fps; on close, optionally re-encodes to H.264 with system ffmpeg
-    (browser/Obsidian friendly). Frames are written in real time: a late tick repeats the last frame, for
-    stalls up to ``max_catchup_s`` (longer gaps, e.g. a suspended machine, are cut and logged).
-
-    ``<name>_frames.csv`` next to the video gives the simulator time shown in every frame, so the recording can be
-    lined up with one made on the simulator side (``scripts/compose_video.py``)."""
-
-    def __init__(
-        self, path: Path, fps: float, size: tuple[int, int], transcode: bool = True, max_catchup_s: float = 5.0
-    ):
-        self.path = Path(path)
-        self.tmp = self.path.with_name(self.path.stem + "_mp4v.mp4")
-        self.fps = float(fps)
-        self.size = size
-        self.transcode = transcode
-        self.max_catchup = max(1, round(max_catchup_s * self.fps))
-        self.writer = cv2.VideoWriter(str(self.tmp), cv2.VideoWriter.fourcc(*"mp4v"), self.fps, size)
-        if not self.writer.isOpened():
-            raise RuntimeError(f"cannot open a video writer for {self.tmp}")
-        self.frames_csv = self.path.with_name(self.path.stem + "_frames.csv")
-        self.sim_t: list[str] = []  # simulator time shown in each frame ("" before the first message)
-        self.frames = 0
-        self.t0: float | None = None
-        self.lost_s = 0.0  # wall time cut out of the video by over-long stalls
-
-    @property
-    def seconds(self) -> float:
-        """Length of the video so far [s]."""
-        return self.frames / self.fps
-
-    def write(self, img: np.ndarray, now: float, sim_t: float | None = None) -> None:
-        """Write ``img`` as the frame(s) due at wall time ``now``; ``sim_t`` is the simulator time it shows."""
-        if self.t0 is None:
-            self.t0 = now
-        due = int((now - self.t0 - self.lost_s) * self.fps) + 1
-        n = max(1, due - self.frames)
-        if n > self.max_catchup:
-            gap = (n - self.max_catchup) / self.fps
-            self.lost_s += gap
-            log.warning("dashboard stalled for %.1f s: %.1f s left out of the video", n / self.fps, gap)
-            n = self.max_catchup
-        elif n > self.fps:
-            log.info("dashboard stalled for %.1f s (video repeats the last frame)", n / self.fps)
-        for _ in range(n):
-            self.writer.write(img)
-        self.sim_t += ["" if sim_t is None else f"{sim_t:.2f}"] * n
-        self.frames += n
-
-    def close(self) -> Path | None:
-        """Finish the video and its frame log; returns the video, or None when no frame was written."""
-        self.writer.release()
-        if self.frames == 0:
-            self.tmp.unlink(missing_ok=True)
-            return None
-        self.frames_csv.write_text("frame,sim_t\n" + "".join(f"{k},{t}\n" for k, t in enumerate(self.sim_t)))
-        if self.transcode and shutil.which("ffmpeg"):
-            cmd = [
-                "ffmpeg", "-y", "-loglevel", "error", "-i", str(self.tmp), "-c:v", "libx264", "-preset", "veryfast",
-                "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(self.path),
-            ]  # fmt: skip
-            try:
-                r = subprocess.run(cmd, timeout=900, capture_output=True, text=True)
-                if r.returncode == 0 and self.path.exists():
-                    self.tmp.unlink(missing_ok=True)
-                    return self.path
-                log.warning("ffmpeg transcode failed (%s); keeping the mp4v file", r.stderr.strip()[:200])
-            except (OSError, subprocess.TimeoutExpired) as e:
-                log.warning("ffmpeg transcode failed: %s", e)
-        self.tmp.replace(self.path)
-        return self.path
-
-
 def decode_key(key: int) -> str | None:
-    """Shortcut character of a ``cv2.waitKeyEx`` code, ``"esc"``, or ``None``.
+    """Character of a ``cv2.waitKeyEx`` code, ``"esc"``, or None for any other key.
 
-    Qt builds of OpenCV (this one) return X keysyms for non-character keys (Left = 0xFF51, whose low byte is
-    'Q'); GTK builds add the modifier state in bits 16+. So: keep the low 16 bits and accept only Latin-1."""
-    if key is None or key < 0:
+    With Qt the arrow keys arrive as X keysyms (Left = 0xFF51, its low byte is "Q"). GTK puts the modifiers in the bits
+    from 16 on. So the low 16 bits count, and only if they are Latin-1.
+    """
+    if key < 0:
         return None
     k = key & 0xFFFF
     if k == 27:
         return "esc"
-    if k > 0xFF or k < 32:
-        return None  # arrows, function keys, Return, ...
+    if k < 32 or k > 0xFF:
+        return None
     return chr(k).lower()
 
 
 def link_label(address: str) -> str:
-    """Short form of a link address for the screen: ``unix:drone_gcs.sock`` for a socket path."""
+    """Address for the screen, without the folder of a socket."""
     if address.startswith("unix:"):
         return "unix:" + Path(address[5:]).name
     return address
 
 
 def resolve_run_dir(out_dir: Path, name: str | None) -> Path:
-    """A new, empty run folder ``out_dir/name`` (``name_2``, ... if taken; a time-stamped name if ``name`` is None)."""
+    """Create the run folder, with ``_2``, ``_3``, ... behind the name if it is taken."""
     base = Path(out_dir).expanduser()
     name = name or f"{datetime.now():%Y%m%d_%H%M%S}_gcs"
-    d = base / name
+    run_dir = base / name
     k = 2
-    while d.exists() and any(d.iterdir()):
-        d = base / f"{name}_{k}"
+    while run_dir.exists() and any(run_dir.iterdir()):
+        run_dir = base / f"{name}_{k}"
         k += 1
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
-class ReplaySource:
-    """Stands in for the :class:`~drone_gcs.link.Receiver` when a recording is replayed: it has the members the
-    app uses of it, plus ``finished`` and :meth:`next_message`.
-
-    ``speed`` > 0 is a paced replay: :meth:`drain` returns the messages whose recorded receive time, divided by
-    ``speed``, has passed since the first call, so the station works as on a live link (a detector that is too
-    slow skips frames). ``speed`` == 0 is a lossless replay: the app takes the messages one by one with
-    :meth:`next_message`, as fast as it can process them.
-    """
-
-    def __init__(self, path: str | os.PathLike, speed: float = 0.0):
-        self.path = Path(path)
-        self.speed = float(speed)
-        self.address_str = f"replay:{self.path.name}"
-        self.counts: collections.Counter = collections.Counter()  # messages handed out, per type
-        self.total_bytes = 0
-        self.dropped: dict = {}  # a replay drops nothing
-        self.errors: list[str] = []
-        self.finished = False  # every recorded message has been handed out
-        self._messages = read_recording(self.path)
-        self._next: Message | None = None  # read from the file, not handed out yet
-        self._t0: float | None = None  # time.monotonic() of the first drain()
-        self._rate: collections.deque = collections.deque()  # (monotonic time, nbytes) of the messages handed out
-
-    def start(self) -> ReplaySource:
-        """Open the recording and read its first message (raises OSError or ProtocolError for a bad file)."""
-        self._next = next(self._messages, None)
-        self.finished = self._next is None
-        return self
-
-    def close(self) -> None:
-        """Close the recording file."""
-        self._messages.close()
-
-    @property
-    def connected(self) -> bool:
-        """Messages are left to replay."""
-        return not self.finished
-
-    def rates(self, window: float = 2.0) -> tuple[float, float]:
-        """``(messages/s, bytes/s)`` handed out over the last ``window`` seconds of wall time."""
-        now = time.monotonic()
-        while self._rate and now - self._rate[0][0] > window:
-            self._rate.popleft()
-        return len(self._rate) / window, sum(x[1] for x in self._rate) / window
-
-    def next_message(self) -> Message | None:
-        """The next recorded message, or ``None`` after the last one."""
-        msg = self._next
-        if msg is None:
-            return None
-        self._next = next(self._messages, None)
-        self.finished = self._next is None
-        self.counts[msg.type] += 1
-        self.total_bytes += msg.nbytes
-        self._rate.append((time.monotonic(), msg.nbytes))
-        return msg
-
-    def drain(self) -> list[Message]:
-        """Paced replay: the messages that are due by now (the clock starts at the first call)."""
-        now = time.monotonic()
-        if self._t0 is None:
-            self._t0 = now
-        due = (now - self._t0) * self.speed  # position in the recording [s since its first message]
-        out = []
-        while self._next is not None and self._next.recv_time <= due:
-            out.append(self.next_message())
-        return out
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir
 
 
 class GCSApp:
-    """The ground station: link, mission state, detector worker, dashboard window and recording, report."""
-
     def __init__(self, cfg: AppConfig):
-        self.cfg = cfg
         if cfg.record is not None and cfg.replay is not None:
             raise ValueError("record and replay cannot be combined (the replayed file is the recording)")
-        if cfg.exit_on_end is None:
-            cfg.exit_on_end = cfg.headless
+        self.cfg = cfg
+        self.exit_on_end = cfg.headless if cfg.exit_on_end is None else cfg.exit_on_end
         self.run_dir = resolve_run_dir(cfg.out_dir, cfg.name)
         self.state = GCSState(cfg.gcs)
-        self.dashboard = Dashboard(cfg.size)
-        self.record_path: Path | None = None  # where the link stream is saved
+        self.gen = 0  # number of the mission: detections of an archived one are dropped
+        self.reports: list[Path] = []  # folders of the archived missions
+
+        self.record_path: Path | None = None
         if cfg.record is not None:
             self.record_path = Path(cfg.record) if cfg.record else self.run_dir / "link.dgcrec"
-        self.replay: ReplaySource | None = None  # set when a recording is processed instead of the live link
-        self.receiver: Receiver | ReplaySource
-        if cfg.replay is not None:
-            self.replay = self.receiver = ReplaySource(cfg.replay, cfg.replay_speed)
-        else:
-            self.receiver = Receiver(cfg.addr, record=self.record_path)
-        self.lossless = self.replay is not None and cfg.replay_speed <= 0  # replay every message, skip no frame
+        self.replay = ReplaySource(cfg.replay, cfg.replay_speed) if cfg.replay is not None else None
+        self.receiver = self.replay if self.replay is not None else Receiver(cfg.addr, record=self.record_path)
+        self.lossless = self.replay is not None and cfg.replay_speed <= 0  # replay without skipping a frame
         self.noise = NoiseInjector(cfg.noise) if cfg.noise is not None else None
+
         self.worker: DetectorWorker | None = None
         self.detector_desc = "detector off"
+        self.dashboard = Dashboard(cfg.size)
         self.window: str | None = None
         self.recorder: VideoRecorder | None = None
-        self.quit_reason: str | None = None
         self.ui = {
-            "layer": cfg.layer if cfg.layer in LAYERS else "elevation",
-            "stat": cfg.stat if cfg.stat in STATS else "mean",
+            "layer": cfg.layer,
+            "stat": "mean",
             "show_gt": cfg.show_gt,
             "active_drone": None,
             "detector_on": False,
@@ -282,10 +131,8 @@ class GCSApp:
         self.shots = 0
         self.loop_ms = 0.0
         self.t_start = time.monotonic()
-        self.reports: list[Path] = []
-        self.gen = 0  # mission generation: detector results of an archived mission are discarded
+        self.quit_reason: str | None = None
 
-    # ------------------------------------------------------------------ setup
     def _init_detector(self) -> None:
         c = self.cfg
         if c.detector == "none":
@@ -297,21 +144,14 @@ class GCSApp:
                 "detector: %s (needs a simulator that sends them, e.g. sar_mission.py --gt_boxes)", self.detector_desc
             )
             return
-        kw = {}
+        options = {}
         if c.detector == "yolo":
-            kw = dict(
-                weights=c.weights,
-                device=c.device,
-                conf=c.conf,
-                iou=c.iou,
-                imgsz=c.imgsz,
-                classes=c.classes,
-                class_map=c.class_map,
-            )
-        det = make_detector(c.detector, **kw)
-        det.warmup()
-        self.worker = DetectorWorker(det)
-        self.detector_desc = det.describe()
+            names = ("weights", "device", "conf", "iou", "imgsz", "classes", "class_map")
+            options = {name: getattr(c, name) for name in names}
+        detector = make_detector(c.detector, **options)
+        detector.warmup()
+        self.worker = DetectorWorker(detector)
+        self.detector_desc = detector.describe()
         self.ui["detector_on"] = True
         log.info("detector: %s", self.detector_desc)
 
@@ -320,7 +160,6 @@ class GCSApp:
             return
         if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             log.warning("no DISPLAY: running headless (recording only)")
-            self.cfg.headless = True
             return
         title = f"drone_gcs - {self.run_dir.name}"
         try:
@@ -330,7 +169,16 @@ class GCSApp:
             self.window = title
         except cv2.error as e:
             log.warning("cannot open a window (%s): running headless", e)
-            self.cfg.headless = True
+
+    def _init_video(self) -> None:
+        if not self.cfg.video:
+            return
+        try:
+            self.recorder = VideoRecorder(
+                self.run_dir / "dashboard.mp4", self.cfg.fps, self.cfg.size, self.cfg.transcode
+            )
+        except RuntimeError as e:
+            log.error("%s", e)
 
     def _install_signals(self) -> None:
         def handler(signum, _frame):
@@ -340,100 +188,108 @@ class GCSApp:
             with contextlib.suppress(ValueError):  # not in the main thread
                 signal.signal(s, handler)
 
-    # ------------------------------------------------------------------ helpers
-    def ui_dict(self) -> dict:
-        """UI state for the dashboard: layer, statistic, link, detector and recording status."""
-        rate, brate = self.receiver.rates()
-        d = dict(self.ui)
-        d["link"] = {
-            "connected": self.receiver.connected,
-            "msg_rate": rate,
-            "byte_rate": brate,
-            "bytes": self.receiver.total_bytes,
-            "address": self.receiver.address_str,
-            "label": link_label(self.receiver.address_str),
-            "dropped": int(sum(self.receiver.dropped.values())),
-        }
-        w = self.worker
-        d["detector"] = {
-            "on": w is not None or self.cfg.detector == "gt",
-            "name": self.detector_desc,
-            "kind": self.cfg.detector,
-            "ms": w.avg_ms if w else 0.0,
-            "fps": w.fps if w else 0.0,
-            "error": w.last_error if w else "",
-        }
-        d["recording"] = self.recorder is not None
-        d["rec_seconds"] = self.recorder.seconds if self.recorder else 0.0
-        return d
+    def _start_link(self) -> bool:
+        try:
+            self.receiver.start()
+        except (OSError, RuntimeError, ProtocolError) as e:
+            if self.replay is not None:
+                log.error("cannot replay %s: %s", self.replay.path, e)
+            else:
+                log.error("cannot listen on %s: %s", self.receiver.address_str, e)
+            return False
+        if self.replay is not None:
+            pace = "as fast as possible, no frame skipped" if self.lossless else f"{self.replay.speed:g}x real time"
+            log.info("replaying %s, %s  (run dir %s)", self.replay.path, pace, self.run_dir)
+        else:
+            log.info("listening on %s  (run dir %s)", self.receiver.address_str, self.run_dir)
+        if self.record_path is not None:
+            log.info("recording the link to %s", self.record_path)
+        if self.noise is not None:
+            self.state.event(f"sensor noise on the incoming messages: {self.cfg.noise.spec() or 'all levels 0'}")
+        return True
 
-    def screenshot(self, canvas: np.ndarray, tag: str = "shot") -> Path:
-        """Save ``canvas`` to ``<run>/screenshots/``; returns the file."""
-        d = self.run_dir / "screenshots"
-        d.mkdir(exist_ok=True)
+    def ui_dict(self) -> dict:
+        """What the dashboard shows besides the mission state."""
+        rate, byte_rate = self.receiver.rates()
+        w = self.worker
+        return {
+            **self.ui,
+            "link": {
+                "connected": self.receiver.connected,
+                "msg_rate": rate,
+                "byte_rate": byte_rate,
+                "bytes": self.receiver.total_bytes,
+                "label": link_label(self.receiver.address_str),
+                "dropped": int(sum(self.receiver.dropped.values())),
+            },
+            "detector": {
+                "on": w is not None or self.cfg.detector == "gt",
+                "kind": self.cfg.detector,
+                "ms": w.avg_ms if w else 0.0,
+                "fps": w.fps if w else 0.0,
+            },
+            "recording": self.recorder is not None,
+            "rec_seconds": self.recorder.seconds if self.recorder else 0.0,
+        }
+
+    def screenshot(self, canvas: np.ndarray, tag: str) -> None:
+        folder = self.run_dir / "screenshots"
+        folder.mkdir(exist_ok=True)
         self.shots += 1
-        t = self.state.mission_time
-        p = d / f"{tag}_{self.shots:02d}_T{t:06.1f}s.png"
-        cv2.imwrite(str(p), canvas)
-        self.state.event(f"screenshot saved: {p.name}")
-        return p
+        path = folder / f"{tag}_{self.shots:02d}_T{self.state.mission_time:06.1f}s.png"
+        cv2.imwrite(str(path), canvas)
+        self.state.event(f"screenshot saved: {path.name}")
+
+    def _next_layer(self) -> None:
+        self.ui["layer"] = LAYERS[(LAYERS.index(self.ui["layer"]) + 1) % len(LAYERS)]
 
     def handle_key(self, key: int, canvas: np.ndarray) -> None:
-        """Act on one ``cv2.waitKeyEx`` code (keys: see :func:`decode_key` and the README)."""
+        """Act on a ``cv2.waitKeyEx`` code."""
         k = decode_key(key)
-        if k is None:
-            return
         if k in ("q", "esc"):
             self.quit_reason = f"user ({k})"
         elif k == "m":
-            i = LAYERS.index(self.ui["layer"])
-            self.ui["layer"] = LAYERS[(i + 1) % len(LAYERS)]
+            self._next_layer()
         elif k == "e":
             self.ui["stat"] = "max" if self.ui["stat"] == "mean" else "mean"
         elif k == "g":
             self.ui["show_gt"] = not self.ui["show_gt"]
         elif k == "c" and self.state.drones:
             ids = sorted(self.state.drones)
-            cur = self.ui["active_drone"]
-            self.ui["active_drone"] = ids[(ids.index(cur) + 1) % len(ids)] if cur in ids else ids[0]
+            current = self.ui["active_drone"]
+            self.ui["active_drone"] = ids[(ids.index(current) + 1) % len(ids)] if current in ids else ids[0]
         elif k == "s":
             self.screenshot(canvas, "shot")
 
     def _apply_detector_results(self) -> None:
-        """Finished detections of the current mission's frames go to the tracker; older ones are dropped."""
         if self.worker is None:
             return
-        for (gen, frame), dets, ms in self.worker.poll():
+        for (gen, frame), detections, ms in self.worker.poll():
             if gen == self.gen and frame.drone_id in self.state.drones:
-                self.state.apply_detections(frame, dets, ms)
+                self.state.apply_detections(frame, detections, ms)
 
     def handle_message(self, msg: Message) -> None:
-        """Apply one link message (archiving the current mission when a new one starts) and send camera frames
-        to the detector. With ``cfg.noise`` the message first gets its sensor noise."""
+        """Apply a message to the mission state and give a camera frame to the detector."""
         if self.noise is not None:
             msg = self.noise.apply(msg)
-        st = self.state
-        if (
-            msg.type == MISSION
-            and st.mission is not None
-            and msg.fields.get("mission_id") != st.mission.get("mission_id")
-            and st.has_data
-        ):
-            self._rollover()
-            st = self.state
-        frame = st.apply(msg)
+        if msg.type == MISSION and self.state.mission is not None and self.state.has_data:
+            same_mission = msg.fields.get("mission_id") == self.state.mission.get("mission_id")
+            if not same_mission:
+                self._rollover()
+        frame = self.state.apply(msg)
         if frame is None:
             return
         if self.worker is not None:
-            self.worker.submit(frame.rgb, (self.gen, frame), key=frame.drone_id)  # every drone
+            self.worker.submit(frame.rgb, (self.gen, frame), key=frame.drone_id)
         elif self.cfg.detector == "gt" and frame.gt_boxes is not None:
-            st.apply_detections(frame, detections_from_boxes(frame.gt_boxes), 0.0)
+            self.state.apply_detections(frame, detections_from_boxes(frame.gt_boxes), 0.0)
 
     def _replay_until(self, deadline: float) -> None:
-        """Lossless replay: apply recorded messages until ``deadline`` (``time.monotonic()``), at least one.
+        """Lossless replay: apply messages until ``deadline`` (``time.monotonic()``), at least one.
 
-        After every CAMERA message the detector finishes that frame and its result is applied before the next
-        message is read. So no frame is skipped, and the outcome does not depend on how fast this computer is."""
+        The detections of a camera frame are applied before the next message is read. So no frame is skipped, and the
+        result does not depend on the speed of the computer.
+        """
         while self.quit_reason is None:
             msg = self.replay.next_message()
             if msg is None:
@@ -446,121 +302,110 @@ class GCSApp:
                 return
 
     def _rollover(self) -> None:
-        """A new MISSION (different mission_id) arrived: archive the current one and start fresh."""
-        self._apply_detector_results()  # what finished so far still belongs to the old mission
+        """Another mission starts: report the current one into a subfolder and begin with an empty state."""
+        self._apply_detector_results()  # what is finished still belongs to the old mission
         old = self.state
-        sub = self.run_dir / f"mission{old.missions_seen}_{(old.mission or {}).get('name', 'survey')}"
+        folder = self.run_dir / f"mission{old.missions_seen}_{old.mission.get('name', 'survey')}"
         try:
-            write_report(old, sub)
-            self.reports.append(sub)
-            log.info("new mission: previous one archived in %s", sub)
-        except Exception:  # noqa: BLE001
+            write_report(old, folder)
+            self.reports.append(folder)
+            log.info("new mission: previous one archived in %s", folder)
+        except Exception:  # noqa: BLE001  (the new mission goes on)
             log.exception("could not archive the previous mission")
         self.state = GCSState(self.cfg.gcs)
         self.state.missions_seen = old.missions_seen
-        # GT_OBJECTS is latched on the sim side: it stays in force until the sim sends a new one (a GCS that
-        # connects now would get the same one), so it carries over. So does what we know about the senders.
+        # The ground truth holds until the simulator sends another one, and the senders are still connected.
         self.state.gt_objects = old.gt_objects
         self.state.gt_terrain = old.gt_terrain
         self.state.senders = dict(old.senders)
         self.gen += 1
         self.ui["active_drone"] = None
 
-    # ------------------------------------------------------------------ main loop
     def run(self) -> int:
-        """Run until a key, the window, a signal, the mission end, the end of a replayed recording or ``max_time``
-        stops it; returns the exit code."""
+        """Run until the END, a key, a signal or the time limit, then write the report; returns the exit code."""
         self._install_signals()
-        try:
-            self.receiver.start()
-        except (OSError, RuntimeError, ProtocolError) as e:
-            if self.replay is not None:
-                log.error("cannot replay %s: %s", self.replay.path, e)
-            else:
-                log.error("cannot listen on %s: %s", self.receiver.address_str, e)
+        if not self._start_link():
             return 2
-        if self.replay is not None:
-            pace = "as fast as possible, no frame skipped" if self.lossless else f"{self.replay.speed:g}x real time"
-            log.info("replaying %s, %s  (run dir %s)", self.replay.path, pace, self.run_dir)
-        else:
-            log.info("listening on %s  (run dir %s)", self.receiver.address_str, self.run_dir)
-        if self.record_path is not None:
-            log.info("recording the link to %s", self.record_path)
-        if self.noise is not None:
-            self.state.event(f"sensor noise on the incoming messages: {self.cfg.noise.spec() or 'all levels 0'}")
         try:
             self._init_detector()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001  (the station can map without a detector)
             log.error("detector disabled: %s", e)
             self.detector_desc = f"detector failed: {e}"[:80]
         self._init_window()
-        if self.cfg.video:
-            try:
-                self.recorder = VideoRecorder(
-                    self.run_dir / "dashboard.mp4", self.cfg.fps, self.cfg.size, self.cfg.transcode
-                )
-            except RuntimeError as e:
-                log.error("%s", e)
-        shots_due = sorted(self.cfg.screenshot_at)
-        period = 1.0 / max(1.0, self.cfg.fps)
-        next_tick = time.monotonic()
-        last_cycle = time.monotonic()
+        self._init_video()
         try:
-            while self.quit_reason is None:
-                t0 = time.monotonic()
-                if self.lossless:
-                    self._replay_until(next_tick)  # next_tick: when this loop's dashboard frame is due
-                else:
-                    for msg in self.receiver.drain():
-                        self.handle_message(msg)
-                self._apply_detector_results()
-                st = self.state
-                if self.ui["active_drone"] is None and st.drones:
-                    self.ui["active_drone"] = min(st.drones)
-                canvas = self.dashboard.render(st, self.ui_dict())
-                now = time.monotonic()
-                if self.window is not None:
-                    cv2.imshow(self.window, canvas)
-                    key = cv2.waitKeyEx(1)
-                    self.handle_key(key, canvas)
-                    try:
-                        if cv2.getWindowProperty(self.window, cv2.WND_PROP_VISIBLE) < 1:
-                            self.quit_reason = "window closed"
-                    except cv2.error:
-                        self.quit_reason = "window closed"
-                if self.recorder is not None:
-                    self.recorder.write(canvas, now, st.t_now)
-                el = now - self.t_start
-                while shots_due and el >= shots_due[0]:
-                    shots_due.pop(0)
-                    self.screenshot(canvas, "auto")
-                if self.cfg.auto_layer_cycle and now - last_cycle >= self.cfg.auto_layer_cycle:
-                    last_cycle = now
-                    self.ui["layer"] = LAYERS[(LAYERS.index(self.ui["layer"]) + 1) % len(LAYERS)]
-                # a lossless replay reads its recording to the end: whether a later mission in it is processed must
-                # not depend on how fast the detector and the dashboard are
-                read_all = not self.lossless or self.replay.finished
-                lingered = time.time() - (st.end_wall or 0) >= self.cfg.linger
-                if st.ended and self.cfg.exit_on_end and read_all and lingered:
-                    self.quit_reason = f"mission end ({st.end_reason})"
-                if self.replay is not None and self.replay.finished and not st.ended and self.cfg.exit_on_end:
-                    self.quit_reason = "end of recording"  # the recording stops before its mission's END
-                if self.cfg.max_time is not None and el >= self.cfg.max_time:
-                    self.quit_reason = "max time"
-                self.loop_ms = 0.9 * self.loop_ms + 0.1 * (time.monotonic() - t0) * 1000
-                next_tick += period
-                sleep = next_tick - time.monotonic()
-                input_left = self.lossless and not self.replay.finished  # then the time goes to the next messages
-                if sleep <= 0:
-                    next_tick = time.monotonic()
-                elif not input_left:
-                    time.sleep(sleep)
+            self._loop()
         finally:
             self.finish()
         return 0
 
-    def finish(self) -> dict | None:
-        """Stop the detector, link and window, close the video and write the report; returns the summary."""
+    def _loop(self) -> None:
+        shots_due = sorted(self.cfg.screenshot_at)
+        period = 1.0 / max(1.0, self.cfg.fps)
+        next_tick = last_cycle = time.monotonic()
+        while self.quit_reason is None:
+            t0 = time.monotonic()
+            if self.lossless:
+                self._replay_until(next_tick)
+            else:
+                for msg in self.receiver.drain():
+                    self.handle_message(msg)
+            self._apply_detector_results()
+            if self.ui["active_drone"] is None and self.state.drones:
+                self.ui["active_drone"] = min(self.state.drones)
+
+            canvas = self.dashboard.render(self.state, self.ui_dict())
+            now = time.monotonic()
+            elapsed = now - self.t_start
+            if self.window is not None:
+                self._show(canvas)
+            if self.recorder is not None:
+                self.recorder.write(canvas, now, self.state.t_now)
+            while shots_due and elapsed >= shots_due[0]:
+                shots_due.pop(0)
+                self.screenshot(canvas, "auto")
+            if self.cfg.auto_layer_cycle and now - last_cycle >= self.cfg.auto_layer_cycle:
+                last_cycle = now
+                self._next_layer()
+
+            reason = self._stop_reason(elapsed)
+            if reason is not None:
+                self.quit_reason = reason
+            self.loop_ms = 0.9 * self.loop_ms + 0.1 * (time.monotonic() - t0) * 1000
+            next_tick += period
+            wait = next_tick - time.monotonic()
+            if wait <= 0:
+                next_tick = time.monotonic()
+            elif not self.lossless or self.replay.finished:  # a lossless replay uses the time for the next messages
+                time.sleep(wait)
+
+    def _show(self, canvas: np.ndarray) -> None:
+        cv2.imshow(self.window, canvas)
+        self.handle_key(cv2.waitKeyEx(1), canvas)
+        try:
+            closed = cv2.getWindowProperty(self.window, cv2.WND_PROP_VISIBLE) < 1
+        except cv2.error:
+            closed = True
+        if closed:
+            self.quit_reason = "window closed"
+
+    def _stop_reason(self, elapsed: float) -> str | None:
+        """Why the station should stop by itself now, or None."""
+        if self.cfg.max_time is not None and elapsed >= self.cfg.max_time:
+            return "max time"
+        if not self.exit_on_end:
+            return None
+        if not self.state.ended:  # a recording can stop before the END of its mission
+            return "end of recording" if self.replay is not None and self.replay.finished else None
+        # A lossless replay is read to its end. Whether a later mission in it counts must not depend on the speed.
+        if self.lossless and not self.replay.finished:
+            return None
+        if time.time() - self.state.end_wall < self.cfg.linger:
+            return None
+        return f"mission end ({self.state.end_reason})"
+
+    def finish(self) -> None:
+        """Stop everything and write the report."""
         log.info("stopping: %s", self.quit_reason)
         if self.worker is not None:
             self._apply_detector_results()  # results that finished in the meantime still count
@@ -572,51 +417,35 @@ class GCSApp:
                 "link recorded: %d frames, %.1f MB before compression, in %s", rec.frames, rec.nbytes / 1e6, rec.path
             )
         if self.window is not None:
-            try:
+            with contextlib.suppress(cv2.error):  # already closed by the user
                 cv2.destroyWindow(self.window)
                 for _ in range(5):
                     cv2.waitKey(1)
-            except cv2.error:
-                pass
         video = self.recorder.close() if self.recorder is not None else None
-        summary = None
         try:
-            summary = write_report(
-                self.state,
-                self.run_dir,
-                video_path=video,
-                extra={
-                    "gcs": {
-                        "quit_reason": self.quit_reason,
-                        "detector": self.detector_desc,
-                        "detector_mean_ms": round(self.worker.avg_ms, 2) if self.worker else None,
-                        "detector_frames": self.worker.n_done if self.worker else 0,
-                        "detector_dropped_frames": self.worker.n_dropped if self.worker else 0,
-                        "dashboard_loop_ms": round(self.loop_ms, 2),
-                        "link_bytes": self.receiver.total_bytes,
-                        "link_messages": dict(self.receiver.counts),
-                        "link_dropped": self.receiver.dropped,
-                        "link_errors": self.receiver.errors[-5:],
-                        "recording": self.record_path.name if self.record_path is not None else None,
-                        "replay": (
-                            {"file": self.replay.path.name, "speed": self.replay.speed}
-                            if self.replay is not None
-                            else None
-                        ),
-                        "noise": self.cfg.noise.to_dict() if self.cfg.noise is not None else None,
-                        "screenshots": self.shots,
-                        "archived_missions": [p.name for p in self.reports],
-                    }
-                },
-            )
+            summary = write_report(self.state, self.run_dir, video_path=video, extra={"gcs": self._station_summary()})
             print(format_summary(summary))
             print(f"report: {self.run_dir}")
         except Exception:  # noqa: BLE001
             log.exception("report failed")
-        return summary
 
-
-def parse_size(s: str) -> tuple[int, int]:
-    """``"1600x900"`` -> ``(1600, 900)``."""
-    w, h = s.lower().split("x")
-    return int(w), int(h)
+    def _station_summary(self) -> dict:
+        """The ``gcs`` part of ``summary.json``."""
+        worker, replay = self.worker, self.replay
+        return {
+            "quit_reason": self.quit_reason,
+            "detector": self.detector_desc,
+            "detector_mean_ms": round(worker.avg_ms, 2) if worker else None,
+            "detector_frames": worker.n_done if worker else 0,
+            "detector_dropped_frames": worker.n_dropped if worker else 0,
+            "dashboard_loop_ms": round(self.loop_ms, 2),
+            "link_bytes": self.receiver.total_bytes,
+            "link_messages": dict(self.receiver.counts),
+            "link_dropped": self.receiver.dropped,
+            "link_errors": self.receiver.errors[-5:],
+            "recording": self.record_path.name if self.record_path is not None else None,
+            "replay": {"file": replay.path.name, "speed": replay.speed} if replay is not None else None,
+            "noise": self.cfg.noise.to_dict() if self.cfg.noise is not None else None,
+            "screenshots": self.shots,
+            "archived_missions": [p.name for p in self.reports],
+        }

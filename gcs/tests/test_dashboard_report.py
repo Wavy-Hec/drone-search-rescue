@@ -6,9 +6,11 @@ from pathlib import Path
 import numpy as np
 
 from drone_gcs import protocol as P
-from drone_gcs.dashboard import LAYERS, PAL, Dashboard, layout_map_labels, overlap_area, pick_spot, render_report_map
+from drone_gcs.dashboard import LAYERS, Dashboard, render_report_map
 from drone_gcs.detector import ColorBlobDetector
+from drone_gcs.drawing import PAL, overlap_area, pick_spot
 from drone_gcs.geometry import C_BODY_TO_NADIR_CAM, PinholeCamera, intrinsics_from_fov
+from drone_gcs.map_renderer import layout_map_labels
 from drone_gcs.mapping import GridSpec
 from drone_gcs.report import write_report
 from drone_gcs.sim.fake_world import FakeWorld
@@ -118,7 +120,8 @@ class TestDashboardAndReport(unittest.TestCase):
 
     def test_landed_card_replaces_the_camera_image(self):
         dash = Dashboard((1600, 900))
-        ui = {"layer": "elevation", "active_drone": 0, "detector_on": True, "link": {"connected": True}}
+        ui = {"layer": "elevation", "stat": "mean", "show_gt": False, "active_drone": 0, "detector_on": True}
+        ui["link"] = {"connected": True}
         x, y, w, h = dash.r_cam
         mx, my, mw, mh = dash.r_map
         d = self.state.drones[0]

@@ -1,17 +1,24 @@
-"""Shared test helpers."""
+"""Helpers for the tests."""
 
 from __future__ import annotations
 
 import os
 import shutil
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
+
+import numpy as np
+
+from drone_gcs.link import Receiver
+from drone_gcs.protocol import Message
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def short_tmpdir(prefix: str = "dgcs") -> str:
-    """A temporary directory with a short path (UNIX socket paths must stay under 108 bytes)."""
+    """A temporary folder. Its path must be short, because a UNIX socket path has less than 108 bytes."""
     base = os.environ.get("TMPDIR") or "/tmp"
     if len(base) > 80:
         base = "/tmp"
@@ -20,3 +27,64 @@ def short_tmpdir(prefix: str = "dgcs") -> str:
 
 def rmtree(path) -> None:
     shutil.rmtree(path, ignore_errors=True)
+
+
+def wait_for(condition: Callable[[], bool], timeout: float = 5.0) -> bool:
+    """Wait up to ``timeout`` seconds until ``condition()`` holds; returns whether it does."""
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
+def collect(rx: Receiver, n: int, timeout: float = 5.0) -> list[Message]:
+    """The next ``n`` messages of ``rx``, or fewer after ``timeout`` seconds."""
+    out = []
+
+    def enough():
+        out.extend(rx.drain())
+        return len(out) >= n
+
+    wait_for(enough, timeout)
+    return out
+
+
+class FakeTensor:
+    """Has the methods of a torch tensor that the link uses, and records how many elements leave the 'GPU'."""
+
+    def __init__(self, a, transferred: list[int] | None = None):
+        self.a = np.asarray(a)
+        self.transferred = [] if transferred is None else transferred
+
+    def __getitem__(self, i):
+        return FakeTensor(self.a[i], self.transferred)
+
+    def detach(self):
+        return self
+
+    def cpu(self):
+        self.transferred.append(self.a.size)
+        return self
+
+    def numpy(self):
+        return self.a
+
+
+class FakeProxy:
+    """Looks like Isaac Lab's ProxyArray, which has ``.torch`` and ``.warp`` and forwards all else to the tensor."""
+
+    def __init__(self, a):
+        self.tensor = FakeTensor(a)
+        self.forwarded: list[str] = []
+
+    @property
+    def torch(self):
+        return self.tensor
+
+    @property
+    def warp(self):
+        return None
+
+    def __getattr__(self, name):
+        self.forwarded.append(name)
+        return getattr(self.tensor, name)

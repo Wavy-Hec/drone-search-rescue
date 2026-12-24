@@ -1,25 +1,11 @@
 #!/usr/bin/env python3
-"""Replay one recorded mission at several levels of one sensor-noise setting and put the scorecards in a table.
-
-In the simulator the drone's pose, the depth image and the ray hits are exact, so the pin error of a mission only
-shows that the geometry is consistent. This script answers "what would a real drone get": it replays a link
-recording (``gcs.py --record``) once per noise level and seed with ``gcs.py --replay FILE --headless --no-video
---noise SPEC``, one run at a time, and reads the scorecard of every run's ``summary.json``.
-
-``--param`` is the swept setting and ``--values`` its levels; ``--fixed`` holds the other settings (all in the
-``gcs.py --noise`` format, see ``drone_gcs/noise.py``; the swept value and the seed override ``--fixed``). Every
-level is run once per seed in ``--seeds``. Arguments after ``--`` go to ``gcs.py`` unchanged, e.g. ``--detector gt``
-or ``--weights FILE``.
-
-Writes into ``--out`` (default: a time-stamped folder under ``runs/``): one run folder per level and seed
-(``<param>_<value>_s<seed>``), ``sweep.csv`` (one row per run) and ``sweep.md`` (one row per level: mean and
-standard deviation over the seeds), and prints that table. A run that fails is reported and left out of the means.
-
-Example::
+"""Replay one recorded mission at several levels of one kind of sensor noise and compare the scorecards.
 
     python scripts/gcs.py --record --name flight          # once, with the simulator running
-    python scripts/noise_sweep.py --replay runs/flight/link.dgcrec --param pos --values 0,0.1,0.25,0.5,1,2 \\
-        --fixed att=0.5,depth=0.01 --seeds 0,1,2 -- --detector gt
+    python scripts/noise_sweep.py --replay runs/flight/link.dgcrec --param pos --values 0,0.5,1,2 --seeds 0,1,2 \\
+        --fixed att=0.5,depth=0.01 -- --detector gt       # what follows -- goes to gcs.py
+
+Writes ``sweep.csv`` (a row per run), ``sweep.md`` (mean and spread over the seeds per level) and a folder per run.
 """
 
 from __future__ import annotations
@@ -40,33 +26,27 @@ from drone_gcs.noise import KEYS, parse_noise  # noqa: E402
 
 GCS_SCRIPT = PROJECT_ROOT / "scripts" / "gcs.py"
 
-METRICS = (
+METRICS = (  # key in the scorecard of summary.json, column title, digits
     ("people_found", "People found", 2),
     ("false_alarms", "False alarms", 2),
     ("pin_error_m", "Pin error [m]", 3),
     ("people_pin_error_m", "Pin error, people [m]", 3),
     ("map_height_error_smooth_m", "Map height error away from steps [m]", 4),
 )
-"""Scorecard entries of the table: (key in ``summary.json`` -> ``scorecard``, column title, digits)."""
-
 COLUMNS = ("param", "value", "seed", "noise", "run", "ok", "people_total", *(key for key, _, _ in METRICS))
-"""Columns of ``sweep.csv``, in order."""
 
 
 def read_scorecard(run_dir: Path) -> dict | None:
-    """The scorecard in ``run_dir/summary.json``; None when the run did not write one."""
+    """The scorecard of a run, if it wrote one."""
     try:
-        card = json.loads((run_dir / "summary.json").read_text()).get("scorecard")
+        return json.loads((run_dir / "summary.json").read_text()).get("scorecard")
     except (OSError, json.JSONDecodeError):
         return None
-    return card if isinstance(card, dict) else None
 
 
 def run_one(replay: Path, spec: str, out_dir: Path, name: str, extra: list[str]) -> dict | None:
-    """Replay the recording once with the noise ``spec`` into ``out_dir/name``; returns the scorecard, or None
-    (after printing why) when the ground station failed or wrote no scorecard."""
+    """Replay the recording with the noise ``spec``; returns the scorecard, or ``None`` if the run failed."""
     cmd = [sys.executable, str(GCS_SCRIPT), "--replay", str(replay), "--headless", "--no-video", "--noise", spec]
-    # --linger 0: nothing is shown or filmed, so there is no reason to wait after the mission's END
     cmd += ["--out-dir", str(out_dir), "--name", name, "--linger", "0", *extra]
     done = subprocess.run(cmd, capture_output=True, text=True)
     card = read_scorecard(out_dir / name) if done.returncode == 0 else None
@@ -77,16 +57,14 @@ def run_one(replay: Path, spec: str, out_dir: Path, name: str, extra: list[str])
 
 
 def mean_std(values: list[float]) -> tuple[float, float] | None:
-    """Mean and standard deviation (sample; 0 for one value); None without values."""
+    """Mean and sample standard deviation (0 for a single value)."""
     if not values:
         return None
     return statistics.fmean(values), statistics.stdev(values) if len(values) > 1 else 0.0
 
 
 def summarize(rows: list[dict]) -> list[dict]:
-    """One entry per swept value, in the order the values first appear: ``{"value", "runs", "ok", "people_total",
-    <metric>: (mean, std) or None}`` over the runs that succeeded. A metric a run does not report (None) is left
-    out of that metric's mean."""
+    """One entry per level over the runs that succeeded, with ``(mean, std)`` or ``None`` for each metric."""
     table = []
     for value in dict.fromkeys(r["value"] for r in rows):
         runs = [r for r in rows if r["value"] == value]
@@ -100,16 +78,18 @@ def summarize(rows: list[dict]) -> list[dict]:
 
 
 def markdown(param: str, rows: list[dict], setup: str) -> str:
-    """The sweep as a Markdown table: one row per value of ``param``, each cell mean ± std over the seeds.
-    ``setup`` is a line of text about the recording and the other settings."""
+    """The sweep as a Markdown table. ``setup`` says which recording and settings it was made with."""
     head = [f"{param} ({KEYS[param]})", "Runs", *(name for _, name, _ in METRICS)]
     lines = [f"# Noise sweep: {param}", "", setup, "", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for entry in summarize(rows):
         cells = [entry["value"], f"{entry['ok']} / {entry['runs']}"]
         for key, _, digits in METRICS:
-            cell = "-" if entry[key] is None else f"{entry[key][0]:.{digits}f} ± {entry[key][1]:.{digits}f}"
-            if key == "people_found" and entry[key] is not None and entry["people_total"] is not None:
-                cell += f" of {entry['people_total']}"
+            cell = "-"
+            if entry[key] is not None:
+                mean, std = entry[key]
+                cell = f"{mean:.{digits}f} ± {std:.{digits}f}"
+                if key == "people_found" and entry["people_total"] is not None:
+                    cell += f" of {entry['people_total']}"
             cells.append(cell)
         lines.append("| " + " | ".join(cells) + " |")
     lines += ["", "Each cell is the mean ± the standard deviation over the seeds (the runs that succeeded)."]
@@ -119,10 +99,26 @@ def markdown(param: str, rows: list[dict], setup: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else list(argv)
+def plan_runs(param: str, values: list[str], seeds: list[int], fixed: str) -> list[dict]:
+    """The rows of the table, still without results. ValueError for a noise setting gcs.py would refuse."""
+    rows = []
+    for value in values:
+        for seed in seeds:
+            spec = ",".join(part for part in (fixed, f"{param}={value}", f"seed={seed}") if part)
+            try:
+                parse_noise(spec)
+            except ValueError as e:
+                raise ValueError(f"noise settings '{spec}': {e}") from None
+            run = f"{param}_{value}_s{seed}"
+            row = {"param": param, "value": value, "seed": seed, "noise": spec, "run": run, "ok": 0}
+            rows.append(dict.fromkeys(COLUMNS) | row)
+    return rows
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    """The options, plus ``rows`` (the runs to do) and ``extra`` (what goes to gcs.py)."""
     extra: list[str] = []
-    if "--" in argv:  # what follows goes to gcs.py unchanged
+    if "--" in argv:
         split = argv.index("--")
         argv, extra = argv[:split], argv[split + 1 :]
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -133,60 +129,59 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seeds", default="0", help="comma-separated noise seeds, one run per level and seed (default 0)")
     p.add_argument("--out", default=None, metavar="DIR", help="output folder (default: runs/<time>_sweep_<param>)")
     a = p.parse_args(argv)
-    replay = Path(a.replay).expanduser().resolve()
-    if not replay.is_file():
+    a.extra = extra
+    a.replay = Path(a.replay).expanduser().resolve()
+    if not a.replay.is_file():
         p.error(f"--replay: no such file: {a.replay}")
-    values = [v.strip() for v in a.values.split(",") if v.strip()]
+    a.values = [v.strip() for v in a.values.split(",") if v.strip()]
     try:
-        seeds = [int(s) for s in a.seeds.split(",") if s.strip()]
+        a.seeds = [int(s) for s in a.seeds.split(",") if s.strip()]
     except ValueError:
         p.error("--seeds must be whole numbers, e.g. 0,1,2")
-    if not values or not seeds:
+    if not a.values or not a.seeds:
         p.error("--values and --seeds need at least one entry each")
-    for flag, items in (("--values", values), ("--seeds", seeds)):
+    # gcs.py does not write into a folder that exists but next to it (<name>_2): the table would read the old results
+    for flag, items in (("--values", a.values), ("--seeds", a.seeds)):
         twice = sorted({str(v) for v in items if items.count(v) > 1})
-        if twice:  # its second run would go to <name>_2 and the table would read the first one twice
+        if twice:
             p.error(f"{flag}: {', '.join(twice)} listed twice")
-    stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
-    out_dir = Path(a.out).expanduser() if a.out else PROJECT_ROOT / "runs" / f"{stamp}_sweep_{a.param}"
-    rows = []
-    for value in values:
-        for seed in seeds:
-            spec = ",".join(part for part in (a.fixed, f"{a.param}={value}", f"seed={seed}") if part)
-            try:
-                parse_noise(spec)  # a bad setting stops the sweep before its first run
-            except ValueError as e:
-                p.error(f"noise settings '{spec}': {e}")
-            row = dict.fromkeys(COLUMNS)
-            row.update(param=a.param, value=value, seed=seed, noise=spec, run=f"{a.param}_{value}_s{seed}", ok=0)
-            rows.append(row)
-    taken = [r["run"] for r in rows if (out_dir / r["run"]).exists()]
-    if taken:  # gcs.py would write next to them (<name>_2) and the old results would be read
-        p.error(f"{out_dir} already holds runs of this sweep ({', '.join(taken)}): choose another --out")
-    for k, row in enumerate(rows, 1):
-        card = run_one(replay, row["noise"], out_dir, row["run"], extra)
+    default_out = PROJECT_ROOT / "runs" / f"{datetime.now():%Y%m%d_%H%M%S}_sweep_{a.param}"
+    a.out = Path(a.out).expanduser() if a.out else default_out
+    try:
+        a.rows = plan_runs(a.param, a.values, a.seeds, a.fixed)
+    except ValueError as e:
+        p.error(str(e))
+    taken = [row["run"] for row in a.rows if (a.out / row["run"]).exists()]
+    if taken:
+        p.error(f"{a.out} already holds runs of this sweep ({', '.join(taken)}): choose another --out")
+    return a
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parse_args(sys.argv[1:] if argv is None else argv)
+    for k, row in enumerate(a.rows, 1):
+        card = run_one(a.replay, row["noise"], a.out, row["run"], a.extra)
         if card is None:
             continue
         row["ok"] = 1
-        row["people_total"] = card.get("people_total")
-        for key, _, _ in METRICS:
+        for key in ("people_total", *(key for key, _, _ in METRICS)):
             row[key] = card.get(key)
         shown = [f"{key}={'-' if row[key] is None else round(row[key], digits)}" for key, _, digits in METRICS]
-        print(f"[{k}/{len(rows)}] {row['run']}: {'  '.join(shown)}", flush=True)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with open(out_dir / "sweep.csv", "w", newline="") as fh:
+        print(f"[{k}/{len(a.rows)}] {row['run']}: {'  '.join(shown)}", flush=True)
+    a.out.mkdir(parents=True, exist_ok=True)
+    with open(a.out / "sweep.csv", "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=COLUMNS)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(a.rows)
     setup = (
-        f"Recording {replay.name}; other noise settings: {a.fixed or 'none'}; seeds: {', '.join(map(str, seeds))}; "
-        f"ground-station arguments: {' '.join(extra) or 'none'}."
+        f"Recording {a.replay.name}; other noise settings: {a.fixed or 'none'}; "
+        f"seeds: {', '.join(map(str, a.seeds))}; ground-station arguments: {' '.join(a.extra) or 'none'}."
     )
-    text = markdown(a.param, rows, setup)
-    (out_dir / "sweep.md").write_text(text)
+    text = markdown(a.param, a.rows, setup)
+    (a.out / "sweep.md").write_text(text)
     print(text)
-    print(f"wrote {out_dir}/sweep.md and sweep.csv")
-    return 0 if all(r["ok"] for r in rows) else 1
+    print(f"wrote {a.out}/sweep.md and sweep.csv")
+    return 0 if all(row["ok"] for row in a.rows) else 1
 
 
 if __name__ == "__main__":

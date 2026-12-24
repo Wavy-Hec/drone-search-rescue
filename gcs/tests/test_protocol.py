@@ -1,9 +1,14 @@
+"""The wire format: encoding and decoding messages."""
+
 import json
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
 from drone_gcs import protocol as P
+
+from ._util import FakeProxy, FakeTensor
 
 
 class TestProtocol(unittest.TestCase):
@@ -64,75 +69,20 @@ class TestProtocol(unittest.TestCase):
 
     def test_rejects_bad_frames(self):
         good = P.encode_bytes(P.END, {"reason": "x"})
-        with self.assertRaises(P.ProtocolError):
-            P.decode_bytes(b"XXXX" + good[4:])
-        with self.assertRaises(P.ProtocolError):
-            P.decode_bytes(good[:-1])
+        for bad in (b"XXXX" + good[4:], good[:-1]):
+            with self.assertRaises(P.ProtocolError):
+                P.decode_bytes(bad)
         with self.assertRaises(P.ProtocolError):
             P.encode_bytes(P.SCAN, {}, {"bad": np.array(["a", "b"])})
 
-    def test_to_numpy_duck_typing(self):
-        class FakeTensor:
-            def __init__(self, a):
-                self.a = a
-
-            def detach(self):
-                return self
-
-            def cpu(self):
-                return self
-
-            def numpy(self):
-                return self.a
-
-        class FakeProxy:
-            def __init__(self, a):
-                self.torch = FakeTensor(a)
-
+    def test_to_numpy_reads_lists_tensors_and_wrapped_tensors(self):
         a = np.arange(6).reshape(2, 3)
-        np.testing.assert_array_equal(P.to_numpy(FakeTensor(a)), a)
-        np.testing.assert_array_equal(P.to_numpy(FakeProxy(a)), a)
-        np.testing.assert_array_equal(P.to_numpy([[0, 1, 2], [3, 4, 5]]), a)
+        for x in (a.tolist(), FakeTensor(a), SimpleNamespace(torch=FakeTensor(a))):
+            np.testing.assert_array_equal(P.to_numpy(x), a)
 
-    def test_to_numpy_uses_proxyarray_torch_view_explicitly(self):
-        # Like isaaclab.utils.warp.ProxyArray: .torch/.warp properties plus a __getattr__ deprecation bridge
-        # that forwards everything else to .torch (and warns once per process). to_numpy must not touch it.
-        class Tensor:
-            def __init__(self, a):
-                self.a = a
-
-            def detach(self):
-                return self
-
-            def cpu(self):
-                return self
-
-            def numpy(self):
-                return self.a
-
-        implicit = []
-
-        class ProxyLike:
-            def __init__(self, a):
-                self._t = Tensor(a)
-
-            @property
-            def torch(self):
-                return self._t
-
-            @property
-            def warp(self):
-                return None
-
-            def __getattr__(self, name):
-                implicit.append(name)
-                return getattr(self._t, name)
-
+    def test_to_numpy_asks_a_proxy_array_for_its_tensor(self):
         a = np.arange(6).reshape(2, 3)
-        np.testing.assert_array_equal(P.to_numpy(ProxyLike(a)), a)
-        self.assertTrue(P.is_proxy_array(ProxyLike(a)))
-        self.assertEqual(implicit, [])
-
-
-if __name__ == "__main__":
-    unittest.main()
+        proxy = FakeProxy(a)
+        np.testing.assert_array_equal(P.to_numpy(proxy), a)
+        self.assertTrue(P.is_proxy_array(proxy))
+        self.assertEqual(proxy.forwarded, [])  # Isaac Lab would warn about anything it has to forward

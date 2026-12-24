@@ -1,30 +1,12 @@
 #!/usr/bin/env python3
-"""Convert Isaac Lab camera captures (RGB + instance-id segmentation + id -> class mapping) into a YOLO
-detection dataset: images/{train,val[,test]}, labels/{train,val[,test]} (``cls cx cy w h`` normalised),
-data.yaml and dataset_stats.json.
+"""Convert camera captures with instance segmentation (Isaac Lab) into a YOLO detection dataset.
 
-Input layout (see drone_gcs/dataset.py): ``rgb_<k>.png|jpg|npy`` + ``instance_<k>.npy|png`` [+ ``instance_<k>.json``]
-in one folder, or ``rgb/<k>.*`` + ``instance/<k>.*`` [+ ``instance/<k>.json``], or ``train/``, ``val/`` [and
-``test/``] folders that each hold such a capture (they become the splits). The JSON is the annotator's ``info``
-dict (``idToSemantics`` / ``idToLabels``, optionally ``bboxUnclipped``) or ``{id: class}``; ``--mapping`` gives
-one for all frames.
-
-The search-and-rescue site of drone_lab writes split captures directly (``scripts/gen_yolo_dataset.py``)::
+The layout of a capture is described in drone_gcs/dataset.py. sim/scripts/gen_yolo_dataset.py writes one of the
+search-and-rescue site.
 
     python scripts/seg_to_yolo.py --src ../datasets/drone_sar_yolo/capture \\
         --out ../datasets/drone_sar_yolo/yolo --classes person,vehicle,crate,barrel,pallet,cone,landing_pad \\
         --min-area 100 --min-side 6 --max-truncation 0.6
-
-Saving captures from another Isaac Lab camera (data_types=["rgb", "instance_id_segmentation_fast"] and
-colorize_instance_id_segmentation=False)::
-
-    out = camera.data.output; info = camera.data.info
-    cv2.imwrite(f"cap/rgb_{k:06d}.png", out["rgb"].torch[0].cpu().numpy()[..., ::-1])
-    np.save(f"cap/instance_{k:06d}.npy", out["instance_id_segmentation_fast"].torch[0, ..., 0].cpu().numpy())
-    json.dump(info["instance_id_segmentation_fast"], open(f"cap/instance_{k:06d}.json", "w"))
-
-    python scripts/seg_to_yolo.py --src ../datasets/drone_capture --out ../datasets/drone_yolo \\
-        --classes car,tent,person,tarp --prim-rules "Car=car,Tent=tent,Person=person,Tarp=tarp"
 """
 
 from __future__ import annotations
@@ -37,7 +19,13 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.dataset import ConvertConfig, convert_dataset, parse_prim_rules  # noqa: E402
+from drone_gcs.dataset import ConvertConfig, convert_dataset  # noqa: E402
+
+
+def parse_prim_rules(text: str | None) -> dict[str, str]:
+    """``"Car=car,Tent=tent"`` -> ``{"Car": "car", "Tent": "tent"}``."""
+    pairs = [part.split("=", 1) for part in (text or "").split(",") if "=" in part]
+    return {part.strip(): cls.strip() for part, cls in pairs}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--src", required=True, help="capture directory")
     p.add_argument("--out", required=True, help="output dataset directory")
     p.add_argument("--classes", default=None, help="class names in YOLO id order (default: all, sorted)")
-    p.add_argument("--mapping", default=None, help="global id -> class JSON (when there are no per-frame JSON files)")
+    p.add_argument("--mapping", default=None, help="JSON file with the classes of the ids in all frames")
     p.add_argument("--prim-rules", default=None, help="prim-path substring -> class, e.g. 'Car=car,Tent=tent'")
     p.add_argument("--min-area", type=int, default=20, help="min visible pixels per instance")
     p.add_argument("--min-side", type=int, default=4, help="min box width/height [px]")
@@ -53,14 +41,12 @@ def main(argv: list[str] | None = None) -> int:
         "--max-truncation",
         type=float,
         default=1.0,
-        help="drop border boxes truncated by more than this fraction (default 1.0: label every cut-off object by "
-        "its visible box)",
+        help="drop objects of which more than this share lies outside the image (default 1.0: keep them all)",
     )
     p.add_argument(
         "--no-mask-dropped",
         action="store_true",
-        help="keep the pixels of dropped (tiny / too truncated) objects; by default they are painted with the "
-        "image mean so the detector is not trained to call them background",
+        help="leave dropped objects in the picture instead of painting them over",
     )
     p.add_argument("--val-frac", type=float, default=0.15, help="val share (captures without split folders)")
     p.add_argument("--split-mode", choices=("block", "random"), default="block", help="block: contiguous runs to val")
