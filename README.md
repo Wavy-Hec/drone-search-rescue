@@ -52,6 +52,14 @@ people on the way, comes next.
 The walking robot on one of the test floors, 98 m on foot. Left: what its odometry alone would draw. Middle: the map of
 the SLAM. Right: the real floor.
 
+<p align="center">
+  <img src="indoor/docs/real-robot.png" width="900"
+       alt="Two maps of one floor of an office building. By the odometry alone the walls lie in a tangle and the path runs off. With the SLAM the rooms, the corridors and the path through them are clear">
+</p>
+
+The same SLAM on a [public recording of a real robot](indoor/README.md#2-the-slam-on-a-recording-of-a-real-robot): 45
+minutes and about 500 m through the Intel Research Lab in Seattle.
+
 ## Results
 
 | | |
@@ -60,8 +68,9 @@ the SLAM. Right: the real floor.
 | Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107 |
 | Walking to a person | on the drone's map 160 of 160 walks arrived, to five different people; on ten layouts of the site, with the simulator's own map, 320 of 320 |
 | LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.6 cm off on average; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
+| LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 2 cm apart (median), more than 20 cm in a quarter of the places, 39 cm at most |
 
-All of this is simulation. Nothing has run on a real robot yet.
+Everything else is simulation. None of it has run on a real robot yet.
 
 ## Run it
 

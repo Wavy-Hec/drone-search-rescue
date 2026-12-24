@@ -6,7 +6,7 @@ on it. The parts exist one by one; they are not connected yet.
 | Part | State |
 |---|---|
 | Where to look next: [frontier exploration](indoor_sar/frontier.py) | works |
-| Where am I: [LiDAR SLAM](lidar_slam) in C++, with a ROS 2 node | works; does not close loops yet |
+| Where am I: [LiDAR SLAM](lidar_slam) in C++, with a ROS 2 node | works, also on [a recording of a real robot](#2-the-slam-on-a-recording-of-a-real-robot); does not close loops yet |
 | A building and a laser for the robot in Isaac Lab: [scene](indoor_sar/isaac/scene.py) | works on the physics engine of Isaac Sim; not tried in Isaac Sim itself yet |
 | Through rooms and doors with the laser: [training task](indoor_sar/isaac/navigation.py) | ready to train |
 | All of it together, and people on the map | next |
@@ -38,6 +38,13 @@ indoor/lidar_slam/build/run_log runs/isaac/floor_202.log --trajectory runs/isaac
 python indoor/scripts/evaluate_trajectory.py runs/isaac/floor_202.truth.tum runs/isaac/slam.tum   # how far off it was
 ```
 
+With `--map runs/isaac/slam.pgm` on the second line, this makes the picture above:
+
+```bash
+python indoor/scripts/draw_map.py runs/isaac/floor_202.log runs/isaac/slam.tum runs/isaac/slam.pgm \
+    --truth runs/isaac/floor_202.truth.tum --floor 202 --out runs/isaac/slam.png
+```
+
 The way is planned beforehand on the floor plan, and the robot is steered by its exact position from the simulator. The
 SLAM gets only the laser and the odometry. On floors 200 to 211 (734 m) it was 1.6 cm off on average and never more than
 3.3 cm; the odometry alone was up to 13 m off.
@@ -49,7 +56,38 @@ side. On a real robot that takes a gimbal, or a 3-D LiDAR and the IMU. With the 
 These walks were made on a CPU without Isaac Sim: Isaac Lab can also run PhysX, the physics engine of Isaac Sim, by itself
 (the Python package `ovphysx`). The small changes this needed are not in the repository.
 
-## 2. Training
+## 2. The SLAM on a recording of a real robot
+
+<p align="center">
+  <img src="docs/real-robot.png" width="900"
+       alt="Two maps of one floor of an office building. By the odometry alone the walls lie in a tangle and the path runs off. With the SLAM the rooms, the corridors and the path through them are clear">
+</p>
+
+The recording is a [public one](http://hdl.handle.net/1721.1/62287), not mine: a robot drove for 45 minutes and about 500 m
+through the Intel Research Lab in Seattle. The SLAM ran on it with the settings of the simulated walks and mapped the
+whole floor. By the SLAM the robot ended 4 cm from where it had started; by the odometry alone it would have been 62 m
+away.
+
+There is no ground truth, so I checked 252 moments when the robot was back where it had been before. In half of them the
+old and the new walls are less than 2 cm apart, in a quarter more than 20 cm, and never more than 39 cm. With 2 mm of
+noise on the ranges, in five more runs, the worst was between 25 and 63 cm. That is what closing loops would repair.
+
+A [second recording](http://hdl.handle.net/1721.1/62274), from MIT, fails. The robot leaves the map, which is 60 m wide,
+for 20 seconds, and after that the corridors are drawn twice. With a map of 120 m they are drawn once.
+
+To repeat it, make a folder `logs/` and download `intel.script.gz` into it, in a browser, from the page of the recording:
+
+```bash
+python indoor/scripts/convert_recording.py logs/intel.script.gz logs/intel.log
+indoor/lidar_slam/build/run_log logs/intel.log --trajectory logs/intel.tum --map logs/intel.pgm
+python indoor/scripts/check_returns.py logs/intel.log logs/intel.tum --pairs 1000    # where the robot came back
+python indoor/scripts/draw_map.py logs/intel.log logs/intel.tum logs/intel.pgm --out logs/intel.png
+```
+
+Both recordings are in the public domain (CC0): Dieter Fox, *intel_lab*, and Cyrill Stachniss, *mit-csail-3rd-floor*,
+Radish data sets, DSpace@MIT, 2010.
+
+## 3. Training
 
 The robot learns to walk to a goal in a building it does not know, without bumping into anything. It has no map. It sees
 its laser, its own motion, and where the goal is. It decides how fast to walk and turn; the walking itself is the policy
@@ -70,7 +108,7 @@ knows the floor plan, for comparison.
 The full training has not been run yet. After 20 of the 300 rounds, on a CPU with 512 robots, the policy reached 156 of
 200 goals on those floors. The robot that knows the floor plan reached 198.
 
-## 3. Live in ROS 2
+## 4. Live in ROS 2
 
 The simulator writes into a pipe and ROS 2 reads from it, so the simulator needs no ROS. For Ubuntu 22.04 that is
 `ros-humble-desktop` and `ros-dev-tools`
@@ -142,7 +180,7 @@ python indoor/scripts/evaluate_trajectory.py logs/floor_200.truth.tum logs/slam.
 python indoor/scripts/explore_demo.py --seed 3 --out logs/explore.png   # the picture of the exploration
 ```
 
-In ROS 2, after the `colcon build` of section 3,
+In ROS 2, after the `colcon build` of section 4,
 `ros2 launch lidar_slam demo.launch.py log:=$PWD/logs/floor_200.log rate:=3.0 rviz:=true` plays the drive. To run
 `slam_toolbox` on it, copy its `mapper_params_online_sync.yaml` to `logs/toolbox.yaml`, set `base_frame: base_link` in it,
 and use two terminals:
