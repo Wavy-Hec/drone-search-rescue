@@ -50,6 +50,7 @@ struct Pose {
 struct Scan {
   Point sensor = Point::Zero();  ///< where the laser sits on the robot
   std::vector<Point> hits;       ///< where its rays ended on something
+  std::vector<double> when;      ///< for a laser that turns: when each hit was measured, 0 the first ray, 1 the last
 };
 
 }  // namespace lidar_slam

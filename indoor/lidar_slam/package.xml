@@ -3,8 +3,8 @@
 <package format="3">
   <name>lidar_slam</name>
   <version>0.1.0</version>
-  <description>2-D LiDAR SLAM written from scratch in C++17: an occupancy grid, point-to-line scan matching and a
-    ROS 2 node around them.</description>
+  <description>2-D LiDAR SLAM in C++17, without a SLAM library: motion compensation, point-to-line scan matching, an
+    occupancy grid, and a ROS 2 node around them.</description>
   <maintainer email="89119842+Wavy-Hec@users.noreply.github.com">Wavy-Hec</maintainer>
   <license>MIT</license>
 

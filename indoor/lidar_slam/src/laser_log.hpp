@@ -1,6 +1,7 @@
 // Reads the laser logs of indoor/scripts/make_lidar_log.py, and writes trajectories.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -45,6 +46,29 @@ class LaserLog {
     record.odometry = {row[1], row[2], row[3]};
     record.ranges.assign(row.begin() + 4, row.end());
     return true;
+  }
+
+  /// The hits of a scan, with their times from 0, the first ray, to 1, the last.
+  Scan scan_of(const Record& record) const {
+    Scan scan;
+    scan.sensor = sensor;
+    for (std::size_t i = 0; i < record.ranges.size(); ++i) {
+      const double range = record.ranges[i], angle = angle_min + static_cast<double>(i) * angle_step;
+      if (!(range >= range_min && range <= range_max)) continue;  // also drops inf and NaN
+      scan.hits.push_back(sensor + range * Point(std::cos(angle), std::sin(angle)));
+      scan.when.push_back(static_cast<double>(i) / std::max(1.0, static_cast<double>(record.ranges.size()) - 1.0));
+    }
+    return scan;
+  }
+
+  /// The odometry at the last ray of a scan: on the way to where the robot was at the next scan.
+  Pose odometry_after(const Record& record, const Record& next) const {
+    const double turn = time_step * (static_cast<double>(record.ranges.size()) - 1.0);
+    const double until_next = next.time - record.time;
+    if (!(turn > 0.0 && until_next > 0.0)) return record.odometry;  // a snapshot, or a clock that was set back
+    const double share = std::min(1.0, turn / until_next);          // the next scan cannot begin before this one ends
+    const Pose motion = record.odometry.inverse() * next.odometry;
+    return record.odometry * Pose{share * motion.x, share * motion.y, share * motion.yaw};
   }
 
   double angle_min = 0.0, angle_step = 0.0, range_min = 0.0, range_max = 0.0;

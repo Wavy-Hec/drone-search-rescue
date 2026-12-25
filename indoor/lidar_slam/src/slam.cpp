@@ -13,6 +13,7 @@ Slam::Slam(const SlamConfig& config) : config_(config) {
 
 Pose Slam::process(const Scan& scan, const Pose& odometry) {
   ++scans_;
+  misfit_ = std::numeric_limits<double>::quiet_NaN();
   if (map_) {
     predict(odometry);
   } else {
@@ -31,6 +32,7 @@ Pose Slam::process(const Scan& scan, const Pose& odometry) {
   }
 
   const MatchResult result = match(*map_, scan.hits, pose_, covariance_, config_.matcher);
+  misfit_ = result.misfit;
   if (result.verdict == MatchResult::Verdict::kRefused) {
     ++refused_;
     return pose_;

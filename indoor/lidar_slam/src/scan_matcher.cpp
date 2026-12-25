@@ -58,6 +58,7 @@ System linearise(NearbyWalls& walls, const std::vector<Point>& points, const Pos
 struct Agreement {
   std::size_t near = 0;
   std::size_t against = 0;
+  double squares = 0.0;  ///< of the distances of both to the walls, a point away from walls counted as `near_enough`
 };
 
 Agreement compare(const OccupancyGrid& map, NearbyWalls& walls, const std::vector<Point>& points, const Pose& pose,
@@ -69,8 +70,12 @@ Agreement compare(const OccupancyGrid& map, NearbyWalls& walls, const std::vecto
     const Cell c = map.cell_at(p);
     if (wall != nullptr && (p - wall->at).norm() < near_enough) {
       ++count.near;
+      const Point gap = p - wall->at;
+      const double distance = wall->kind == WallSpot::Kind::kLine ? wall->normal.dot(gap) : gap.norm();
+      count.squares += distance * distance;
     } else if (map.contains(c) && map.known(c)) {
       ++count.against;
+      count.squares += near_enough * near_enough;
     }
   }
   return count;
@@ -97,12 +102,13 @@ MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, co
   }
 
   // believe the new pose only if the scan really lies on the walls there
-  const auto [near, against] = compare(map, walls, points, pose, config.kernel);
+  const auto [near, against, squares] = compare(map, walls, points, pose, config.kernel);
   if (near + against < config.min_points) {
     result.verdict = MatchResult::Verdict::kNewGround;
     return result;
   }
   result.overlap = static_cast<double>(near) / static_cast<double>(near + against);
+  result.misfit = std::sqrt(squares / static_cast<double>(near + against));
   if (near < config.min_points || result.overlap < config.min_overlap) return result;
   result.verdict = MatchResult::Verdict::kFits;
   result.pose = pose;

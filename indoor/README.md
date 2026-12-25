@@ -154,8 +154,10 @@ simple 2-D simulator it mapped all of it; there it knew its exact position, and 
 
 For every scan it
 
-1. moves its position by what the odometry says ([`slam.cpp`](lidar_slam/src/slam.cpp)),
-2. corrects it so that the scan lies on the walls of the map: point-to-line ICP, with the odometry deciding where the
+1. takes the robot's own motion out of the scan, because the laser turns while the robot moves on
+   ([`deskew.cpp`](lidar_slam/src/deskew.cpp)),
+2. moves its position by what the odometry says ([`slam.cpp`](lidar_slam/src/slam.cpp)),
+3. corrects it so that the scan lies on the walls of the map: point-to-line ICP, with the odometry deciding where the
    walls say nothing, as along a corridor ([`scan_matcher.cpp`](lidar_slam/src/scan_matcher.cpp)).
 
 After every 20 cm or 10° it also draws the scan on the map, a log-odds occupancy grid
@@ -178,9 +180,20 @@ The averages are root mean squares over a walk. The settings of `lidar_slam` wer
 was not tuned. The simulated laser is a good one (1.5 cm noise). With the noise of a cheap one (1 cm plus 1 % of the
 distance) `lidar_slam` was 11 cm off, on 12 drives in the 2-D simulator below.
 
-It cannot do three things yet: close loops, find itself again after being carried away, and correct a scan for the
-robot's own motion while the laser turns. On 12 drives in the 2-D simulator below it was 2.8 cm off with a laser that
-measures all rays at once, and 21 cm with one that needs 0.1 s for a turn (`make_lidar_log.py --turning`).
+The laser of these walks measures all rays at once. A real one needs about 0.1 s for a turn. On 12 drives in the 2-D
+simulator below, with such a laser (`make_lidar_log.py --turning`), `lidar_slam` was 3.5 cm off, and 21 cm without
+step 1. With a laser that measures all rays at once it was 2.8 cm.
+
+Some drivers list the rays the wrong way round and do not say so; `rplidar_ros` does. With such a laser
+(`--turning backwards`) step 1 would do harm: 1.6 m instead of 20 cm. So at first two SLAMs run side by side, one for
+each order, until the robot turns and the scans of one of them do not fit its map
+([`turning_laser_slam.cpp`](lidar_slam/src/turning_laser_slam.cpp)). That gives 3.5 cm, too.
+
+The ROS 2 node also notices drivers that stamp a scan when it is complete, not at its first ray, as `ldlidar_stl_ros2`
+does, and it does not believe times that cannot be. This was tested with simulated scans that look like those of these
+drivers, not yet with a real laser.
+
+It cannot do two things yet: close loops, and find itself again after being carried away.
 
 ## Without Isaac Lab
 

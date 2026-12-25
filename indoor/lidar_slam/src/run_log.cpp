@@ -17,26 +17,13 @@
 #include <vector>
 
 #include "laser_log.hpp"
-#include "lidar_slam/slam.hpp"
+#include "lidar_slam/turning_laser_slam.hpp"
 
 namespace {
 
 using lidar_slam::LaserLog;
-using lidar_slam::Point;
 using lidar_slam::Pose;
-using lidar_slam::Scan;
 using lidar_slam::TrajectoryFile;
-
-Scan scan_of(const LaserLog& log, const std::vector<double>& ranges) {
-  Scan scan;
-  scan.sensor = log.sensor;
-  for (std::size_t i = 0; i < ranges.size(); ++i) {
-    if (!(ranges[i] >= log.range_min && ranges[i] <= log.range_max)) continue;  // also drops inf and NaN
-    const double angle = log.angle_min + static_cast<double>(i) * log.angle_step;
-    scan.hits.push_back(log.sensor + ranges[i] * Point(std::cos(angle), std::sin(angle)));
-  }
-  return scan;
-}
 
 /// The grey of a cell in the image of the map: walls black, free ground white, unknown in between.
 char grey_of(std::int8_t cell) {
@@ -67,34 +54,44 @@ void run(const std::string& log_path, const std::string& trajectory_path, const 
          const std::string& movie_folder) {
   LaserLog log(log_path);
   TrajectoryFile trajectory(trajectory_path);
-  lidar_slam::Slam slam;
-  LaserLog::Record record;
+  lidar_slam::TurningLaserSlam slam;
+  LaserLog::Record record, next;
   std::vector<double> milliseconds;
   constexpr double kMovieStep = 3.6;  // from picture to picture [m]; turning by 1 rad counts as 0.3 m
   double until_picture = 0.0;
   Pose last;
-  while (log.next(record)) {
-    const Scan scan = scan_of(log, record.ranges);
+  bool more = log.next(record);
+  while (more) {
+    more = log.next(next);
+    if (!more && log.time_step > 0.0) break;  // how the robot moved during the last scan is not in the log
+    const Pose odometry_after = more ? log.odometry_after(record, next) : record.odometry;
+    const lidar_slam::Scan scan = log.scan_of(record);
     const auto start = std::chrono::steady_clock::now();
-    const Pose pose = slam.process(scan, record.odometry);
+    const Pose pose = slam.process(scan, record.odometry, odometry_after);
     milliseconds.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     trajectory.add(record.time, pose);
 
     const Pose moved = last.inverse() * pose;
     until_picture -= std::hypot(moved.x, moved.y) + 0.3 * std::abs(moved.yaw);
     last = pose;
-    if (!movie_folder.empty() && until_picture <= 0.0 && slam.map()) {
-      write_pgm(*slam.map(), numbered(movie_folder, slam.scans() - 1));
+    if (!movie_folder.empty() && until_picture <= 0.0 && slam.best().map()) {
+      write_pgm(*slam.best().map(), numbered(movie_folder, slam.best().scans() - 1));
       until_picture = kMovieStep;
     }
+    std::swap(record, next);
   }
   if (milliseconds.empty()) throw std::runtime_error(log_path + ": no scans");
-  if (!map_path.empty()) write_pgm(*slam.map(), map_path);
+  const lidar_slam::Slam& best = slam.best();
+  if (!map_path.empty()) {
+    if (!best.map()) throw std::runtime_error(log_path + ": no scan to begin a map with");
+    write_pgm(*best.map(), map_path);
+  }
 
   std::sort(milliseconds.begin(), milliseconds.end());
-  std::cout << slam.scans() << " scans, " << slam.keyframes() << " drawn, " << slam.refused() << " refused; "
+  std::cout << best.scans() << " scans, " << best.keyframes() << " drawn, " << best.refused() << " refused; "
             << milliseconds[milliseconds.size() / 2] << " ms per scan (median), "
-            << milliseconds[milliseconds.size() * 99 / 100] << " ms (99 %)\n";
+            << milliseconds[milliseconds.size() * 99 / 100] << " ms (99 %)"
+            << (slam.backwards() ? "; the rays are listed backwards" : "") << "\n";
 }
 
 }  // namespace

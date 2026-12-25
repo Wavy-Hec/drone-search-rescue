@@ -2,6 +2,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <limits>
 #include <optional>
 
 #include "lidar_slam/geometry.hpp"
@@ -34,9 +35,10 @@ struct SlamConfig {
 ///
 /// The map frame is the odometry frame at the start.
 ///
-/// It cannot do three things. It does not close loops, so an error made on the way round a long one stays in the map. A
-/// robot that was carried away does not find itself again. And a scan is taken for a snapshot, although a real laser
-/// turns while the robot drives.
+/// A scan has to be a snapshot. For a real laser, which turns while the robot moves on, there is TurningLaserSlam.
+///
+/// It cannot do two things. It does not close loops, so an error made on the way round a long one stays in the map. And
+/// a robot that was carried away does not find itself again.
 class Slam {
  public:
   /// Throws std::invalid_argument for settings no map can be made with.
@@ -47,6 +49,7 @@ class Slam {
 
   const Pose& pose() const { return pose_; }
   const Eigen::Matrix3d& covariance() const { return covariance_; }  ///< see MatchResult::covariance
+  double misfit() const { return misfit_; }                          ///< of the last scan, see MatchResult::misfit
   /// Empty until the first scan that shows something.
   const std::optional<OccupancyGrid>& map() const { return map_; }
 
@@ -65,6 +68,7 @@ class Slam {
   Pose last_odometry_;
   Pose last_drawn_;
   std::size_t scans_ = 0, keyframes_ = 0, refused_ = 0;
+  double misfit_ = std::numeric_limits<double>::quiet_NaN();
 };
 
 }  // namespace lidar_slam

@@ -87,16 +87,18 @@ def test_the_log_holds_what_the_robot_measured(tmp_path):
     np.testing.assert_allclose(np.cos(tum[:, 3] - truth[:, 2]), 1.0, atol=1e-9)
 
 
-def test_every_ray_of_a_turning_laser_starts_where_the_robot_is_by_then(tmp_path):
+@pytest.mark.parametrize("backwards", [False, True])
+def test_every_ray_of_a_turning_laser_starts_where_the_robot_is_by_then(tmp_path, backwards):
     truth = np.array([[1.0, 1.0, 3.1], [1.05, 1.02, -3.083]])  # one step of 0.1 s; the heading passes 180 degrees
     with DriveLog(tmp_path / "turning", 4, sensor=maker.SENSOR, time_step=0.025, range_noise=0.0) as log:
-        maker.record(log, room(), truth)
+        maker.record(log, room(), truth, backwards)
     lines = (tmp_path / "turning.log").read_text().splitlines()
     head, first, last = (np.array(line.split(), float) for line in lines)
     assert head[6] == 0.025
-    np.testing.assert_allclose(first[1:4], truth[0], atol=1e-6)  # the odometry is that of the first ray
+    np.testing.assert_allclose(first[1:4], truth[0], atol=1e-6)  # the odometry is that of the ray measured first
     for k in range(4):
-        x, y, yaw = 1.0 + 0.05 * k / 4, 1.0 + 0.02 * k / 4, 3.1 + 0.1 * k / 4
+        way = (3 - k if backwards else k) / 4  # the share of the step the robot has gone when ray k is measured
+        x, y, yaw = 1.0 + 0.05 * way, 1.0 + 0.02 * way, 3.1 + 0.1 * way
         sensor = x + maker.SENSOR[0] * math.cos(yaw), y + maker.SENSOR[0] * math.sin(yaw)
         assert first[4 + k] == pytest.approx(to_the_wall(*sensor, yaw + head[0] + k * head[1]), abs=2e-4)
         sensor = 1.05 + maker.SENSOR[0] * math.cos(-3.083), 1.02 + maker.SENSOR[0] * math.sin(-3.083)
@@ -105,17 +107,19 @@ def test_every_ray_of_a_turning_laser_starts_where_the_robot_is_by_then(tmp_path
 
 def test_the_option_turning_only_changes_the_later_rays(tmp_path, monkeypatch):
     logs = []
-    for option in ([], ["--turning"]):
+    for option in ([], ["--turning"], ["--turning", "backwards"]):
         command = ["make_lidar_log.py", "--seed", "203", "--out", str(tmp_path), "--range-noise", "0", *option]
         monkeypatch.setattr(sys, "argv", command)
         maker.main()
         head, *rows = (tmp_path / "floor_203.log").read_text().splitlines()
         logs.append((float(head.split()[6]), np.array([row.split() for row in rows], float)))
-    (at_once, a), (turning, b) = logs
+    (at_once, a), (turning, b), (_, c) = logs
     assert at_once == 0.0
     assert maker.RAYS * turning == pytest.approx(maker.DT, rel=1e-5)
     np.testing.assert_array_equal(a[:, :5], b[:, :5])  # time, odometry and the first ray
-    assert not np.array_equal(a[:, 5:], b[:, 5:])
+    np.testing.assert_array_equal(a[:, [0, 1, 2, 3, -1]], c[:, [0, 1, 2, 3, -1]])  # and the last one
+    for turned in (b, c):
+        assert not np.array_equal(a[:, 5:-1], turned[:, 5:-1])
 
 
 def test_a_log_can_be_read_while_it_is_written(tmp_path):

@@ -39,6 +39,7 @@ TEST(ScanMatcher, FindsThePoseWhenTheOdometryIsOff) {
     EXPECT_LT(std::hypot(r.pose.x - truth.x, r.pose.y - truth.y), 0.03);  // a fraction of a 5 cm cell
     EXPECT_LT(std::abs(wrap_angle(r.pose.yaw - truth.yaw)), 0.01);
     EXPECT_GT(r.overlap, 0.9);
+    EXPECT_LT(r.misfit, 0.03);
   }
 }
 
@@ -73,6 +74,7 @@ TEST(ScanMatcher, RefusesAScanThatDoesNotFitTheMap) {
   // the scan of a narrow cell, taken where the map shows an open room
   const MatchResult r = match(map, look(box(-0.8, -0.7, 0.9, 0.6), {0, 0, 0}).hits, guess, uncertainty(0.05, 0.05));
   EXPECT_EQ(r.verdict, Verdict::kRefused);
+  EXPECT_GT(r.misfit, 0.06);     // most points are farther from a wall than the kernel, 0.1 m
   EXPECT_EQ(r.pose.x, guess.x);  // the prediction, untouched
   EXPECT_EQ(r.pose.yaw, guess.yaw);
 }
@@ -83,6 +85,7 @@ TEST(ScanMatcher, HasNothingToCompareWithOnNewGround) {
   const Pose far{15.0, 0.0, 0.0};  // the same scan, where the map is still empty
   const MatchResult r = match(map, look(room, {}).hits, far, uncertainty(0.05, 0.05));
   EXPECT_EQ(r.verdict, Verdict::kNewGround);
+  EXPECT_TRUE(std::isnan(r.misfit));
   EXPECT_EQ(r.pose.x, far.x);  // the prediction, untouched
 }
 

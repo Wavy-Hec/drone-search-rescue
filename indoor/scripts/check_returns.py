@@ -134,8 +134,10 @@ def main() -> None:
     parser.add_argument("--pairs", type=int, default=300, help="returns to try")
     args = parser.parse_args()
     with open(args.log) as file:
-        first, step = map(float, file.readline().split()[:2])
+        first, step, *_, time_step = map(float, file.readline().split())
         rows = np.loadtxt(file)
+    if time_step > 0:
+        rows = rows[:-1]  # run_log leaves out the last scan of a laser that turns
     trajectory = read_tum(args.trajectory)
     if len(rows) != len(trajectory):
         parser.error(f"{len(rows)} scans, but {len(trajectory)} poses")

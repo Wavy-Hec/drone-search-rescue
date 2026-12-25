@@ -80,7 +80,8 @@ class LogPlayer : public rclcpp::Node {
       if (scans > 0) note(sent);  // with what the SLAM knows by the time it gets the next scan
       publish_clock(now.time);
       broadcaster_.sendTransform(transform(stamp(now.time), "odom", "base_link", now.odometry));
-      sent = log_.time_step > 0.0 ? before : now;  // a laser that turns has a scan complete when the next one begins
+      // A laser that turns has a scan complete when the next one begins. So the last one in the log is not played.
+      sent = log_.time_step > 0.0 ? before : now;
       if (!sent.ranges.empty()) {
         publish_scan(sent);
         ++scans;

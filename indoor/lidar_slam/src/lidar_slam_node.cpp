@@ -12,6 +12,7 @@
 #include <rclcpp_components/register_node_macro.hpp>
 #include <stdexcept>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <utility>
 
 namespace lidar_slam {
 namespace {
@@ -24,6 +25,12 @@ geometry_msgs::msg::Quaternion to_quaternion(double yaw) {
   tf2::Quaternion q;
   q.setRPY(0.0, 0.0, yaw);
   return tf2::toMsg(q);
+}
+
+/// How long after the first ray of the list the last one was measured [s]: 0 for a laser that measures all at once.
+double turn_of(const sensor_msgs::msg::LaserScan& scan) {
+  if (scan.ranges.empty() || !std::isfinite(scan.time_increment)) return 0.0;
+  return static_cast<double>(scan.time_increment) * static_cast<double>(scan.ranges.size() - 1);
 }
 
 /// The hits of a scan in the robot's frame. It takes the whole transform of the laser, not only its yaw, because a
@@ -40,6 +47,7 @@ Scan to_scan(const sensor_msgs::msg::LaserScan& message, const tf2::Transform& m
     if (!std::isfinite(angle)) continue;
     const tf2::Vector3 p = mount * tf2::Vector3(range * std::cos(angle), range * std::sin(angle), 0.0);
     scan.hits.emplace_back(p.x(), p.y());
+    scan.when.push_back(static_cast<double>(i) / std::max(1.0, static_cast<double>(message.ranges.size()) - 1.0));
   }
   return scan;
 }
@@ -72,7 +80,7 @@ LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node(
   config_.odometry_error = number("odometry_error", config_.odometry_error);
   config_.odometry_error_yaw = number("odometry_error_yaw", config_.odometry_error_yaw);
   config_.matcher.min_overlap = number("min_overlap", config_.matcher.min_overlap);
-  slam_ = std::make_unique<Slam>(config_);
+  slam_ = std::make_unique<TurningLaserSlam>(config_);
 
   // latched: a node that starts later still gets the last map
   map_publisher_ = create_publisher<nav_msgs::msg::OccupancyGrid>("map", rclcpp::QoS(1).reliable().transient_local());
@@ -89,11 +97,11 @@ LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node(
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(this);
 
   // a scan often arrives before the odometry of the same moment: the filter holds it back until tf has both
-  scans_.subscribe(this, "scan", rclcpp::SensorDataQoS().get_rmw_qos_profile());
-  scans_with_odometry_ = std::make_unique<tf2_ros::MessageFilter<sensor_msgs::msg::LaserScan>>(
-      scans_, *tf_, odom_frame_, 20, get_node_logging_interface(), get_node_clock_interface(),
-      std::chrono::milliseconds(500));
-  scans_with_odometry_->registerCallback(&LidarSlamNode::on_scan, this);
+  waiting_scans_ = std::make_unique<tf2_ros::MessageFilter<sensor_msgs::msg::LaserScan>>(
+      *tf_, odom_frame_, 20, get_node_logging_interface(), get_node_clock_interface(), std::chrono::milliseconds(500));
+  waiting_scans_->registerCallback(&LidarSlamNode::on_scan_with_odometry, this);
+  scans_ = create_subscription<sensor_msgs::msg::LaserScan>(
+      "scan", rclcpp::SensorDataQoS(), [this](const sensor_msgs::msg::LaserScan& scan) { on_scan(scan); });
 }
 
 bool LidarSlamNode::in_order(const rclcpp::Time& stamp) {
@@ -101,38 +109,82 @@ bool LidarSlamNode::in_order(const rclcpp::Time& stamp) {
     // the filter can let waiting scans through in the wrong order: the robot has moved on, leave the older ones out
     if (*last_scan_ - stamp < rclcpp::Duration::from_seconds(1.0)) return false;
     RCLCPP_WARN(get_logger(), "the clock jumped back: starting a new map");  // a recording that is played again
-    slam_ = std::make_unique<Slam>(config_);
+    slam_ = std::make_unique<TurningLaserSlam>(config_);
     published_keyframes_ = 0;
   }
   last_scan_ = stamp;
   return true;
 }
 
-void LidarSlamNode::on_scan(const sensor_msgs::msg::LaserScan::ConstSharedPtr& message) {
-  const auto stamp = tf2_ros::fromMsg(message->header.stamp);
-  Pose odometry;
+void LidarSlamNode::on_scan(const sensor_msgs::msg::LaserScan& message) {
+  const auto scan = std::make_shared<sensor_msgs::msg::LaserScan>(message);
+  const rclcpp::Time stamp(message.header.stamp);
+  const auto before = std::exchange(last_received_, stamp);
+
+  // Some drivers get time_increment wrong, now and then or always. But a scan cannot take much longer than the time
+  // until the next one. The very first scan cannot be checked like that, so it is left out.
+  if (!before && turn_of(message) != 0.0) return;
+  const double period = before ? (stamp - *before).seconds() : 0.0;
+  if (period > 0.0 && std::abs(turn_of(message)) > 1.5 * period) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                         "by its time_increment the laser needs %.2f s for a scan, but this one came %.2f s after the "
+                         "last: not correcting it for the motion of the robot",
+                         turn_of(message), period);
+    scan->time_increment = 0.0F;
+  }
+  const double turn = turn_of(*scan);
+
+  // The stamp should be that of the first ray. But no scan arrives before its last ray was measured. If they seem to,
+  // the driver stamps them when they are complete. The clock of a simulation is too coarse to tell.
+  if (turn > 0.0 && !get_clock()->ros_time_is_active()) {
+    const bool at_the_end = std::abs((now() - stamp).seconds()) < 0.5 * turn;
+    stamped_at_the_end_ = std::clamp(stamped_at_the_end_ + (at_the_end ? 1 : -1), -10, 10);
+  }
+  if (stamped_at_the_end_ > 0) {
+    RCLCPP_INFO_ONCE(get_logger(), "the driver of the laser stamps the scans at their end: taking that into account");
+  } else {
+    // the filter waits for the odometry at the stamp, but it is needed until the last ray: so stamp the scan with that
+    scan->header.stamp = stamp + rclcpp::Duration::from_seconds(std::max(0.0, turn));
+  }
+  waiting_scans_->add(scan);
+}
+
+void LidarSlamNode::on_scan_with_odometry(const sensor_msgs::msg::LaserScan::ConstSharedPtr& message) {
+  const double turn = turn_of(*message);
+  const rclcpp::Time complete(message->header.stamp);  // on_scan() saw to that
+  const rclcpp::Time first_ray = complete - rclcpp::Duration::from_seconds(std::max(0.0, turn));
+  const auto odometry_at = [&](const rclcpp::Time& time) {
+    return to_pose(tf_->lookupTransform(odom_frame_, base_frame_, tf2_ros::fromRclcpp(time)).transform);
+  };
+  Pose odometry, odometry_after;
   tf2::Transform mount;
   try {
-    odometry = to_pose(tf_->lookupTransform(odom_frame_, base_frame_, stamp).transform);
-    tf2::fromMsg(tf_->lookupTransform(base_frame_, message->header.frame_id, stamp).transform, mount);
+    odometry = odometry_at(first_ray);
+    odometry_after = odometry_at(first_ray + rclcpp::Duration::from_seconds(turn));
+    const auto time = tf2_ros::fromRclcpp(first_ray);
+    tf2::fromMsg(tf_->lookupTransform(base_frame_, message->header.frame_id, time).transform, mount);
   } catch (const tf2::TransformException& e) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "scan skipped: %s", e.what());
     return;
   }
-  if (!in_order(message->header.stamp)) return;
+  if (!in_order(first_ray)) return;
 
   const Scan scan = to_scan(*message, mount, max_range_);
-  const std::size_t refused = slam_->refused();
-  const Pose pose = slam_->process(scan, odometry);
-  if (slam_->refused() > refused) {
+  const std::size_t refused = slam_->best().refused();
+  const Pose pose = slam_->process(scan, odometry, odometry_after);
+  if (slam_->best().refused() > refused) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                          "going by the odometry: the scan has too few points (%zu) or does not fit the map; "
                          "%zu of %zu scans left out so far",
-                         scan.hits.size(), slam_->refused(), slam_->scans());
+                         scan.hits.size(), slam_->best().refused(), slam_->best().scans());
   }
 
-  publish_correction(message->header.stamp, pose, odometry);
-  publish_pose(message->header.stamp, pose);
+  if (slam_->backwards()) {
+    RCLCPP_INFO_ONCE(get_logger(), "the driver of the laser lists the rays backwards: taking that into account");
+  }
+
+  publish_correction(complete, pose, odometry);
+  publish_pose(first_ray, pose);
   if (published_keyframes_ == 0) publish_map();  // the first map at once, the others when the timer says so
 }
 
@@ -158,15 +210,16 @@ void LidarSlamNode::publish_pose(const rclcpp::Time& stamp, const Pose& pose) {
   // ROS orders the 6 x 6 covariance x, y, z, roll, pitch, yaw
   constexpr std::size_t kRow[] = {0, 1, 5};
   for (int r = 0; r < 3; ++r) {
-    for (int c = 0; c < 3; ++c) message.pose.covariance[6 * kRow[r] + kRow[c]] = slam_->covariance()(r, c);
+    for (int c = 0; c < 3; ++c) message.pose.covariance[6 * kRow[r] + kRow[c]] = slam_->best().covariance()(r, c);
   }
   pose_publisher_->publish(message);
 }
 
 void LidarSlamNode::publish_map() {
-  if (!slam_->map() || slam_->keyframes() == published_keyframes_) return;  // nothing new on it
-  published_keyframes_ = slam_->keyframes();
-  const OccupancyGrid& map = *slam_->map();
+  const Slam& slam = slam_->best();
+  if (!slam.map() || slam.keyframes() == published_keyframes_) return;  // nothing new on it
+  published_keyframes_ = slam.keyframes();
+  const OccupancyGrid& map = *slam.map();
   auto message = std::make_unique<nav_msgs::msg::OccupancyGrid>();
   message->header.stamp = now();
   message->header.frame_id = map_frame_;

@@ -5,8 +5,9 @@
 
 The robot explores a random damaged floor. Then it drives the same way again with limited speed and turn rate, a noisy
 laser and an odometry that drifts. A real laser needs 0.1 to 0.2 s for one turn, and the robot drives on while it turns.
-That is what ``--turning`` does, with 0.1 s; without it every scan is taken in one moment. Writes ``floor_100.log`` and
-``floor_100.truth.tum``, see ``indoor_sar/lidar_log.py``.
+That is what ``--turning`` does, with 0.1 s; without it every scan is taken in one moment. ``--turning backwards`` is a
+laser that measures the last ray of the list first, as the driver ``rplidar_ros`` writes its scans. Writes
+``floor_100.log`` and ``floor_100.truth.tum``, see ``indoor_sar/lidar_log.py``.
 """
 
 from __future__ import annotations
@@ -51,9 +52,11 @@ def drive(path: np.ndarray) -> np.ndarray:
     return np.array(poses)
 
 
-def record(log: DriveLog, occupied: np.ndarray, truth: np.ndarray) -> None:
+def record(log: DriveLog, occupied: np.ndarray, truth: np.ndarray, backwards: bool = False) -> None:
     """Take a scan at each of the poses ``truth``. While a turning laser takes one, the robot drives on to the next."""
     share = np.arange(len(log.angles)) * log.time_step / DT  # of the way to the next pose, when each ray is measured
+    if backwards:
+        share = share[::-1]
     for i, pose in enumerate(truth):
         step = truth[min(i + 1, len(truth) - 1)] - pose
         step[2] = wrap_angle(step[2])
@@ -70,7 +73,13 @@ def main() -> None:
     parser.add_argument("--range-noise", type=float, default=0.015, help="of the laser, standard deviation [m]")
     parser.add_argument("--range-noise-share", type=float, default=0.0, help="and this share of the range on top")
     parser.add_argument("--drift", type=float, default=1.0, help="scale of the odometry's drift; 0: none")
-    parser.add_argument("--turning", action="store_true", help="the laser turns while the robot drives")
+    parser.add_argument(
+        "--turning",
+        nargs="?",
+        const="forwards",
+        choices=("forwards", "backwards"),
+        help="the laser turns while the robot drives, and measures the first ray of the list first, or the last one",
+    )
     args = parser.parse_args()
 
     occupied, start = make_floor(args.seed, resolution=RESOLUTION)
@@ -90,7 +99,7 @@ def main() -> None:
         drift=args.drift,
         seed=args.seed,
     ) as log:
-        record(log, occupied, truth)
+        record(log, occupied, truth, args.turning == "backwards")
     length = float(np.hypot(*np.diff(truth[:, :2], axis=0).T).sum())
     drift = float(np.hypot(*(log.odometry[:2] - truth[-1, :2])))
     print(f"{name}.log: {len(truth)} scans, {length:.0f} m driven, odometry {drift:.2f} m off at the end")

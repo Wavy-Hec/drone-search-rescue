@@ -7,6 +7,7 @@
 #include <tf2_ros/transform_listener.h>
 
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <rosgraph_msgs/msg/clock.hpp>
@@ -63,10 +64,20 @@ class Robot : public rclcpp::Node {
 
   void step(const Pose& motion) {
     time += rclcpp::Duration(100ms);
-    truth = truth * motion;
-    odometry = odometry * Pose{1.05 * motion.x, motion.y, motion.yaw + 0.003};
+    move(motion);
     send(time);
   }
+
+  /// The scan of a laser that needs 0.1 s for a turn, while the robot goes through `motion`. The odometry comes later.
+  sensor_msgs::msg::LaserScan turn(const Pose& motion) {
+    sensor_msgs::msg::LaserScan scan = seen(time, laser_.inverse() * motion * laser_);  // the motion of the laser
+    scan.time_increment = 0.1F / 360.0F;
+    time += rclcpp::Duration(100ms);
+    move(motion);
+    return scan;
+  }
+  void publish(const sensor_msgs::msg::LaserScan& scan) { scans_->publish(scan); }
+  void publish_odometry() { broadcaster_.sendTransform(transform(time, "odom", "base_link", odometry)); }
 
   /// Set the clock of the nodes that go by /clock.
   void tick() {
@@ -76,21 +87,7 @@ class Robot : public rclcpp::Node {
   }
 
   void send(const rclcpp::Time& stamp) {
-    const Scan seen = look(two_rooms(), truth * laser_);  // from where the laser is
-    sensor_msgs::msg::LaserScan scan;
-    scan.header.stamp = stamp;
-    scan.header.frame_id = "laser";
-    scan.angle_min = 0.0F;
-    scan.angle_increment = static_cast<float>(M_PI / 180.0);
-    scan.range_min = 0.05F;
-    scan.range_max = 8.0F;
-    scan.ranges.assign(360, std::numeric_limits<float>::infinity());
-    for (const Point& p : seen.hits) {
-      const long degree = std::lround(std::atan2(p.y(), p.x()) * 180.0 / M_PI);
-      scan.ranges[static_cast<std::size_t>(((upside_down_ ? -degree : degree) + 360) % 360)] =
-          static_cast<float>(p.norm());
-    }
-    scans_->publish(scan);  // before its odometry, as on a real robot: the node has to wait for it
+    publish(seen(stamp));  // before its odometry, as on a real robot: the node has to wait for it
     std::this_thread::sleep_for(2ms);
     broadcaster_.sendTransform(transform(stamp, "odom", "base_link", odometry));
   }
@@ -121,11 +118,35 @@ class Robot : public rclcpp::Node {
 
   rclcpp::Time time{100, 0, RCL_ROS_TIME};
   Pose truth, odometry;
+  bool lists_backwards = false;  ///< the last ray of the list is measured first
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr map;
   geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr pose;
   int poses = 0;
 
  private:
+  void move(const Pose& motion) {
+    truth = truth * motion;
+    odometry = odometry * Pose{1.05 * motion.x, motion.y, motion.yaw + 0.003};
+  }
+
+  /// What the laser sees from where it is, going through `motion` while it turns.
+  sensor_msgs::msg::LaserScan seen(const rclcpp::Time& stamp, const Pose& motion = {}) const {
+    sensor_msgs::msg::LaserScan scan;
+    scan.header.stamp = stamp;
+    scan.header.frame_id = "laser";
+    scan.angle_min = 0.0F;
+    scan.angle_increment = static_cast<float>(M_PI / 180.0);
+    scan.range_min = 0.05F;
+    scan.range_max = 8.0F;
+    scan.ranges.assign(360, std::numeric_limits<float>::infinity());
+    for (const Point& p : look(two_rooms(), truth * laser_, 8.0, 0.0, nullptr, motion, lists_backwards).hits) {
+      const long degree = std::lround(std::atan2(p.y(), p.x()) * 180.0 / M_PI);
+      scan.ranges[static_cast<std::size_t>(((upside_down_ ? -degree : degree) + 360) % 360)] =
+          static_cast<float>(p.norm());
+    }
+    return scan;
+  }
+
   Pose laser_;
   bool upside_down_ = false;
   tf2_ros::Buffer tf_;
@@ -153,6 +174,7 @@ class LidarSlamNodeTest : public ::testing::Test {
     executor_.add_node(slam_);
     executor_.add_node(robot_);
     robot_->mount_laser({0.2, 0.1, M_PI / 2.0}, upside_down);
+    robot_->publish_odometry();
   }
 
   template <typename Condition>
@@ -175,12 +197,38 @@ class LidarSlamNodeTest : public ::testing::Test {
     }
   }
 
+  /// How a robot moves during scan number i: it stands for a moment, then it swings to and fro.
+  static Pose motion(int i) { return i < 5 ? Pose{} : Pose{0.03, 0.0, i % 40 < 20 ? 0.1 : -0.1}; }
+
+  /// One scan of a laser that turns, after a `change`. The node sees it before the odometry of its last ray is there.
+  void turn(int i, const std::function<void(sensor_msgs::msg::LaserScan&)>& change = {}) {
+    sensor_msgs::msg::LaserScan scan = robot_->turn(motion(i));
+    if (change) change(scan);
+    robot_->publish(scan);
+    wait_for([] { return false; }, 4ms);
+    robot_->publish_odometry();
+    wait_for([] { return false; }, 4ms);
+  }
+
+  /// After scan number `last`: the pose is that at its first ray.
+  void expect_the_pose_at_scan(int last) {
+    const rclcpp::Time first_ray = robot_->time - rclcpp::Duration(100ms);
+    ASSERT_TRUE(wait_for([&] {
+      return robot_->pose && std::abs((rclcpp::Time(robot_->pose->header.stamp) - first_ray).seconds()) < 0.001;
+    }));
+    const Pose truth = robot_->truth * motion(last).inverse();
+    EXPECT_NEAR(robot_->pose->pose.pose.position.x, truth.x, 0.03);
+    EXPECT_NEAR(robot_->pose->pose.pose.position.y, truth.y, 0.03);
+    EXPECT_NEAR(wrap_angle(tf2::getYaw(robot_->pose->pose.pose.orientation) - truth.yaw), 0.0, 0.015);
+  }
+
   std::shared_ptr<LidarSlamNode> slam_;
   std::shared_ptr<Robot> robot_;
   rclcpp::executors::SingleThreadedExecutor executor_;
 };
 
 class LaserMount : public LidarSlamNodeTest, public ::testing::WithParamInterface<bool> {};
+class TurningLaser : public LidarSlamNodeTest, public ::testing::WithParamInterface<bool> {};
 
 }  // namespace
 
@@ -219,6 +267,74 @@ TEST_P(LaserMount, TheNodeCorrectsTheOdometryAndMapsBothRooms) {
 
 INSTANTIATE_TEST_SUITE_P(Laser, LaserMount, ::testing::Values(false, true),
                          [](const auto& mount) { return mount.param ? "UpsideDown" : "Upright"; });
+
+TEST_P(TurningLaser, TheNodeStraightensItsScans) {
+  start();
+  robot_->lists_backwards = GetParam();
+  for (int i = 0; i < 80; ++i) turn(i);
+  expect_the_pose_at_scan(79);
+  // it comes when the turn is complete, and has to last from then until the next one
+  EXPECT_TRUE(wait_for([&] { return robot_->correction_stamp() > robot_->time + rclcpp::Duration(290ms); }, 1s));
+}
+
+INSTANTIATE_TEST_SUITE_P(RayOrder, TurningLaser, ::testing::Values(false, true),
+                         [](const auto& order) { return order.param ? "Backwards" : "Forwards"; });
+
+TEST_F(LidarSlamNodeTest, KeepsGoingWhenTheLaserHasTrouble) {
+  // what a driver may send after a hiccup of the cable or of the computer
+  start();
+  turn(0);  // the first one is left out
+  const auto once = [&](const auto& trouble) {
+    const int before = robot_->poses;
+    for (int i = 0; i < 10; ++i) turn(i);
+    turn(10, trouble);
+    for (int i = 11; i < 20; ++i) turn(i);
+    EXPECT_TRUE(wait_for([&] { return robot_->poses >= before + 20; }, 1s)) << robot_->poses - before << " of 20";
+  };
+  once([](sensor_msgs::msg::LaserScan&) {});
+  once([](sensor_msgs::msg::LaserScan& scan) { scan.time_increment = 1.0F / 360.0F; });  // ten times too long
+  once([](sensor_msgs::msg::LaserScan& scan) { scan.time_increment = std::numeric_limits<float>::quiet_NaN(); });
+  once([](sensor_msgs::msg::LaserScan& scan) { scan.ranges.clear(); });
+  once([](sensor_msgs::msg::LaserScan& scan) { scan.ranges.resize(1); });
+}
+
+TEST_F(LidarSlamNodeTest, TakesEveryScanOfALaserThatSlowsDown) {
+  start();
+  for (int i = 0; i < 40; ++i) {
+    turn(i, [&](sensor_msgs::msg::LaserScan& scan) { scan.time_increment *= 0.9F + 0.002F * static_cast<float>(i); });
+  }
+  EXPECT_TRUE(wait_for([&] { return robot_->poses == 39; }, 1s)) << robot_->poses << " of 39";  // without the first
+}
+
+TEST_F(LidarSlamNodeTest, DoesNotBelieveATimeIncrementThatCannotBe) {
+  start();
+  for (int i = 0; i < 20; ++i) {
+    turn(i, [](sensor_msgs::msg::LaserScan& scan) { scan.time_increment *= 1000.0F; });
+  }
+  EXPECT_TRUE(wait_for([&] { return robot_->poses == 19; }, 1s)) << robot_->poses << " of 19";  // without the first
+}
+
+class Stamps : public LidarSlamNodeTest, public ::testing::WithParamInterface<bool> {};
+
+TEST_P(Stamps, OfAScanMayBeThoseOfItsFirstRayOrOfItsLastOne) {
+  // This has to run in real time: a scan that comes at the time of its stamp cannot be stamped with its first ray.
+  const bool at_the_end = GetParam();
+  start();
+  robot_->time = slam_->now();
+  robot_->publish_odometry();
+  for (int i = 0; i < 20; ++i) {
+    sensor_msgs::msg::LaserScan scan = robot_->turn(motion(i));
+    if (at_the_end) scan.header.stamp = robot_->time;
+    if (i == 8) scan.time_increment *= 1.4F;  // one that is wrong does not change its mind
+    wait_for([&] { return slam_->now() >= robot_->time; });
+    robot_->publish(scan);
+    robot_->publish_odometry();
+  }
+  expect_the_pose_at_scan(19);
+}
+
+INSTANTIATE_TEST_SUITE_P(Laser, Stamps, ::testing::Values(false, true),
+                         [](const auto& stamps) { return stamps.param ? "AtTheEnd" : "AtTheStart"; });
 
 TEST_F(LidarSlamNodeTest, LeavesOutWhatIsFartherThanMaxRange) {
   start(2.6);

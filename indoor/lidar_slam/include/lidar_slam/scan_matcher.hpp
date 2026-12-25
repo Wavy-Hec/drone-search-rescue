@@ -2,6 +2,7 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <limits>
 #include <vector>
 
 #include "lidar_slam/geometry.hpp"
@@ -28,6 +29,9 @@ struct MatchResult {
   /// Of `pose`, in x, y [m] and yaw [rad]. The errors of the map itself are not in it.
   Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
   double overlap = 0.0;  ///< share of the points on known ground that lie near a wall
+  /// How far the points on known ground lie from the walls: the root mean square, each counted as `kernel` at most [m].
+  /// NaN if nothing could be compared.
+  double misfit = std::numeric_limits<double>::quiet_NaN();
 };
 
 /// Find the pose at which the points of a scan, given in the robot's frame, lie on the walls of the map.
