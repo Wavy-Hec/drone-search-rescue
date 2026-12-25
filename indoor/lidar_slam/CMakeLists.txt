@@ -19,9 +19,10 @@ if(LIDAR_SLAM_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-# the SLAM itself: no ROS in it
+# The SLAM itself: no ROS in it. STATIC, because ament makes shared libraries the default as soon as CMake runs a second
+# time, and then the installed node would miss this one.
 find_package(Eigen3 REQUIRED NO_MODULE)
-add_library(${PROJECT_NAME}_core src/nearby_walls.cpp src/occupancy_grid.cpp src/scan_matcher.cpp src/slam.cpp)
+add_library(${PROJECT_NAME}_core STATIC src/nearby_walls.cpp src/occupancy_grid.cpp src/scan_matcher.cpp src/slam.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(${PROJECT_NAME}_core PUBLIC Eigen3::Eigen)
