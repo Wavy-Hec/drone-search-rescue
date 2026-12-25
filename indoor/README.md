@@ -1,23 +1,24 @@
 # Search inside a building
 
-The goal is a walking robot that searches a damaged building without a map: it draws one with a laser and finds its place
-on it. The parts exist one by one; they are not connected yet.
+The goal is a walking robot that searches a damaged building on its own and without a map: it draws one with a laser,
+finds its place on it, and decides where to look next. In a simple 2-D simulator all of this works together. Next comes
+the walking robot, and then people on the map.
+
+<p align="center">
+  <img src="../docs/media/explore.gif" width="900"
+       alt="A robot drives through a building from room to room. Its map grows with every door it passes, until all rooms are on it, and then it drives back to where it started">
+</p>
+
+A simulated robot in a building it has never seen. White is what it knows, orange the way it has driven. Green are the
+places where its map ends, and the way it wants to go next.
 
 | Part | State |
 |---|---|
-| Where to look next: [frontier exploration](indoor_sar/frontier.py) | works |
-| Where am I: [LiDAR SLAM](lidar_slam) in C++, with a ROS 2 node | works, also on [recordings of real robots](#2-the-slam-on-recordings-of-real-robots) |
-| A building and a laser for the robot in Isaac Lab: [scene](indoor_sar/isaac/scene.py) | works on the physics engine of Isaac Sim; not tried in Isaac Sim itself yet |
+| Where am I: [LiDAR SLAM](lidar_slam) in C++, with a ROS 2 node | works, also on [recordings of real robots](#3-the-slam-on-recordings-of-real-robots) |
+| Where to look next, and how to get there: [explorer](explorer) in C++, with ROS 2 nodes | works together with the SLAM, [in a 2-D simulator](#1-exploring-on-its-own) |
+| A building and a laser for the walking robot in Isaac Lab: [scene](indoor_sar/isaac/scene.py) | works on the physics engine of Isaac Sim; not tried in Isaac Sim itself yet |
 | Through rooms and doors with the laser: [training task](indoor_sar/isaac/navigation.py) | ready to train |
-| All of it together, and people on the map | next |
-
-<p align="center">
-  <img src="docs/slam.png" width="900"
-       alt="Three floor plans. Drawn by the odometry alone, the building is bent and the path ends in the wrong place. Drawn by the SLAM, walls and path match the real floor next to it">
-</p>
-
-The walking robot on floor 202, 98 m on foot. Left: what its odometry alone would draw. Middle: the map of the SLAM.
-Right: the real floor.
+| All of it on the walking robot, and people on the map | next |
 
 ## Set-up
 
@@ -27,10 +28,64 @@ Run all commands from the root of the repository, in `env_isaaclab` unless a lin
 scripts/download_assets.sh
 python -m pip install --no-deps -e quadruped -e indoor
 sudo apt install cmake g++ libeigen3-dev libgtest-dev
-scripts/check.sh lidar_slam     # builds and tests the SLAM; it needs no ROS
+scripts/check.sh lidar_slam explorer     # builds and tests the C++ parts; they need no ROS
 ```
 
-## 1. The SLAM on the walking robot
+## 1. Exploring on its own
+
+```bash
+mkdir -p logs/film
+indoor/explorer/build/explore_floor indoor/explorer/floors/floor_202.pgm --seed 202 --film logs/film
+python indoor/scripts/draw_exploration.py indoor/explorer/floors/floor_202.pgm logs/film --out logs/explore.png
+```
+
+The last line needs OpenCV, which the environment `vision` has.
+
+The simulated robot is about as large as the walking one, 0.9 m x 0.44 m. Its laser turns while it drives, its odometry
+drifts, and it takes 0.3 s until it drives as it is told. It knows only what laser and odometry say: it drives on the map
+of the SLAM, by the pose of the SLAM.
+
+I drew 100 new floors of 24 m x 16 m for a test. On 6 of them rubble blocks the door of the first room. On the other 94
+the robot saw everything it could get to through passages of 0.9 m, never touched a wall, and always came back to the
+start. That took 3.9 minutes and 110 m on average, and the SLAM was 3 cm off. This draws one of these floors:
+
+```bash
+python indoor/scripts/make_floor.py --seed 700 --out logs/floor_700.pgm
+```
+
+What it cannot do:
+
+- Large halls. Where the laser, which sees 8 m far, reaches no wall, the map does not grow, and the SLAM has nothing to
+  hold on to. A hall of 20 m x 14 m worked, but of one of 24 m x 16 m it saw only 88 % in 15 minutes.
+- Get away from a wall that is less than 13 cm beside it: when it turns, its rear swings out. So do not start it there.
+
+ROS 2 on Ubuntu 22.04 is `ros-humble-desktop` and `ros-dev-tools`
+([how to install them](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)); Jazzy works too. In a
+terminal without conda:
+
+```bash
+source /opt/ros/humble/setup.bash
+colcon build --base-paths indoor/lidar_slam indoor/explorer --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+ros2 launch explorer demo.launch.py rviz:=true rate:=3.0
+```
+
+There the simulated robot, the SLAM and the explorer are three nodes. `explorer.launch.py` starts only the last two, for
+another robot. It has to publish `scan`, with a laser that sees all round, and on tf its odometry and where the laser is,
+and to drive by `cmd_vel`. Its size and speed are arguments, for example `front:=0.3 side:=0.2 speed:=0.3`: a simulated
+robot like that managed 20 of 20 floors. For a wider one make `narrow` larger, too: about 0.15 m more than `side`.
+
+With another SLAM, start only `ros2 run explorer explorer_node`. I tried it with `slam_toolbox`.
+
+## 2. The SLAM on the walking robot
+
+<p align="center">
+  <img src="docs/slam.png" width="900"
+       alt="Three floor plans. Drawn by the odometry alone, the building is bent and the path ends in the wrong place. Drawn by the SLAM, walls and path match the real floor next to it">
+</p>
+
+The walking robot on floor 202, 98 m on foot. Left: what its odometry alone would draw. Middle: the map of the SLAM.
+Right: the real floor.
 
 ```bash
 python indoor/scripts/isaac_slam.py --seed 202 --out runs/isaac --video     # the walk; the video is in runs/isaac
@@ -38,7 +93,7 @@ indoor/lidar_slam/build/run_log runs/isaac/floor_202.log --trajectory runs/isaac
 python indoor/scripts/evaluate_trajectory.py runs/isaac/floor_202.truth.tum runs/isaac/slam.tum   # how far off it was
 ```
 
-With `--map runs/isaac/slam.pgm` on the second line, this makes the picture above:
+With `--map runs/isaac/slam.pgm` on the second line, this makes the picture:
 
 ```bash
 python indoor/scripts/draw_map.py runs/isaac/floor_202.log runs/isaac/slam.tum runs/isaac/slam.pgm \
@@ -60,7 +115,7 @@ fixed laser. `--policy model_N.pt` walks with another policy.
 These walks were made on a CPU without Isaac Sim: Isaac Lab can also run PhysX, the physics engine of Isaac Sim, by itself
 (the Python package `ovphysx`). The small changes this needed are not in the repository.
 
-## 2. The SLAM on recordings of real robots
+## 3. The SLAM on recordings of real robots
 
 <p align="center">
   <img src="docs/real-robot.png" width="900"
@@ -103,7 +158,7 @@ scripts/make_gif.sh logs/intel.mkv docs/media/slam.gif --dashboard --no-denoise 
 Both recordings are in the public domain (CC0): Dieter Fox, *intel_lab*, and Cyrill Stachniss, *mit-csail-3rd-floor*,
 Radish data sets, DSpace@MIT, 2010.
 
-## 3. Training
+## 4. Training
 
 The robot learns to walk to a goal in a building it does not know, without bumping into anything. It has no map. It sees
 its laser, its own motion, and where the goal is. It decides how fast to walk and turn; the walking itself is the policy
@@ -124,16 +179,12 @@ knows the floor plan, for comparison.
 The full training has not been run yet. After 20 of the 300 rounds, on a CPU with 512 robots, the policy reached 156 of
 200 goals on those floors. The robot that knows the floor plan reached 198.
 
-## 4. Live in ROS 2
+## 5. The walking robot live in ROS 2
 
-The simulator writes into a pipe and ROS 2 reads from it, so the simulator needs no ROS. For Ubuntu 22.04 that is
-`ros-humble-desktop` and `ros-dev-tools`
-([how to install them](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)); Jazzy works too.
+The simulator writes into a pipe and ROS 2 reads from it, so the simulator needs no ROS.
 
 ```bash
-# terminal 1, without conda
-source /opt/ros/humble/setup.bash
-colcon build --base-paths indoor/lidar_slam --cmake-args -DCMAKE_BUILD_TYPE=Release && source install/setup.bash
+# terminal 1, without conda, after the `colcon build` of section 1
 mkdir -p runs/live && mkfifo runs/live/floor_202.log
 ros2 launch lidar_slam demo.launch.py log:=$PWD/runs/live/floor_202.log rate:=1000.0 rviz:=true
 
@@ -145,14 +196,21 @@ python indoor/scripts/isaac_slam.py --seed 202 --out runs/live
 
 ## How it decides where to go
 
-A frontier is the border between floor the map knows and what nobody has seen. The robot goes to the nearest one it can
-reach, looks around and picks again. When none is left, it has seen everything it can get to. On 12 random floors in a
-simple 2-D simulator it mapped all of it; there it knew its exact position, and the laser made no mistakes.
+A frontier is the border between floor the map knows and what nobody has seen (Yamauchi, 1997). Once a second the robot
 
-<p align="center">
-  <img src="docs/explore.png" width="900"
-       alt="Six moments of one exploration: the robot's map grows from one room to the whole floor, with the path driven, the frontier chosen at each moment and the other frontiers">
-</p>
+1. looks for the frontiers on the newest map, and drives to the nearest one it can get to
+   ([`frontiers.cpp`](explorer/src/frontiers.cpp)). It keeps its target until another one is a metre nearer
+   ([`explorer.cpp`](explorer/src/explorer.cpp)),
+2. plans the way with Dijkstra. A metre close to a wall counts up to ten times, so the way keeps to the middle of rooms
+   and doors ([`ways.cpp`](explorer/src/ways.cpp)).
+
+With every scan it tries out about 40 commands in its head, and looks where each would bring it in a second. Those on
+which its body would hit something are out, and of the others it takes the best: a small version of the dynamic window
+approach (Fox, Burgard and Thrun, 1997; [`follower.cpp`](explorer/src/follower.cpp)).
+
+When it has neither come nearer to its target nor seen anything new for 15 s, it gives something up: if there is a tight
+place just ahead, it closes that and looks for another way, else it leaves the target. When no frontier is left, it
+drives back to the start.
 
 ## How the SLAM works
 
@@ -194,7 +252,7 @@ at the next, 1.6 m farther on, and between equal shelves one aisle looks just li
 ### How exact it is
 
 The [ROS 2 node](lidar_slam/src/lidar_slam_node.cpp) has the topics and frames of `slam_toolbox`, so either can be used.
-Both on the 12 walks of section 1, over ROS topics:
+Both on the 12 walks of section 2, over ROS topics:
 
 | | Off on average | Worst floor | Most at any moment |
 |---|---|---|---|
@@ -234,14 +292,13 @@ indoor/lidar_slam/build/run_log logs/floor_200.log --trajectory logs/slam.tum --
 python indoor/scripts/evaluate_trajectory.py logs/floor_200.truth.tum logs/slam.tum
 python indoor/scripts/draw_map.py logs/floor_200.log logs/slam.tum logs/slam.pgm \
     --truth logs/floor_200.truth.tum --floor 200 --out logs/slam.png
-python indoor/scripts/explore_demo.py --seed 3 --out logs/explore.png   # the picture of the exploration
 ```
 
 On this drive the SLAM is about 3 cm off on average. The table above is about the walks of the four-legged robot.
 
-In ROS 2, after the `colcon build` of section 4,
+In ROS 2, after the `colcon build` of section 1,
 `ros2 launch lidar_slam demo.launch.py log:=$PWD/logs/floor_200.log rate:=3.0 rviz:=true` plays the drive. To compare
-with `slam_toolbox`, use two terminals with both `setup.bash` files of section 4:
+with `slam_toolbox`, use two terminals with both `setup.bash` files of section 1:
 
 ```bash
 # terminal 1

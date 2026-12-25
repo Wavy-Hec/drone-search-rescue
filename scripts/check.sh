@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# The checks that also run on GitHub: ruff, the tests of the four projects, and the C++ SLAM. None needs a GPU.
+# The checks that also run on GitHub: ruff, the tests of the four projects, and the C++ packages. None needs a GPU.
 #
 #   python -m pip install -r .github/requirements-ci.txt   # Python 3.12
 #   scripts/check.sh                                       # everything
-#   scripts/check.sh lint gcs                              # or some of: lint sim gcs quadruped indoor lidar_slam
+#   scripts/check.sh lint gcs                              # or some: lint sim gcs quadruped indoor lidar_slam explorer
 #
 # Tests that need PyTorch, Isaac Lab or Ultralytics are skipped where these are not installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1 CUDA_VISIBLE_DEVICES=
 PYTHON=${PYTHON:-python}
-STEPS=(lint sim gcs quadruped indoor lidar_slam)
+STEPS=(lint sim gcs quadruped indoor lidar_slam explorer)
 
 run_pytest() { (cd "$1" && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
 
@@ -27,13 +27,15 @@ run_quadruped() {
   echo "quadruped: every test was skipped (they need Isaac Lab)"
 }
 
-# Needs CMake, a C++17 compiler, libeigen3-dev and libgtest-dev. The ROS 2 node is left out: colcon builds that one.
-run_lidar_slam() {
-  local build=indoor/lidar_slam/build
-  cmake -S indoor/lidar_slam -B "$build" -DCMAKE_DISABLE_FIND_PACKAGE_ament_cmake=ON >/dev/null &&
+# Needs CMake, a C++17 compiler, libeigen3-dev and libgtest-dev. The ROS 2 nodes are left out: colcon builds those.
+run_cpp() {
+  local build=indoor/$1/build
+  cmake -S "indoor/$1" -B "$build" -DCMAKE_DISABLE_FIND_PACKAGE_ament_cmake=ON >/dev/null &&
     cmake --build "$build" -j 4 &&
     ctest --test-dir "$build" --output-on-failure -j 4
 }
+run_lidar_slam() { run_cpp lidar_slam; }
+run_explorer() { run_cpp explorer; }
 
 (($#)) || set -- "${STEPS[@]}"
 failed=()

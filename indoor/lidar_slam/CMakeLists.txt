@@ -26,8 +26,10 @@ add_library(${PROJECT_NAME}_core STATIC src/deskew.cpp src/keyframe.cpp src/loop
   src/occupancy_grid.cpp src/pose_graph.cpp src/scan_matcher.cpp src/slam.cpp src/turning_laser_slam.cpp
   src/wide_search.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
 target_link_libraries(${PROJECT_NAME}_core PUBLIC Eigen3::Eigen)
+add_library(${PROJECT_NAME}::${PROJECT_NAME}_core ALIAS ${PROJECT_NAME}_core)  # the name it has for other packages
 set_target_properties(${PROJECT_NAME}_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # the SLAM on a recorded log
@@ -53,6 +55,11 @@ if(ament_cmake_FOUND)
   install(TARGETS ${PROJECT_NAME}_component LIBRARY DESTINATION lib)
   install(TARGETS run_log play_log DESTINATION lib/${PROJECT_NAME})
   install(DIRECTORY launch rviz DESTINATION share/${PROJECT_NAME})
+  # the SLAM as a library, for the package `explorer`
+  install(TARGETS ${PROJECT_NAME}_core EXPORT ${PROJECT_NAME}_core ARCHIVE DESTINATION lib)
+  install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
+  ament_export_targets(${PROJECT_NAME}_core HAS_LIBRARY_TARGET)
+  ament_export_dependencies(Eigen3)
 endif()
 
 include(CTest)

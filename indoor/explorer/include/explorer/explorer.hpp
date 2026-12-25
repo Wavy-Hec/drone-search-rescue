@@ -1,0 +1,63 @@
+// Where should the robot drive next, to see more of the building?
+#pragma once
+
+#include <optional>
+#include <vector>
+
+#include "explorer/frontiers.hpp"
+#include "explorer/grid_map.hpp"
+#include "explorer/ways.hpp"
+
+namespace explorer {
+
+struct ExplorerConfig {
+  int coarser = 2;  ///< so many cells of the map make one to plan on, see coarser()
+  /// The robot fits where the walls are farther than this from its middle [m]. That should be about 0.15 m more than to
+  /// its sides. Closer beside a wall it may not get away from it.
+  double narrow = 0.35;
+  double room = 1.2;            ///< but it keeps this far from them where it can
+  double least_frontier = 0.5;  ///< shorter ones are not worth a trip [m]
+  double nearer_by = 1.0;       ///< the robot leaves its frontier only for one that is so much nearer [m]
+  double patience = 15.0;       ///< it tries something else after so long without getting on [s]
+};
+
+/// Sends the robot to the nearest place where the map ends, again and again, until there is none left. Then back to
+/// where it started.
+///
+/// It plans anew every time, because the map changes while the robot drives: it grows, and it moves when the SLAM
+/// closes a loop. But it keeps its target. A frontier recedes while the robot looks at it, so its way gets longer, and
+/// without `nearer_by` the robot would turn round again and again for another one that is nearer by a hair.
+///
+/// When the robot does not get on, neither nearer nor to see anything new, it gives something up. If there is a tight
+/// place just ahead of it, that is closed from now on, and it looks for another way. Else it leaves the target.
+class Explorer {
+ public:
+  struct Plan {
+    std::vector<Point> way;                     ///< from the robot to its target. Empty if there is nowhere to go
+    double length = 0.0;                        ///< of the way, see Ways
+    bool explored = false;                      ///< no frontier is left that it can get to: the way leads home
+    std::vector<std::vector<Point>> frontiers;  ///< all it can get to, and the one it drives to first
+    std::vector<Point> given_up;                ///< targets it has left, and tight places it has closed
+  };
+
+  explicit Explorer(const ExplorerConfig& config = {}) : config_(config) {}
+
+  /// Call this about once a second, with the newest map, where the robot is on it, and the time [s].
+  Plan plan(const GridMap& map, const Pose& robot, double time);
+
+ private:
+  /// The way to the nearest frontier, or home. The map has a wall where a place is closed.
+  Plan next_plan(const GridMap& map, const Point& here) const;
+  /// The frontier the robot was driving to. After all there are if it is gone.
+  std::size_t find_target(const GridMap& map, const std::vector<Frontier>& frontiers) const;
+
+  ExplorerConfig config_;
+  std::optional<Point> start_;
+  std::optional<Point> target_;
+  std::vector<Point> given_up_, closed_;
+  double got_on_at_ = 0.0;  ///< the last time the robot came nearer to its target or saw something new [s]
+  double nearest_ = 0.0;    ///< the way to the target was so long then,
+  std::size_t known_ = 0;   ///< and so many cells were known
+};
+
+}  // namespace explorer

@@ -55,16 +55,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/check.sh indoor
 
-      - name: C++ SLAM tests (indoor/lidar_slam)
+      - name: C++ tests (indoor/lidar_slam and indoor/explorer)
         if: ${{ !cancelled() }}
         run: |
           sudo apt-get update
           sudo apt-get install -y libeigen3-dev libgtest-dev
-          scripts/check.sh lidar_slam
+          scripts/check.sh lidar_slam explorer
 
-  # The C++ SLAM with its ROS 2 node, tested over real topics.
+  # The SLAM and the explorer with their ROS 2 nodes, tested over real topics.
   ros:
-    name: ROS 2 node (Jazzy)
+    name: ROS 2 nodes (Jazzy)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container: ros:jazzy
@@ -78,11 +78,11 @@ jobs:
         run: |
           apt-get update
           rosdep update
-          rosdep install --from-paths indoor/lidar_slam --ignore-src -y --skip-keys rviz2  # only to look at the map
+          rosdep install --from-paths indoor/lidar_slam indoor/explorer --ignore-src -y --skip-keys rviz2  # only to look
 
       - name: Build and test
         run: |
           source /opt/ros/jazzy/setup.bash
-          colcon build --base-paths indoor/lidar_slam
-          colcon test --base-paths indoor/lidar_slam
+          colcon build --base-paths indoor/lidar_slam indoor/explorer
+          colcon test --base-paths indoor/lidar_slam indoor/explorer
           colcon test-result --verbose

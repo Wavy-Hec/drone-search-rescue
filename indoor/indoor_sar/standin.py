@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -18,7 +17,6 @@ from .frontier import (
     OCCUPIED,
     UNKNOWN,
     Explorer,
-    Frontier,
     FrontierCfg,
     classify,
     distance_field,
@@ -165,13 +163,12 @@ def explore(
     cfg: FrontierCfg | None = None,
     *,
     room_m: float = 0.0,
-    on_decision: Callable[[np.ndarray, tuple[int, int], Frontier, np.ndarray], None] | None = None,
 ) -> ExplorationRun:
     """Explore the floor ``occupied`` until no frontier is left.
 
     The robot asks the :class:`Explorer` for a frontier, plans to it with A* on its own map, drives a few cells while
     looking around after each, and asks again. With ``room_m`` it keeps that far from walls where it can, instead of
-    taking the shortest way. ``on_decision(known, robot, frontier, path)`` is called after every plan, for figures.
+    taking the shortest way.
     """
     from drone_lab.teaming.planner import astar  # here, so that the training task does without drone_lab
 
@@ -206,8 +203,6 @@ def explore(
             run.gave_up.append(target.goal)
             explorer.give_up()
             continue
-        if on_decision is not None:
-            on_decision(known, robot, target, path)
         if at != robot:
             run.snaps += 1
             go_to(at)

@@ -1,0 +1,61 @@
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "building.hpp"
+#include "exploration.hpp"
+
+using namespace explorer;
+using explorer::testing::building;
+
+TEST(Exploration, TheRobotSeesTheWholeBuildingAndComesBack) {
+  const Pose start{1.5, 1.5, 0.0};
+  std::size_t plans = 0, frontiers = 0;
+  std::vector<std::pair<double, Pose>> steered_by;
+  const Exploration result = explore(building(), start, 3, 900.0, {}, [&](const Moment& moment) {
+    ++plans;
+    frontiers += moment.plan.frontiers.size();
+    steered_by.push_back({moment.time, moment.robot});
+    EXPECT_LT((moment.plan.way.empty() ? Point(moment.robot.x, moment.robot.y) : moment.plan.way.front()).norm(), 20.0);
+    for (const Point& hit : moment.hits) EXPECT_LT((hit - Point(moment.robot.x, moment.robot.y)).norm(), 8.2);
+  });
+  EXPECT_TRUE(result.finished);
+  EXPECT_GT(result.explored, 0.99);
+  EXPECT_EQ(result.bumps, 0);
+  EXPECT_GT(plans, 20U);
+  EXPECT_GT(frontiers, plans / 2);
+
+  const Pose& end = result.really.back();
+  EXPECT_LT(std::hypot(end.x - start.x, end.y - start.y), 0.5);
+  double worst = 0.0;
+  for (std::size_t i = 0; i < result.really.size(); ++i) {
+    worst = std::max(worst, std::hypot(result.thought[i].x - result.really[i].x,  //
+                                       result.thought[i].y - result.really[i].y));
+  }
+  EXPECT_LT(worst, 0.15);  // the SLAM was never lost
+  // The SLAM says where it was at the first ray of a scan. It has to steer by where it is after the last one.
+  for (const auto& [time, robot] : steered_by) {
+    const auto after = static_cast<std::size_t>(std::lround(time / 0.1)) + 1;
+    if (after == result.really.size()) continue;
+    EXPECT_NEAR(lidar_slam::wrap_angle(robot.yaw - result.really[after].yaw), 0.0, 0.03) << "at " << time << " s";
+  }
+}
+
+TEST(Exploration, StopsWhenTheTimeIsUp) {
+  const Exploration result = explore(building(), {1.5, 1.5, 0.0}, 3, 10.0);
+  EXPECT_FALSE(result.finished);
+  EXPECT_NEAR(result.time, 10.0, 0.2);
+  EXPECT_LT(result.explored, 0.9);
+  EXPECT_GT(result.explored, 0.02);
+}
+
+TEST(Exploration, SaysSoWhenTheLaserNeverSawAWall) {
+  Floor hall{0.1, 300, 200, std::vector<char>(300 * 200, 0)};
+  for (std::size_t x = 0; x < 300; ++x) hall.walls[x] = hall.walls[199 * 300 + x] = 1;
+  EXPECT_THROW(explore(hall, {15.0, 10.0, 0.0}, 3, 5.0), std::runtime_error);  // the walls are 10 m away
+}
