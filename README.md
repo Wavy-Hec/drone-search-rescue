@@ -20,7 +20,7 @@ there is no GPS. For that there is a LiDAR SLAM in C++ with a ROS 2 node. It use
 </p>
 
 Left: the drone maps the disaster site in the simulator and marks the people it finds. Right: the SLAM maps a real
-office building from a [public recording](indoor/README.md#2-the-slam-on-a-recording-of-a-real-robot), 45 minutes in 14
+office building from a [public recording](indoor/README.md#2-the-slam-on-recordings-of-real-robots), 45 minutes in 14
 seconds.
 
 [Demo video of the drone](https://github.com/Wavy-Hec/drone-search-rescue/releases/latest/download/drone-sar-demo.mp4)
@@ -46,9 +46,10 @@ seconds.
 
 ## Inside: search a building
 
-The robot carries a laser. The SLAM draws a map from it and finds the robot's place on that map. The search picks the
-next place to look: where the map still ends. Each part works by itself in simulation. Connecting them, and finding
-people on the way, comes next.
+The robot carries a laser. The SLAM draws a map from it and finds the robot's place on that map. When the robot comes
+back to a place it knows, the SLAM [closes the loop](indoor/README.md#closing-loops) and corrects the whole map. The
+search picks the next place to look: where the map still ends. Each part works by itself in simulation. Connecting them,
+and finding people on the way, comes next.
 
 <p align="center">
   <img src="indoor/docs/slam.png" width="900"
@@ -63,7 +64,7 @@ the SLAM. Right: the real floor.
        alt="Two maps of one floor of an office building. By the odometry alone the walls lie in a tangle and the path runs off. With the SLAM the rooms, the corridors and the path through them are clear">
 </p>
 
-The same SLAM on the [public recording of a real robot](indoor/README.md#2-the-slam-on-a-recording-of-a-real-robot): 45
+The same SLAM on the [public recording of a real robot](indoor/README.md#2-the-slam-on-recordings-of-real-robots): 45
 minutes and about 500 m through the Intel Research Lab in Seattle.
 
 ## Results
@@ -73,8 +74,8 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 | People found by the drone, one flight | all 10 in the survey area, no false alarm, placed 6 cm off on average |
 | Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107 |
 | Walking to a person, 32 robots at a time | on the drone's map 160 of 160 arrived, on routes to five people; on ten layouts of the site, with the simulator's own map, 320 of 320 |
-| LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.6 cm off on average, with a laser that stays level and measures all rays at once; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
-| LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 2 cm apart (median), more than 20 cm in a quarter of the places, 39 cm at most |
+| LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.8 cm off on average, with a laser that stays level and measures all rays at once; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
+| LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 1 cm apart (median), 5 cm at most |
 
 Everything else is simulation. None of it has run on a real robot yet.
 

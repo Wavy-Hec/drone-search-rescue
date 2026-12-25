@@ -11,18 +11,6 @@ using namespace lidar_slam::testing;
 using Verdict = MatchResult::Verdict;
 
 namespace {
-/// A map of `walls` drawn from the true poses given.
-OccupancyGrid map_of(const std::vector<Wall>& walls, const std::vector<Pose>& poses, double range = 8.0) {
-  OccupancyGrid map(0.05, 1000, 1000, Point(-25.0, -25.0));
-  for (int again = 0; again < 3; ++again) {
-    for (const Pose& pose : poses) {
-      std::vector<Point> hits;
-      for (const Point& p : look(walls, pose, range).hits) hits.push_back(pose * p);
-      map.insert({pose.x, pose.y}, hits);
-    }
-  }
-  return map;
-}
 Eigen::Matrix3d uncertainty(double xy, double yaw) { return Eigen::Vector3d(xy * xy, xy * xy, yaw * yaw).asDiagonal(); }
 }  // namespace
 
@@ -39,6 +27,7 @@ TEST(ScanMatcher, FindsThePoseWhenTheOdometryIsOff) {
     EXPECT_LT(std::hypot(r.pose.x - truth.x, r.pose.y - truth.y), 0.03);  // a fraction of a 5 cm cell
     EXPECT_LT(std::abs(wrap_angle(r.pose.yaw - truth.yaw)), 0.01);
     EXPECT_GT(r.overlap, 0.9);
+    EXPECT_GT(r.on_walls, 0.9);
     EXPECT_LT(r.misfit, 0.03);
   }
 }
@@ -55,6 +44,8 @@ TEST(ScanMatcher, InABareCorridorTheOdometryDecidesHowFarTheRobotCame) {
   EXPECT_NEAR(r.pose.x, guess.x, 0.05);      // but not how far along: that stays what the odometry said
   // and the result knows it
   EXPECT_GT(std::sqrt(r.covariance(0, 0)), 5.0 * std::sqrt(r.covariance(1, 1)));
+  EXPECT_LT(r.from_walls(0, 0), 1.0 / (0.2 * 0.2));    // along the corridor the walls say next to nothing
+  EXPECT_GT(r.from_walls(1, 1), 1.0 / (0.02 * 0.02));  // but across it they know the place to better than 2 cm
 }
 
 TEST(ScanMatcher, IsNotPulledAsideByAThingThatIsNew) {
@@ -79,6 +70,18 @@ TEST(ScanMatcher, RefusesAScanThatDoesNotFitTheMap) {
   EXPECT_EQ(r.pose.yaw, guess.yaw);
 }
 
+TEST(ScanMatcher, TellsHowMuchOfTheScanIsNew) {
+  // The map shows only the part of a hall with x < 1. From there the robot looks into the other part as well.
+  auto hall = box(-6, -2, 1, 2);
+  hall.erase(hall.begin() + 1);  // without the wall at x = 1
+  const OccupancyGrid map = map_of(hall, {{-3, 0, 0}});
+  const MatchResult r = match(map, look(box(-6, -2, 6, 2), {}).hits, {}, uncertainty(0.05, 0.05));
+  ASSERT_EQ(r.verdict, Verdict::kFits);
+  EXPECT_GT(r.overlap, 0.95);  // what can be compared fits
+  EXPECT_LT(r.on_walls, 0.8);  // but that is not the whole scan
+  EXPECT_GT(r.on_walls, 0.5);
+}
+
 TEST(ScanMatcher, HasNothingToCompareWithOnNewGround) {
   const auto room = box(-3, -2, 3, 2);
   const OccupancyGrid map = map_of(room, {{}});
@@ -86,6 +89,7 @@ TEST(ScanMatcher, HasNothingToCompareWithOnNewGround) {
   const MatchResult r = match(map, look(room, {}).hits, far, uncertainty(0.05, 0.05));
   EXPECT_EQ(r.verdict, Verdict::kNewGround);
   EXPECT_TRUE(std::isnan(r.misfit));
+  EXPECT_EQ(r.from_walls.norm(), 0.0);
   EXPECT_EQ(r.pose.x, far.x);  // the prediction, untouched
 }
 

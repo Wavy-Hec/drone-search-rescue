@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Make a video of the SLAM drawing its map: the map so far, the way driven, the robot, and what the laser sees.
 
-    indoor/lidar_slam/build/run_log logs/intel.log --trajectory logs/intel.tum --movie logs/movie
-    python indoor/scripts/draw_movie.py logs/intel.log logs/intel.tum logs/movie --out logs/intel.mkv
+    indoor/lidar_slam/build/run_log logs/intel.log --movie logs/movie
+    python indoor/scripts/draw_movie.py logs/intel.log logs/movie --out logs/intel.mkv
 
 ``scripts/make_gif.sh`` makes a GIF of it. Needs ffmpeg and OpenCV.
 """
@@ -61,6 +61,15 @@ class View:
         return image
 
 
+def as_large_as(grid: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """The map with unknown ground around it. It doubles its size when the robot leaves it, and the start stays in its
+    middle."""
+    out = np.full(shape, 205, np.uint8)
+    y, x = (np.array(shape) - grid.shape) // 2
+    out[y : y + grid.shape[0], x : x + grid.shape[1]] = grid
+    return out
+
+
 def with_title(image: np.ndarray, title: str, note: str) -> np.ndarray:
     bar = np.full((BAR, image.shape[1], 3), 255, np.uint8)
     cv2.putText(bar, title, (6, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.66, INK, 2, cv2.LINE_AA)
@@ -72,7 +81,6 @@ def with_title(image: np.ndarray, title: str, note: str) -> np.ndarray:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("log", type=Path)
-    parser.add_argument("trajectory", type=Path, help="what run_log --trajectory wrote")
     parser.add_argument("maps", type=Path, help="the folder of run_log --movie")
     parser.add_argument("--title", default="The SLAM on a real robot's recording")
     parser.add_argument("--out", type=Path, required=True, help="the video; .mkv keeps every pixel")
@@ -81,23 +89,24 @@ def main() -> None:
     with open(args.log) as file:
         first, step, low, high, x, y, _ = map(float, file.readline().split())
         rows = np.loadtxt(file)
-    slam, maps = read_tum(args.trajectory), sorted(args.maps.glob("*.pgm"))
+    maps = sorted(args.maps.glob("*.pgm"))
     angles = first + step * np.arange(rows.shape[1] - 4)
-    driven = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(slam[:, 1:3], axis=0).T))])
-    view = View(read_map(maps[-1]), rows[0, 1:3])
+    last = read_map(maps[-1])
+    view = View(last, rows[0, 1:3])
     height = view.shape[0] + BAR
     command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{SIZE}x{height}"]
     command += ["-r", str(FPS), "-i", "-", "-c:v", "libx264rgb", "-qp", "0", str(args.out)]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as ffmpeg:
         for path in maps:
-            i = int(path.stem)  # the scan after which this was the map
-            ranges, pose = rows[i, 4:], slam[i, 1:]
+            way = read_tum(path.with_suffix(".tum"))  # as the robot knew it when it had this map
+            ranges, pose = rows[len(way) - 1, 4:], way[-1, 1:]
             seen = (ranges >= low) & (ranges <= high)
             ahead, left = x + ranges[seen] * np.cos(angles[seen]), y + ranges[seen] * np.sin(angles[seen])
             c, s = np.cos(pose[2]), np.sin(pose[2])
             hits = pose[:2] + np.column_stack([c * ahead - s * left, s * ahead + c * left])
-            image = view.picture(read_map(path), slam[: i + 1, 1:3], pose, hits)
-            note = f"{(slam[i, 0] - slam[0, 0]) / 60:.0f} min   {driven[i]:.0f} m driven"
+            image = view.picture(as_large_as(read_map(path), last.shape), way[:, 1:3], pose, hits)
+            driven = np.hypot(*np.diff(way[:, 1:3], axis=0).T).sum()
+            note = f"{(way[-1, 0] - way[0, 0]) / 60:.0f} min   {driven:.0f} m driven"
             ffmpeg.stdin.write(with_title(image, args.title, note).tobytes())
     print(f"{args.out}: {len(maps)} pictures")
 

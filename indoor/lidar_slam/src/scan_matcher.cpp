@@ -108,11 +108,13 @@ MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, co
     return result;
   }
   result.overlap = static_cast<double>(near) / static_cast<double>(near + against);
+  result.on_walls = static_cast<double>(near) / static_cast<double>(points.size());
   result.misfit = std::sqrt(squares / static_cast<double>(near + against));
   if (near < config.min_points || result.overlap < config.min_overlap) return result;
   result.verdict = MatchResult::Verdict::kFits;
   result.pose = pose;
   result.covariance = now.h.inverse();  // the steeper the cost around the minimum, the better the pose is known
+  result.from_walls = now.h - information;
   return result;
 }
 

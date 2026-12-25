@@ -39,7 +39,8 @@ geometry_msgs::msg::TransformStamped transform(const rclcpp::Time& stamp, const 
   return t;
 }
 
-/// Everything around the SLAM node: a robot in the two rooms with a scan every 0.1 s of its time, and a listener.
+/// Everything around the SLAM node: a robot with a scan every 0.1 s of its time, in two rooms or elsewhere, and a
+/// listener.
 class Robot : public rclcpp::Node {
  public:
   Robot() : rclcpp::Node("robot"), tf_(get_clock()), listener_(tf_, this, false), broadcaster_(this), static_(this) {
@@ -65,6 +66,12 @@ class Robot : public rclcpp::Node {
   void step(const Pose& motion) {
     time += rclcpp::Duration(100ms);
     move(motion);
+    send(time);
+  }
+  void go_to(const Pose& place, const Pose& what_the_odometry_says) {
+    time += rclcpp::Duration(100ms);
+    truth = place;
+    odometry = what_the_odometry_says;
     send(time);
   }
 
@@ -116,6 +123,9 @@ class Robot : public rclcpp::Node {
     return highest;
   }
 
+  std::vector<Wall> walls = two_rooms();
+  double range = 8.0;  ///< of the laser [m]
+  int rays = 360;
   rclcpp::Time time{100, 0, RCL_ROS_TIME};
   Pose truth, odometry;
   bool lists_backwards = false;  ///< the last ray of the list is measured first
@@ -135,14 +145,13 @@ class Robot : public rclcpp::Node {
     scan.header.stamp = stamp;
     scan.header.frame_id = "laser";
     scan.angle_min = 0.0F;
-    scan.angle_increment = static_cast<float>(M_PI / 180.0);
+    scan.angle_increment = static_cast<float>(2.0 * M_PI / rays);
     scan.range_min = 0.05F;
-    scan.range_max = 8.0F;
-    scan.ranges.assign(360, std::numeric_limits<float>::infinity());
-    for (const Point& p : look(two_rooms(), truth * laser_, 8.0, 0.0, nullptr, motion, lists_backwards).hits) {
-      const long degree = std::lround(std::atan2(p.y(), p.x()) * 180.0 / M_PI);
-      scan.ranges[static_cast<std::size_t>(((upside_down_ ? -degree : degree) + 360) % 360)] =
-          static_cast<float>(p.norm());
+    scan.range_max = static_cast<float>(range);
+    scan.ranges.assign(static_cast<std::size_t>(rays), std::numeric_limits<float>::infinity());
+    for (const Point& p : look(walls, truth * laser_, range, 0.0, nullptr, motion, lists_backwards, rays).hits) {
+      const long ray = std::lround(std::atan2(p.y(), p.x()) / (2.0 * M_PI) * rays);
+      scan.ranges[static_cast<std::size_t>(((upside_down_ ? -ray : ray) + rays) % rays)] = static_cast<float>(p.norm());
     }
     return scan;
   }
@@ -197,6 +206,21 @@ class LidarSlamNodeTest : public ::testing::Test {
     }
   }
 
+  /// The node says that the robot is where it is, in `pose` and, together with the odometry, in tf.
+  void expect_the_right_pose(double tolerance, double tolerance_yaw) {
+    const auto& p = robot_->pose->pose.pose;
+    EXPECT_NEAR(p.position.x, robot_->truth.x, tolerance);
+    EXPECT_NEAR(p.position.y, robot_->truth.y, tolerance);
+    EXPECT_NEAR(wrap_angle(tf2::getYaw(p.orientation) - robot_->truth.yaw), 0.0, tolerance_yaw);
+    // the correction is dated ahead, to last until the next scan
+    const rclcpp::Time ahead = robot_->time + rclcpp::Duration(300ms);
+    ASSERT_TRUE(wait_for([&] { return robot_->correction_stamp() == ahead; }));
+    const auto t = robot_->correction().transform;
+    const Pose on_map = Pose{t.translation.x, t.translation.y, tf2::getYaw(t.rotation)} * robot_->odometry;
+    EXPECT_NEAR(on_map.x, p.position.x, 1e-6);
+    EXPECT_NEAR(on_map.y, p.position.y, 1e-6);
+  }
+
   /// How a robot moves during scan number i: it stands for a moment, then it swings to and fro.
   static Pose motion(int i) { return i < 5 ? Pose{} : Pose{0.03, 0.0, i % 40 < 20 ? 0.1 : -0.1}; }
 
@@ -240,21 +264,10 @@ TEST_P(LaserMount, TheNodeCorrectsTheOdometryAndMapsBothRooms) {
   drive({0.05, 0.0, 0.0}, 30);
   EXPECT_GT(std::hypot(robot_->odometry.x - robot_->truth.x, robot_->odometry.y - robot_->truth.y), 0.3);
 
-  const auto& p = *robot_->pose;
-  EXPECT_NEAR(p.pose.pose.position.x, robot_->truth.x, 0.05);
-  EXPECT_NEAR(p.pose.pose.position.y, robot_->truth.y, 0.05);
-  EXPECT_NEAR(wrap_angle(tf2::getYaw(p.pose.pose.orientation) - robot_->truth.yaw), 0.0, 0.02);
-  EXPECT_EQ(rclcpp::Time(p.header.stamp), robot_->time);
-  EXPECT_GT(p.pose.covariance[0], 0.0);
-  EXPECT_GT(p.pose.covariance[35], 0.0);
-
-  // tf says the same: map -> odom -> base_link. The correction is dated ahead, to last until the next scan
-  const rclcpp::Time ahead = robot_->time + rclcpp::Duration(300ms);
-  ASSERT_TRUE(wait_for([&] { return robot_->correction_stamp() == ahead; }));
-  const auto t = robot_->correction().transform;
-  const Pose on_map = Pose{t.translation.x, t.translation.y, tf2::getYaw(t.rotation)} * robot_->odometry;
-  EXPECT_NEAR(on_map.x, p.pose.pose.position.x, 1e-6);
-  EXPECT_NEAR(on_map.y, p.pose.pose.position.y, 1e-6);
+  expect_the_right_pose(0.05, 0.02);
+  EXPECT_EQ(rclcpp::Time(robot_->pose->header.stamp), robot_->time);
+  EXPECT_GT(robot_->pose->pose.covariance[0], 0.0);
+  EXPECT_GT(robot_->pose->pose.covariance[35], 0.0);
 
   // the last map, not only the first: from the start the wall between the rooms hides this corner
   ASSERT_TRUE(wait_for([&] { return robot_->map_at(6.5, -1.5) == 0; }));
@@ -335,6 +348,36 @@ TEST_P(Stamps, OfAScanMayBeThoseOfItsFirstRayOrOfItsLastOne) {
 
 INSTANTIATE_TEST_SUITE_P(Laser, Stamps, ::testing::Values(false, true),
                          [](const auto& stamps) { return stamps.param ? "AtTheEnd" : "AtTheStart"; });
+
+TEST_F(LidarSlamNodeTest, ClosesALoop) {
+  start();
+  robot_->walls = round_a_block();
+  DrivingRobot way;
+  way.random.seed(5);
+  int scan = 0;
+  way.once_round([&](const Scan&) {
+    if (++scan % 2 == 0) return;  // every other one is enough
+    const int before = robot_->poses;
+    robot_->go_to(way.truth, way.odometry);
+    ASSERT_TRUE(wait_for([&] { return robot_->poses > before; })) << "no pose for scan " << scan;
+  });
+  EXPECT_GT(std::hypot(way.odometry.x - way.truth.x, way.odometry.y - way.truth.y), 1.0);
+  expect_the_right_pose(0.08, 0.02);
+
+  // the wall at the west end is there once: the robot had come back thinking that it was a metre to the right of this
+  ASSERT_TRUE(wait_for([&] { return robot_->map_at(-1.0, 0.5) == 100 && robot_->map_at(0.1, 0.5) == 0; }));
+  EXPECT_EQ(robot_->map->info.width, 1200U);  // it began with 30 m x 30 m, and the building is too large for that
+}
+
+TEST_F(LidarSlamNodeTest, FindsItsWayByWallsAsFarAsMaxRange) {
+  start(30.0);
+  robot_->walls = box(-21.0, -19.0, 23.0, 18.0);  // nothing is nearer than 18 m
+  robot_->range = 30.0;
+  robot_->rays = 1440;  // with 360, the points on such a wall are more than 30 cm apart
+  drive({0.05, 0.0, 0.01}, 80);
+  EXPECT_GT(std::abs(wrap_angle(robot_->odometry.yaw - robot_->truth.yaw)), 0.2);
+  expect_the_right_pose(0.05, 0.02);
+}
 
 TEST_F(LidarSlamNodeTest, LeavesOutWhatIsFartherThanMaxRange) {
   start(2.6);

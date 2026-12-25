@@ -1,8 +1,12 @@
 // Run the SLAM on a recorded laser log, without ROS: as fast as it goes, and the same result every time.
 //
-//   run_log LOG [--trajectory OUT.tum] [--map OUT.pgm] [--movie FOLDER]
+//   run_log LOG [--trajectory OUT.tum] [--corrected OUT.tum] [--map OUT.pgm] [--movie FOLDER]
 //
-// --movie also writes the map every few metres of the drive: FOLDER/000123.pgm is the map after scan 123.
+// --trajectory: where the robot thought it was, at every scan. --corrected: the same as it knows it in the end, because
+// closing a loop also corrects the way behind it. That one fits the map.
+//
+// --movie writes the map every few metres of the drive: FOLDER/000123.pgm is the map after scan 123, and
+// FOLDER/000123.tum the way until then.
 
 #include <algorithm>
 #include <chrono>
@@ -44,19 +48,27 @@ void write_pgm(const lidar_slam::OccupancyGrid& map, const std::string& path) {
   if (!out) throw std::runtime_error("cannot write " + path);
 }
 
-/// The name of a map in the folder of the movie.
-std::string numbered(const std::string& folder, std::size_t scan) {
-  const std::string number = std::to_string(scan);
-  return folder + "/" + std::string(number.size() < 6 ? 6 - number.size() : 0, '0') + number + ".pgm";
+void write_path(const std::vector<double>& times, const std::vector<Pose>& path, const std::string& file) {
+  TrajectoryFile out(file);
+  for (std::size_t i = 0; i < path.size(); ++i) out.add(times[i], path[i]);
 }
 
-void run(const std::string& log_path, const std::string& trajectory_path, const std::string& map_path,
-         const std::string& movie_folder) {
-  LaserLog log(log_path);
-  TrajectoryFile trajectory(trajectory_path);
+/// The files of the movie for one scan, without their endings.
+std::string numbered(const std::string& folder, std::size_t scan) {
+  const std::string number = std::to_string(scan);
+  return folder + "/" + std::string(number.size() < 6 ? 6 - number.size() : 0, '0') + number;
+}
+
+struct Files {
+  std::string log, trajectory, corrected, map, movie;  ///< the first is read, the others are written if not empty
+};
+
+void run(const Files& files) {
+  LaserLog log(files.log);
+  TrajectoryFile trajectory(files.trajectory);
   lidar_slam::TurningLaserSlam slam;
   LaserLog::Record record, next;
-  std::vector<double> milliseconds;
+  std::vector<double> times, milliseconds;
   constexpr double kMovieStep = 3.6;  // from picture to picture [m]; turning by 1 rad counts as 0.3 m
   double until_picture = 0.0;
   Pose last;
@@ -70,55 +82,61 @@ void run(const std::string& log_path, const std::string& trajectory_path, const 
     const Pose pose = slam.process(scan, record.odometry, odometry_after);
     milliseconds.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     trajectory.add(record.time, pose);
+    times.push_back(record.time);
 
     const Pose moved = last.inverse() * pose;
     until_picture -= std::hypot(moved.x, moved.y) + 0.3 * std::abs(moved.yaw);
     last = pose;
-    if (!movie_folder.empty() && until_picture <= 0.0 && slam.best().map()) {
-      write_pgm(*slam.best().map(), numbered(movie_folder, slam.best().scans() - 1));
+    if (!files.movie.empty() && until_picture <= 0.0 && slam.best().map()) {
+      const std::string name = numbered(files.movie, slam.best().scans() - 1);
+      write_pgm(*slam.best().map(), name + ".pgm");
+      write_path(times, slam.best().path(), name + ".tum");
       until_picture = kMovieStep;
     }
     std::swap(record, next);
   }
-  if (milliseconds.empty()) throw std::runtime_error(log_path + ": no scans");
+  if (milliseconds.empty()) throw std::runtime_error(files.log + ": no scans");
   const lidar_slam::Slam& best = slam.best();
-  if (!map_path.empty()) {
-    if (!best.map()) throw std::runtime_error(log_path + ": no scan to begin a map with");
-    write_pgm(*best.map(), map_path);
+  if (!files.corrected.empty()) write_path(times, best.path(), files.corrected);
+  if (!files.map.empty()) {
+    if (!best.map()) throw std::runtime_error(files.log + ": no scan to begin a map with");
+    write_pgm(*best.map(), files.map);
   }
 
   std::sort(milliseconds.begin(), milliseconds.end());
-  std::cout << best.scans() << " scans, " << best.keyframes() << " drawn, " << best.refused() << " refused; "
-            << milliseconds[milliseconds.size() / 2] << " ms per scan (median), "
-            << milliseconds[milliseconds.size() * 99 / 100] << " ms (99 %)"
+  std::cout << best.scans() << " scans, " << best.keyframes() << " drawn, " << best.refused() << " refused, "
+            << best.corrections() << " corrections by loops; " << milliseconds[milliseconds.size() / 2]
+            << " ms per scan (median), " << milliseconds[milliseconds.size() * 99 / 100] << " ms (99 %)"
             << (slam.backwards() ? "; the rays are listed backwards" : "") << "\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string log, trajectory, map, movie;
+  Files files;
   bool understood = true;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--trajectory" && i + 1 < argc) {
-      trajectory = argv[++i];
+      files.trajectory = argv[++i];
+    } else if (arg == "--corrected" && i + 1 < argc) {
+      files.corrected = argv[++i];
     } else if (arg == "--map" && i + 1 < argc) {
-      map = argv[++i];
+      files.map = argv[++i];
     } else if (arg == "--movie" && i + 1 < argc) {
-      movie = argv[++i];
-    } else if (log.empty() && arg.rfind("--", 0) != 0) {
-      log = arg;
+      files.movie = argv[++i];
+    } else if (files.log.empty() && arg.rfind("--", 0) != 0) {
+      files.log = arg;
     } else {
       understood = false;
     }
   }
-  if (log.empty() || !understood) {
-    std::cerr << "usage: run_log LOG [--trajectory OUT.tum] [--map OUT.pgm] [--movie FOLDER]\n";
+  if (files.log.empty() || !understood) {
+    std::cerr << "usage: run_log LOG [--trajectory OUT.tum] [--corrected OUT.tum] [--map OUT.pgm] [--movie FOLDER]\n";
     return 2;
   }
   try {
-    run(log, trajectory, map, movie);
+    run(files);
   } catch (const std::exception& e) {
     std::cerr << "run_log: " << e.what() << '\n';
     return EXIT_FAILURE;

@@ -139,6 +139,19 @@ def test_the_picture_shows_the_walls_where_they_are(tmp_path):
     assert (tmp_path / "room.png").read_bytes().startswith(b"\x89PNG")
 
 
+def test_the_start_stays_in_the_middle_of_a_map_that_grows():
+    pytest.importorskip("cv2")
+    import draw_movie as movie
+
+    small = np.full((40, 60), 254, dtype=np.uint8)
+    small[20, 30] = 0
+    large = movie.as_large_as(small, (80, 120))
+    assert large.shape == (80, 120)
+    assert np.argwhere(large == 0).tolist() == [[40, 60]]
+    assert (large == 205).sum() == 80 * 120 - 40 * 60
+    np.testing.assert_array_equal(movie.as_large_as(small, small.shape), small)
+
+
 def test_the_video_shows_the_robot_on_its_map():
     pytest.importorskip("cv2")
     import draw_movie as movie

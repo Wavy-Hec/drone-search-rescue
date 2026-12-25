@@ -6,7 +6,7 @@ on it. The parts exist one by one; they are not connected yet.
 | Part | State |
 |---|---|
 | Where to look next: [frontier exploration](indoor_sar/frontier.py) | works |
-| Where am I: [LiDAR SLAM](lidar_slam) in C++, with a ROS 2 node | works, also on [a recording of a real robot](#2-the-slam-on-a-recording-of-a-real-robot); does not close loops yet |
+| Where am I: [LiDAR SLAM](lidar_slam) in C++, with a ROS 2 node | works, also on [recordings of real robots](#2-the-slam-on-recordings-of-real-robots) |
 | A building and a laser for the robot in Isaac Lab: [scene](indoor_sar/isaac/scene.py) | works on the physics engine of Isaac Sim; not tried in Isaac Sim itself yet |
 | Through rooms and doors with the laser: [training task](indoor_sar/isaac/navigation.py) | ready to train |
 | All of it together, and people on the map | next |
@@ -46,8 +46,8 @@ python indoor/scripts/draw_map.py runs/isaac/floor_202.log runs/isaac/slam.tum r
 ```
 
 The way is planned beforehand on the floor plan, and the robot is steered by its exact position from the simulator. The
-SLAM gets only the laser and the odometry. On floors 200 to 211 (734 m) it was 1.6 cm off on average and never more than
-3.3 cm; the odometry alone was up to 13 m off.
+SLAM gets only the laser and the odometry. On floors 200 to 211 (734 m) it was 1.8 cm off on average and never more than
+6.6 cm; the odometry alone was up to 13 m off.
 
 Two things are simpler than on a real robot. The odometry is the true motion with a speed error of about 3 %, a small
 gyroscope error and noise. And the laser always stays level, although this walking policy leans the body 10 to 30° to one
@@ -60,7 +60,7 @@ fixed laser. `--policy model_N.pt` walks with another policy.
 These walks were made on a CPU without Isaac Sim: Isaac Lab can also run PhysX, the physics engine of Isaac Sim, by itself
 (the Python package `ovphysx`). The small changes this needed are not in the repository.
 
-## 2. The SLAM on a recording of a real robot
+## 2. The SLAM on recordings of real robots
 
 <p align="center">
   <img src="docs/real-robot.png" width="900"
@@ -69,30 +69,34 @@ These walks were made on a CPU without Isaac Sim: Isaac Lab can also run PhysX, 
 
 The recording is a [public one](http://hdl.handle.net/1721.1/62287), not mine: a robot drove for 45 minutes and about 500 m
 through the Intel Research Lab in Seattle. The SLAM ran on it with the settings of the simulated walks and mapped the
-whole floor. By the SLAM the robot ended 4 cm from where it had started; by the odometry alone it would have been 62 m
-away.
+whole floor.
 
-There is no ground truth, so I checked 252 moments when the robot was back where it had been before. In half of them the
-old and the new walls are less than 2 cm apart, in a quarter more than 20 cm, and never more than 39 cm. With 2 mm of
-noise on the ranges, in five more runs, the worst was between 25 and 63 cm. That is what closing loops would repair.
+There is no ground truth, so I checked 242 moments when the robot was back where it had been before. In half of them the
+old and the new walls are about 1 cm apart, in nine out of ten less than 3 cm, and never more than 5 cm. In five more
+runs with 2 mm of noise on the ranges the worst was between 4 and 8 cm. Before the SLAM [closed loops](#closing-loops), a
+quarter were more than 20 cm apart, and the worst 39 cm.
 
-A [second recording](http://hdl.handle.net/1721.1/62274), from MIT, fails. The robot leaves the map, which is 60 m wide,
-for 20 seconds, and after that the corridors are drawn twice. With a map of 120 m they are drawn once.
+A [second recording](http://hdl.handle.net/1721.1/62274), from MIT, is harder: 370 m on a floor of 50 m x 60 m, and once
+the odometry stands still for a second and then jumps by 50°. The SLAM maps the whole floor here, too, but less exactly:
+in the room where the robot had started, the walls are 29 cm apart when it comes back, and 5 to 30 cm in five more runs.
 
 To repeat it, make a folder `logs/` and download `intel.script.gz` into it, in a browser, from the page of the recording:
 
 ```bash
 python indoor/scripts/convert_recording.py logs/intel.script.gz logs/intel.log
-indoor/lidar_slam/build/run_log logs/intel.log --trajectory logs/intel.tum --map logs/intel.pgm
+indoor/lidar_slam/build/run_log logs/intel.log --corrected logs/intel.tum --map logs/intel.pgm
 python indoor/scripts/check_returns.py logs/intel.log logs/intel.tum --pairs 1000    # where the robot came back
 python indoor/scripts/draw_map.py logs/intel.log logs/intel.tum logs/intel.pgm --out logs/intel.png
 ```
 
+`--corrected` is the way of the robot as the SLAM knows it in the end. `--trajectory` is where the robot thought it was at
+every moment, before it had closed the later loops.
+
 The video on the [front page](../README.md#inside-search-a-building) needs ffmpeg and OpenCV, which `vision` has:
 
 ```bash
-mkdir -p logs/movie && indoor/lidar_slam/build/run_log logs/intel.log --trajectory logs/intel.tum --movie logs/movie
-python indoor/scripts/draw_movie.py logs/intel.log logs/intel.tum logs/movie --out logs/intel.mkv
+mkdir -p logs/movie && indoor/lidar_slam/build/run_log logs/intel.log --movie logs/movie
+python indoor/scripts/draw_movie.py logs/intel.log logs/movie --out logs/intel.mkv
 scripts/make_gif.sh logs/intel.mkv docs/media/slam.gif --dashboard --no-denoise --width 744 --fps 12 --hold 2 --colors 64
 ```
 
@@ -157,15 +161,37 @@ For every scan it
 1. takes the robot's own motion out of the scan, because the laser turns while the robot moves on
    ([`deskew.cpp`](lidar_slam/src/deskew.cpp)),
 2. moves its position by what the odometry says ([`slam.cpp`](lidar_slam/src/slam.cpp)),
-3. corrects it so that the scan lies on the walls of the map: point-to-line ICP, with the odometry deciding where the
-   walls say nothing, as along a corridor ([`scan_matcher.cpp`](lidar_slam/src/scan_matcher.cpp)).
+3. corrects it so that the scan lies on the walls it has drawn during the last 12 m: point-to-line ICP, with the
+   odometry deciding where the walls say nothing, as along a corridor
+   ([`scan_matcher.cpp`](lidar_slam/src/scan_matcher.cpp)),
+4. looks whether it is back in a place it drew long ago ([below](#closing-loops)).
 
 After every 20 cm or 10° it also draws the scan on the map, a log-odds occupancy grid
 ([`occupancy_grid.cpp`](lidar_slam/src/occupancy_grid.cpp)). Drawing every scan would add the small errors of a standing
 robot again and again.
 
 A typical scan takes less than half a millisecond on one core, because the nearest walls are searched only where points
-of the scan fall ([`nearby_walls.cpp`](lidar_slam/src/nearby_walls.cpp)).
+of the scan fall ([`nearby_walls.cpp`](lidar_slam/src/nearby_walls.cpp)). Once a metre it takes about 25 ms, to look for a
+known place. When a loop closes in a large building, that takes 0.1 s, and drawing the map again 0.3 s.
+
+### Closing loops
+
+On a long way round, small errors add up. When the robot comes back, it thinks that it is half a metre beside the place
+it knows, and would draw the same walls twice. So once a metre it
+
+1. draws a small map from the old scans around, and tries out where its scan fits on it
+   ([`wide_search.cpp`](lidar_slam/src/wide_search.cpp)),
+2. believes the best place only if three quarters of the scan lie on the old walls, if no other place fits nearly as
+   well, if the robot can be that far off after the way it has driven since, and if the next two scans say the same
+   ([`loop_closer.cpp`](lidar_slam/src/loop_closer.cpp)),
+3. moves all the scans it has drawn so that every step between them and every loop fits as well as possible: a pose graph,
+   solved with Gauss-Newton on a sparse system ([`pose_graph.cpp`](lidar_slam/src/pose_graph.cpp)),
+4. draws the map again.
+
+Step 2 matters most, because one wrong loop bends the whole map. In the MIT building a scan fits at one pillar as well as
+at the next, 1.6 m farther on, and between equal shelves one aisle looks just like the other.
+
+### How exact it is
 
 The [ROS 2 node](lidar_slam/src/lidar_slam_node.cpp) has the topics and frames of `slam_toolbox`, so either can be used.
 Both on the 12 walks of section 1, over ROS topics:
@@ -174,26 +200,26 @@ Both on the 12 walks of section 1, over ROS topics:
 |---|---|---|---|
 | Odometry alone | 2.2 m | 5.0 m | 13.4 m |
 | `slam_toolbox` 2.8.5, default settings | 5.7 cm | 11.0 cm | 19.7 cm |
-| **`lidar_slam`** | **1.6 cm** | **2.0 cm** | **3.3 cm** |
+| **`lidar_slam`** | **1.8 cm** | **3.3 cm** | **6.6 cm** |
 
-The averages are root mean squares over a walk. The settings of `lidar_slam` were chosen on other floors; `slam_toolbox`
-was not tuned. The simulated laser is a good one (1.5 cm noise). With the noise of a cheap one (1 cm plus 1 % of the
+The averages are root mean squares over a walk. I tuned `lidar_slam`, also with these floors in view, and `slam_toolbox`
+not at all. The simulated laser is a good one (1.5 cm noise). With the noise of a cheap one (1 cm plus 1 % of the
 distance) `lidar_slam` was 11 cm off, on 12 drives in the 2-D simulator below.
 
 The laser of these walks measures all rays at once. A real one needs about 0.1 s for a turn. On 12 drives in the 2-D
-simulator below, with such a laser (`make_lidar_log.py --turning`), `lidar_slam` was 3.5 cm off, and 21 cm without
-step 1. With a laser that measures all rays at once it was 2.8 cm.
+simulator below, with such a laser (`make_lidar_log.py --turning`), `lidar_slam` was 3.8 cm off, and 18 cm without
+step 1. With a laser that measures all rays at once it was 3.4 cm.
 
 Some drivers list the rays the wrong way round and do not say so; `rplidar_ros` does. With such a laser
-(`--turning backwards`) step 1 would do harm: 1.6 m instead of 20 cm. So at first two SLAMs run side by side, one for
+(`--turning backwards`) step 1 would do harm: 1 m instead of 18 cm. So at first two SLAMs run side by side, one for
 each order, until the robot turns and the scans of one of them do not fit its map
-([`turning_laser_slam.cpp`](lidar_slam/src/turning_laser_slam.cpp)). That gives 3.5 cm, too.
+([`turning_laser_slam.cpp`](lidar_slam/src/turning_laser_slam.cpp)). That gives 4 cm here, too.
 
 The ROS 2 node also notices drivers that stamp a scan when it is complete, not at its first ray, as `ldlidar_stl_ros2`
 does, and it does not believe times that cannot be. This was tested with simulated scans that look like those of these
 drivers, not yet with a real laser.
 
-It cannot do two things yet: close loops, and find itself again after being carried away.
+It cannot do one thing yet: find itself again after being carried away.
 
 ## Without Isaac Lab
 

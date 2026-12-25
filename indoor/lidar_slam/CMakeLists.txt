@@ -22,8 +22,9 @@ endif()
 # The SLAM itself: no ROS in it. STATIC, because ament makes shared libraries the default as soon as CMake runs a second
 # time, and then the installed node would miss this one.
 find_package(Eigen3 REQUIRED NO_MODULE)
-add_library(${PROJECT_NAME}_core STATIC src/deskew.cpp src/nearby_walls.cpp src/occupancy_grid.cpp
-  src/scan_matcher.cpp src/slam.cpp src/turning_laser_slam.cpp)
+add_library(${PROJECT_NAME}_core STATIC src/deskew.cpp src/keyframe.cpp src/loop_closer.cpp src/nearby_walls.cpp
+  src/occupancy_grid.cpp src/pose_graph.cpp src/scan_matcher.cpp src/slam.cpp src/turning_laser_slam.cpp
+  src/wide_search.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(${PROJECT_NAME}_core PUBLIC Eigen3::Eigen)
@@ -56,8 +57,8 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  set(core_tests test_deskew test_geometry test_laser_log test_nearby_walls test_occupancy_grid test_run_log
-    test_scan_matcher test_slam test_turning_laser_slam)
+  set(core_tests test_deskew test_geometry test_keyframe test_laser_log test_loop_closer test_nearby_walls
+    test_occupancy_grid test_pose_graph test_run_log test_scan_matcher test_slam test_turning_laser_slam test_wide_search)
   if(ament_cmake_FOUND)
     find_package(ament_cmake_gtest REQUIRED)
     find_package(ament_cmake_ros REQUIRED)

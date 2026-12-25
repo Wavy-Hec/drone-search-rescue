@@ -28,7 +28,11 @@ struct MatchResult {
   Pose pose;  ///< of the robot on the map: corrected if the scan fits, else the prediction
   /// Of `pose`, in x, y [m] and yaw [rad]. The errors of the map itself are not in it.
   Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
-  double overlap = 0.0;  ///< share of the points on known ground that lie near a wall
+  /// What the walls alone say about the pose, without the prediction: again the inverse of a covariance, but one that
+  /// may be endless, like along a bare corridor. Zero if the scan does not fit.
+  Eigen::Matrix3d from_walls = Eigen::Matrix3d::Zero();
+  double overlap = 0.0;   ///< share of the points on known ground that lie near a wall
+  double on_walls = 0.0;  ///< the same of all points: those on unknown ground count against it
   /// How far the points on known ground lie from the walls: the root mean square, each counted as `kernel` at most [m].
   /// NaN if nothing could be compared.
   double misfit = std::numeric_limits<double>::quiet_NaN();

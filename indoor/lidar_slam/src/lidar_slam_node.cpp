@@ -80,6 +80,7 @@ LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node(
   config_.odometry_error = number("odometry_error", config_.odometry_error);
   config_.odometry_error_yaw = number("odometry_error_yaw", config_.odometry_error_yaw);
   config_.matcher.min_overlap = number("min_overlap", config_.matcher.min_overlap);
+  config_.reach = std::max(config_.reach, max_range_ + 1.0);  // all that the laser sees, wherever it sits on the robot
   slam_ = std::make_unique<TurningLaserSlam>(config_);
 
   // latched: a node that starts later still gets the last map

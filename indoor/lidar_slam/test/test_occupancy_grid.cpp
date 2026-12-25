@@ -23,6 +23,14 @@ TEST(OccupancyGrid, ARayFreesTheCellsItCrossesAndFillsTheOneItEndsIn) {
   EXPECT_FALSE(map.occupied({7, 2}));
 }
 
+TEST(OccupancyGrid, APointVeryFarAwayIsNotOnIt) {
+  const OccupancyGrid map = small_grid();
+  for (const double far : {1e6, 1e12, -1e12}) {  // the last two do not fit into an int
+    EXPECT_FALSE(map.contains(map.cell_at({far, 2.5})));
+    EXPECT_FALSE(map.contains(map.cell_at({2.5, far})));
+  }
+}
+
 TEST(OccupancyGrid, ManyRaysThroughACellAreOneObservation) {
   OccupancyGrid once = small_grid(), often = small_grid();
   once.insert({1.5, 2.5}, {{6.5, 2.5}});

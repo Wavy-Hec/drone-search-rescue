@@ -130,7 +130,7 @@ def returns(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("log", type=Path)
-    parser.add_argument("trajectory", type=Path, help="what run_log --trajectory wrote")
+    parser.add_argument("trajectory", type=Path, help="what run_log --corrected wrote")
     parser.add_argument("--pairs", type=int, default=300, help="returns to try")
     args = parser.parse_args()
     with open(args.log) as file:

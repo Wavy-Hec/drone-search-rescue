@@ -27,7 +27,8 @@ namespace lidar_slam {
 /// the next. Unless that is 0, the node waits for the odometry at the last ray, to straighten the scan.
 ///
 /// In tf every frame has one parent, and base_link has the odometry already. So the node publishes the correction
-/// map -> odom instead of map -> base_link (REP 105): the odometry stays smooth, and only this transform jumps.
+/// map -> odom instead of map -> base_link (REP 105): the odometry stays smooth, and only this transform jumps. When a
+/// loop closes, it can jump by a metre, and the next `map` shows the building corrected.
 ///
 /// The parameters are read once, at the start. One that makes no sense stops the node there with an exception.
 class LidarSlamNode : public rclcpp::Node {

@@ -7,6 +7,15 @@
 #include <stdexcept>
 
 namespace lidar_slam {
+namespace {
+
+/// The number of the cell that lies so many metres from the origin. For a point very far away any number will do that
+/// is not on the map, but it has to fit into an int.
+int cell(double metres, double resolution) {
+  return static_cast<int>(std::clamp(std::floor(metres / resolution), -1e9, 1e9));
+}
+
+}  // namespace
 
 OccupancyGrid::OccupancyGrid(double resolution, int width, int height, const Point& origin)
     : resolution_(resolution), width_(width), height_(height), origin_(origin) {
@@ -20,8 +29,7 @@ OccupancyGrid::OccupancyGrid(double resolution, int width, int height, const Poi
 }
 
 Cell OccupancyGrid::cell_at(const Point& p) const {
-  return {static_cast<int>(std::floor((p.x() - origin_.x()) / resolution_)),
-          static_cast<int>(std::floor((p.y() - origin_.y()) / resolution_))};
+  return {cell(p.x() - origin_.x(), resolution_), cell(p.y() - origin_.y(), resolution_)};
 }
 
 Point OccupancyGrid::centre_of(const Cell& c) const {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draw what the SLAM made of a log, next to what the odometry alone would draw.
 
-    indoor/lidar_slam/build/run_log logs/intel.log --trajectory logs/intel.tum --map logs/intel.pgm
+    indoor/lidar_slam/build/run_log logs/intel.log --corrected logs/intel.tum --map logs/intel.pgm
     python indoor/scripts/draw_map.py logs/intel.log logs/intel.tum logs/intel.pgm --out logs/intel.png
 
 For a log of the simulators, ``--truth floor_202.truth.tum`` also draws where the robot really was, and ``--floor 202``

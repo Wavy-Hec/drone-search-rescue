@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -43,6 +44,25 @@ std::string head(double time_step) {
   return out.str();
 }
 
+/// A trajectory from a file: the poses, and when.
+struct Way {
+  std::vector<double> times;
+  std::vector<Pose> poses;
+};
+
+Way way_in(const std::string& path) {
+  std::ifstream in(path);
+  Way way;
+  double t, x, y, z, qx, qy, qz, qw;
+  while (in >> t >> x >> y >> z >> qx >> qy >> qz >> qw) {
+    way.times.push_back(t);
+    way.poses.push_back({x, y, 2.0 * std::atan2(qz, qw)});
+  }
+  return way;
+}
+
+double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
 }  // namespace
 
 TEST(RunLog, FollowsARobotWhoseLaserTurns) {
@@ -57,17 +77,13 @@ TEST(RunLog, FollowsARobotWhoseLaserTurns) {
   log.close();
   ASSERT_EQ(run_log(file("drive.log") + " --trajectory " + file("drive.tum") + " --map " + file("drive.pgm")), 0);
 
-  std::ifstream trajectory(file("drive.tum"));
-  double t, x, y, z, qx, qy, qz, qw;
-  std::size_t poses = 0;
-  while (trajectory >> t >> x >> y >> z >> qx >> qy >> qz >> qw) {
-    ASSERT_LT(poses, truth.size());
-    EXPECT_NEAR(t, 0.1 * static_cast<double>(poses), 1e-6);
-    EXPECT_LT(std::hypot(x - truth[poses].x, y - truth[poses].y), 0.02) << "at scan " << poses;
-    EXPECT_NEAR(wrap_angle(2.0 * std::atan2(qz, qw) - truth[poses].yaw), 0.0, 0.01) << "at scan " << poses;
-    ++poses;
+  const Way way = way_in(file("drive.tum"));
+  ASSERT_EQ(way.poses.size(), 79U);  // all but the last one: how the robot moved during it is not in the log
+  for (std::size_t i = 0; i < way.poses.size(); ++i) {
+    EXPECT_NEAR(way.times[i], 0.1 * static_cast<double>(i), 1e-6);
+    EXPECT_LT(distance(way.poses[i], truth[i]), 0.02) << "at scan " << i;
+    EXPECT_NEAR(wrap_angle(way.poses[i].yaw - truth[i].yaw), 0.0, 0.01) << "at scan " << i;
   }
-  EXPECT_EQ(poses, 79U);  // all but the last one: how the robot moved during it is not in the log
 
   // an image of 60 x 60 m around the start, with the wall between the rooms 2 m to the right of its middle
   std::ifstream image(file("drive.pgm"), std::ios::binary);
@@ -86,6 +102,49 @@ TEST(RunLog, FollowsARobotWhoseLaserTurns) {
   EXPECT_EQ(grey(0.02, 0.02), 254);                              // free where it started
   EXPECT_EQ(std::min(grey(1.98, -1.02), grey(2.02, -1.02)), 0);  // a wall
   EXPECT_EQ(grey(20.0, 20.0), 205);                              // unknown
+}
+
+TEST(RunLog, WritesTheWayAsItKnowsItInTheEnd) {
+  DrivingRobot robot;
+  robot.random.seed(5);
+  std::vector<Pose> truth;
+  std::ofstream log(file("block.log"));
+  log << head(0.0);
+  robot.once_round([&](const Scan& scan) {
+    log << line(0.1 * static_cast<double>(truth.size()), robot.odometry, scan);
+    truth.push_back(robot.truth);
+  });
+  log.close();
+  std::filesystem::remove_all(file("movie"));
+  std::filesystem::create_directory(file("movie"));
+  ASSERT_EQ(run_log(file("block.log") + " --trajectory " + file("block.tum") + " --corrected " + file("better.tum") +
+                    " --movie " + file("movie")),
+            0);
+  const Way then = way_in(file("block.tum")), now = way_in(file("better.tum"));
+  ASSERT_EQ(then.poses.size(), truth.size());
+  EXPECT_EQ(now.times, then.times);
+  double worst_then = 0.0, worst_now = 0.0;
+  for (std::size_t i = 0; i < truth.size(); ++i) {
+    worst_then = std::max(worst_then, distance(then.poses[i], truth[i]));
+    worst_now = std::max(worst_now, distance(now.poses[i], truth[i]));
+  }
+  EXPECT_GT(worst_then, 0.9);
+  EXPECT_LT(worst_now, 0.7);
+
+  // for the movie: maps, and with each the way until then, as the robot knew it at that moment
+  std::vector<std::string> pictures;
+  for (const auto& entry : std::filesystem::directory_iterator(file("movie"))) {
+    if (entry.path().extension() == ".pgm") pictures.push_back(entry.path().stem().string());
+  }
+  std::sort(pictures.begin(), pictures.end());
+  ASSERT_GT(pictures.size(), 10U);
+  for (const std::string& scan : pictures) {
+    const Way way = way_in(file("movie") + "/" + scan + ".tum");
+    const std::size_t i = std::stoul(scan);
+    ASSERT_EQ(way.poses.size(), i + 1);
+    EXPECT_EQ(way.times.back(), then.times[i]);
+    EXPECT_NEAR(distance(way.poses.back(), then.poses[i]), 0.0, 1e-5);
+  }
 }
 
 TEST(RunLog, SaysWhenItCannotDoItsWork) {
