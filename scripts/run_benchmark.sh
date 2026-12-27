@@ -53,6 +53,10 @@ for t in "${terrain_seeds[@]}"; do
   done
 done
 
+# Ctrl+C reaches the mission too, which then saves what it has. The benchmark waits for that and stops.
+interrupted=0
+trap 'interrupted=1' INT
+
 echo "== benchmark '$NAME': ${#names[@]} missions (site seeds $seeds; terrain seeds ${TERRAIN_SEEDS:-standard})"
 failed=()
 for k in "${!names[@]}"; do
@@ -61,7 +65,15 @@ for k in "${!names[@]}"; do
   ((RECORD)) && args+=(--record)
   ((DRY)) && args+=(--dry-run)
   echo "== mission $((k + 1))/${#names[@]}: ${names[k]}"
-  "$ROOT/scripts/run_demo.sh" "${args[@]}" || failed+=("${names[k]}")
+  rc=0
+  "$ROOT/scripts/run_demo.sh" "${args[@]}" || rc=$?
+  if ((interrupted)); then
+    echo "== interrupted (Ctrl+C) during ${names[k]}: no further missions, and this one is not in the table"
+    ((k)) || exit 130
+    names=("${names[@]:0:k}")
+    break
+  fi
+  ((rc == 0)) || failed+=("${names[k]}")
 done
 
 run_dirs=("${names[@]/#/"$ROOT/gcs/runs/"}") # puts the path in front of every name

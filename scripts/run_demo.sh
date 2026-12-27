@@ -74,6 +74,11 @@ if ((HEADLESS)); then gcs_cmd+=(--headless); else sim_cmd+=(--viz kit); fi
 [[ -n $TERRAIN_SEED ]] && sim_cmd+=(--terrain_seed "$TERRAIN_SEED")
 [[ -n $PILOT ]] && sim_cmd+=(--pilot "$PILOT")
 
+# Ctrl+C reaches the flight and the ground station too, and both save what they have. The video is still made of that,
+# but the walk does not start.
+interrupted=0
+trap 'interrupted=1' INT
+
 echo "== 1/3 ground station ($GCS_ENV): waits for the drone, writes gcs/runs/$NAME/ after the landing"
 if ((DRY)); then
   (in_env "$GCS_ENV" "$ROOT/gcs" "${gcs_cmd[@]}")
@@ -97,6 +102,7 @@ if ((VIDEO)); then
   (in_env "$GCS_ENV" "$ROOT/gcs" python scripts/compose_video.py --gcs "runs/$NAME" --sim "$ROOT/sim/runs/$NAME")
 fi
 
+((!interrupted)) || die "== stopped (Ctrl+C)" 130
 if ((FINALE)); then
   echo "== 3/3 rescue finale ($SIM_ENV): the custom quadruped walks to a person the drone found"
   (in_env "$SIM_ENV" "$ROOT/sim" python scripts/rescue_finale.py --report "$ROOT/gcs/runs/$NAME" --sar_seed "$SEED" \
