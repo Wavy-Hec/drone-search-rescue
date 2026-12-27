@@ -88,6 +88,7 @@ import torch
 import drone_lab.tasks  # noqa: F401  (registers the tasks)
 from drone_lab.mapping import ElevationMapper, GridSpec
 from drone_lab.paths import read_waypoint_rows, resolve_pattern
+from drone_lab.policy import load_policy
 from drone_lab.survey_io import (
     TrajectoryRecorder,
     columns,
@@ -96,7 +97,7 @@ from drone_lab.survey_io import (
     quat_xyzw_to_euler,
     resolve_run_dir,
 )
-from drone_lab.video import capture_frame, find_kit_visualizer, open_mp4_writer, playback_speedup
+from drone_lab.video import VideoRecorder, playback_speedup
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -211,76 +212,6 @@ def print_config(env_cfg: SurveyEnvCfg) -> None:
     log(f"video: {args_cli.record_video} ({args_cli.camera}), visualizers {visualizers}")
 
 
-def load_policy(checkpoint: str, env: ManagerBasedRLEnv, device: str) -> tuple[torch.nn.Module, str]:
-    """``(policy, kind)`` from an exported policy ("torchscript") or a training checkpoint ("rsl_rl")."""
-    path = Path(checkpoint).expanduser().resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"Checkpoint not found: {path}")
-    try:
-        policy = torch.jit.load(str(path), map_location=device)
-        policy.eval()
-        return policy, "torchscript"
-    except RuntimeError:  # not an exported policy, so a training checkpoint
-        pass
-    from isaaclab_rl.rsl_rl import (
-        RslRlVecEnvWrapper,
-        check_rsl_rl_version,
-        create_rsl_rl_runner,
-        handle_deprecated_rsl_rl_cfg,
-    )
-    from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
-
-    agent_cfg = load_cfg_from_registry(args_cli.task, "rsl_rl_cfg_entry_point")
-    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
-    agent_cfg.device = device
-    runner = create_rsl_rl_runner(RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions), agent_cfg)
-    runner.load(str(path), map_location=device)
-    runner.alg.eval_mode()
-    policy = runner.alg.get_policy().as_jit().to(device)
-    policy.eval()
-    return policy, "rsl_rl"
-
-
-class Video:
-    """``survey.mp4``. A problem with the video only prints a warning, so that it does not cost the flight."""
-
-    def __init__(self, sim, path: Path, step_dt: float, start_s: float):
-        self.sim = sim
-        self.viz = find_kit_visualizer(sim)
-        self.stride = max(1, args_cli.video_stride)
-        self.writer = None
-        if self.viz is None:
-            log("WARNING: no Kit visualizer is active; no video will be recorded.")
-            return
-        self.writer = open_mp4_writer(path, args_cli.video_fps)
-        speedup = playback_speedup(args_cli.video_fps, step_dt, self.stride)
-        log(
-            f"video: one frame per {step_dt * self.stride:.2f} s of flight at {args_cli.video_fps} fps = "
-            f"{speedup:g}x real time, from the carrot start (t={start_s:g} s)"
-        )
-
-    def capture(self, step: int) -> None:
-        """Record every ``stride``-th step, counted from the start of the carrot."""
-        if self.writer is None or step < 0 or step % self.stride != 0:
-            return
-        try:
-            frame = capture_frame(self.sim, self.viz)
-            if frame is not None and frame.any():
-                self.writer.append_data(frame)
-        except Exception as exc:
-            log(f"WARNING: video capture failed ({exc}); continuing without video.")
-            self.writer.close()
-            self.writer = None
-
-    def close(self) -> None:
-        if self.writer is None:
-            return
-        try:
-            self.writer.close()
-        except Exception as exc:
-            log(f"WARNING: closing the video failed ({exc})")
-
-
 class Flight:
     """What a flight leaves behind, also when it is stopped in the middle."""
 
@@ -312,7 +243,8 @@ def fly(base: ManagerBasedRLEnv, policy, ray_spacing: float, run_dir: Path) -> F
     flight = Flight(mapper, settle_steps, args_cli.max_time or default_time, base.num_envs, base.device)
     video = None
     if args_cli.record_video:
-        video = Video(base.sim, run_dir / "survey.mp4", base.step_dt, settle_s)
+        frame_dt = max(1, args_cli.video_stride) * base.step_dt
+        video = VideoRecorder(base.sim, run_dir / "survey.mp4", args_cli.video_fps, frame_dt)
     if settle_steps:
         log(f"hovering {settle_s:g} s at the path start before the carrot starts (--settle)")
 
@@ -348,11 +280,12 @@ def fly(base: ManagerBasedRLEnv, policy, ray_spacing: float, run_dir: Path) -> F
     return flight
 
 
-def flight_loop(base: ManagerBasedRLEnv, policy, obs: dict, flight: Flight, video: Video | None) -> None:
+def flight_loop(base: ManagerBasedRLEnv, policy, obs: dict, flight: Flight, video: VideoRecorder | None) -> None:
     """Fly until every drone has reached the end of its path or crashed, or until the time is up."""
     term = base.command_manager.get_term("survey_target")
     robot = base.scene["robot"]
     commanded_speed = term.cfg.speed
+    video_stride = max(1, args_cli.video_stride)
     path_end = term.path_points[torch.arange(base.num_envs, device=base.device), -1]
     active = torch.ones(base.num_envs, dtype=torch.bool, device=base.device)
     try:
@@ -371,8 +304,9 @@ def flight_loop(base: ManagerBasedRLEnv, policy, obs: dict, flight: Flight, vide
             active &= ~(crashed | truncated)
             if torch.any(active):
                 log_step(base, flight, step, torch.nonzero(active).flatten(), obs["policy"])
-            if video is not None:
-                video.capture(step - flight.settle_steps)
+            carrot_step = step - flight.settle_steps  # the video starts with the carrot
+            if video is not None and carrot_step >= 0 and carrot_step % video_stride == 0:
+                video.add_frame()
 
             near_end = torch.linalg.norm(robot.data.root_pos_w.torch - path_end, dim=-1) < 0.5
             flight.finished |= active & term.done & near_end
@@ -545,7 +479,7 @@ def main() -> None:
     with launch_simulation(env_cfg, args_cli):
         env = gym.make(args_cli.task, cfg=env_cfg)
         base = env.unwrapped
-        policy, policy_kind = load_policy(args_cli.checkpoint, base, base.device)
+        policy, policy_kind = load_policy(args_cli.checkpoint, base, base.device, args_cli.task)
         log(f"policy: {args_cli.checkpoint} ({policy_kind})")
         print(base.command_manager.get_term("survey_target"))
 

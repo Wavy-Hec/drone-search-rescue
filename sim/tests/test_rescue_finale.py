@@ -424,6 +424,12 @@ def test_the_final_leg_is_at_least_the_look_ahead_long(walk, tmp_path):
     assert all(f.stops_at_line for f in env.term.followers) and s["strict_successes"] == 1
 
 
+def test_a_robot_without_a_policy_is_refused_before_the_simulator_starts(walk, launcher):
+    with pytest.raises(SystemExit, match="has no default policy: pass --checkpoint"):
+        walk("--robot", "go2", "--plain_terrain", "--goal", "-23", "-10")
+    assert launcher.exit_status is None
+
+
 @pytest.mark.parametrize(
     ("error", "exit_status", "interrupted"),
     [

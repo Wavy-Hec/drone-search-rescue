@@ -29,7 +29,7 @@ parser.add_argument("--z_amp", type=float, default=0.0, help="Amplitude of the v
 parser.add_argument("--duration", type=float, default=30.0, help="Flight time [s].")
 parser.add_argument("--video", dest="record_video", action="store_true", help="Record trajectory.mp4 (chase camera).")
 parser.add_argument("--video_fps", type=int, default=30, help="Playback rate. One second of flight has 10 frames.")
-parser.add_argument("--out", type=str, default=None, help="Run name under runs/.")
+parser.add_argument("--out", type=str, default=None, help="Run name under runs/, or a path.")
 parser.add_argument("--print_config", action="store_true", help="Print the settings and exit without a simulator.")
 add_launcher_args(parser)
 args_cli, hydra_overrides = parser.parse_known_args()
@@ -37,13 +37,14 @@ args_cli, hydra_overrides = parser.parse_known_args()
 import csv
 import json
 import math
-from datetime import datetime
 
 import numpy as np
 import torch
 
 import drone_lab.tasks  # noqa: F401
-from drone_lab.video import capture_frame, find_kit_visualizer, open_mp4_writer, playback_speedup
+from drone_lab.policy import load_policy
+from drone_lab.survey_io import resolve_run_dir
+from drone_lab.video import VideoRecorder
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -53,34 +54,6 @@ CSV_HEADER = ["t", "x", "y", "z", "ref_x", "ref_y", "ref_z", "vx", "vy", "vz", "
 
 def log(message: str) -> None:
     print(f"[eval_trajectory] {message}")
-
-
-def load_policy(checkpoint: str, env: ManagerBasedRLEnv, device: str) -> tuple[torch.nn.Module, str]:
-    """The policy, and whether the file was a "torchscript" export or an "rsl_rl" training checkpoint."""
-    path = Path(checkpoint).expanduser().resolve()
-    try:
-        policy = torch.jit.load(str(path), map_location=device)
-        policy.eval()
-        return policy, "torchscript"
-    except RuntimeError:  # not TorchScript
-        pass
-    from isaaclab_rl.rsl_rl import (
-        RslRlVecEnvWrapper,
-        check_rsl_rl_version,
-        create_rsl_rl_runner,
-        handle_deprecated_rsl_rl_cfg,
-    )
-    from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
-
-    agent_cfg = load_cfg_from_registry(args_cli.task, "rsl_rl_cfg_entry_point")
-    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
-    agent_cfg.device = device
-    runner = create_rsl_rl_runner(RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions), agent_cfg)
-    runner.load(str(path), map_location=device)
-    runner.alg.eval_mode()
-    policy = runner.alg.get_policy().as_jit().to(device)
-    policy.eval()
-    return policy, "rsl_rl"
 
 
 def configure_env():
@@ -118,37 +91,9 @@ def configure_env():
     return env_cfg
 
 
-class Video:
-    """trajectory.mp4 from the Kit visualizer. A failure ends the video, not the evaluation."""
-
-    def __init__(self, env: ManagerBasedRLEnv, path: Path):
-        self.sim = env.sim
-        self.writer = None
-        self.visualizer = find_kit_visualizer(env.sim)
-        if self.visualizer is None:
-            log("WARNING: no Kit visualizer is active; no video will be recorded.")
-            return
-        self.writer = open_mp4_writer(path, args_cli.video_fps)
-        log(f"video at {args_cli.video_fps} fps = {playback_speedup(args_cli.video_fps, env.step_dt):g}x real time")
-
-    def add_frame(self) -> None:
-        if self.writer is None:
-            return
-        try:
-            frame = capture_frame(self.sim, self.visualizer)
-            if frame is not None and frame.any():
-                self.writer.append_data(frame)
-        except Exception as exc:
-            log(f"WARNING: video capture failed ({exc}); continuing without video.")
-            self.close()
-
-    def close(self) -> None:
-        if self.writer is not None:
-            self.writer.close()
-            self.writer = None
-
-
-def fly(env: ManagerBasedRLEnv, policy: torch.nn.Module, video: Video | None) -> tuple[np.ndarray, float | None]:
+def fly(
+    env: ManagerBasedRLEnv, policy: torch.nn.Module, video: VideoRecorder | None
+) -> tuple[np.ndarray, float | None]:
     """The flight, one row of ``CSV_HEADER`` per policy step, and when it ended early [s]."""
     reference = env.command_manager.get_term("reference")
     robot = env.scene["robot"]
@@ -223,13 +168,15 @@ def main() -> None:
             f"{type(env_cfg.sim.physics).__name__}"
         )
         return
-    run_dir = PROJECT_ROOT / "runs" / (args_cli.out or f"{datetime.now():%Y%m%d_%H%M%S}_track_{args_cli.shape}")
+    run_dir = resolve_run_dir(args_cli.out, f"track_{args_cli.shape}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     with launch_simulation(env_cfg, args_cli):
         env = gym.make(args_cli.task, cfg=env_cfg).unwrapped
-        policy, policy_kind = load_policy(args_cli.checkpoint, env, env.device)
-        video = Video(env, run_dir / "trajectory.mp4") if args_cli.record_video else None
+        policy, policy_kind = load_policy(args_cli.checkpoint, env, env.device, args_cli.task)
+        video = None
+        if args_cli.record_video:
+            video = VideoRecorder(env.sim, run_dir / "trajectory.mp4", args_cli.video_fps, env.step_dt)
         data, terminated_at = fly(env, policy, video)
         if video is not None:
             video.close()

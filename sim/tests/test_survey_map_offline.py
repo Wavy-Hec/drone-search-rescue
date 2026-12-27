@@ -17,6 +17,8 @@ pytest.importorskip("isaaclab.app")
 pytest.importorskip("isaaclab_tasks")
 
 import drone_lab.tasks.survey.mdp as survey_mdp  # noqa: E402
+import drone_lab.video  # noqa: E402
+from _viewer import FakeWriter, fake_sim, fake_visualizer  # noqa: E402
 from drone_lab.carrot import advance_carrot, interpolate_path, pad_paths  # noqa: E402
 from drone_lab.mapping import MeshHeightQuery, grid_offsets  # noqa: E402
 from drone_lab.paths import build_env_paths, waypoints_array  # noqa: E402
@@ -77,6 +79,7 @@ class _FakeEnv:
         self.term = _FakeTerm(env_cfg.commands.survey_target, self.num_envs, terrain_cfg, mesh[0])
         self.command_manager = SimpleNamespace(get_term=lambda name: self.term)
         self.closed = False
+        self.sim = fake_sim(visualizers=[fake_visualizer()])
         self._terrain = MeshHeightQuery(*mesh)
         self._pos = self.term.path_points[:, 0].clone()
         self._vel = torch.zeros(self.num_envs, 3)
@@ -146,7 +149,7 @@ def survey_map(monkeypatch):
             return envs[-1]
 
         monkeypatch.setattr(script, "launch_simulation", lambda env_cfg, args: contextlib.nullcontext())
-        monkeypatch.setattr(script, "load_policy", lambda checkpoint, env, device: (policy, "fake"))
+        monkeypatch.setattr(script, "load_policy", lambda checkpoint, env, device, task: (policy, "fake"))
         monkeypatch.setattr(gymnasium, "make", make)
         monkeypatch.setattr(survey_mdp, "terrain_mesh_from_stage", lambda prim_path: None)
         script.main()
@@ -218,6 +221,16 @@ def test_settle_zero_starts_the_carrot_at_once(survey_map, tmp_path):
     survey_map("--max_time", 1, "--settle", 0, "--no_plots", "--out", tmp_path)
     assert read_trajectory_csv(tmp_path / "trajectory.csv")["path_s"][0] > 0.0
     assert "hover" not in (tmp_path / "summary.txt").read_text()
+
+
+def test_the_video_starts_with_the_carrot_and_takes_every_nth_step(survey_map, tmp_path, monkeypatch):
+    writer = FakeWriter()
+    monkeypatch.setattr(drone_lab.video, "open_mp4_writer", lambda path, fps: writer)
+    options = ("--max_time", 5, "--settle", 2, "--no_plots", "--out", tmp_path)
+    survey_map("--video", "--video_stride", 3, *options)
+    assert len(writer.frames) == 10 and writer.closed  # steps 20, 23, ... 47 of 50
+    s = _summary(tmp_path)
+    assert (s["video_fps"], s["video_speedup"]) == (30, 9.0)
 
 
 def test_waypoints_option(survey_map, tmp_path, capsys):

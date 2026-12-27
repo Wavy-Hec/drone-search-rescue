@@ -16,7 +16,6 @@ import math
 import sys
 import time
 from dataclasses import replace
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +28,8 @@ for _src in (PROJECT_ROOT.parent / "quadruped" / "src", PROJECT_ROOT / "src"):
 
 from isaaclab.app import add_launcher_args, launch_simulation
 
+from drone_lab.policy import load_policy
+from drone_lab.survey_io import resolve_run_dir
 from drone_lab.teaming.finale.log import log
 from drone_lab.teaming.finale.plan import GOAL_BAND_M, RescuePlan, person_pose, plan_rescue
 from drone_lab.teaming.finale.sensing import WalkSensing
@@ -282,12 +283,6 @@ def leg_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> li
     return words
 
 
-def resolve_run_dir(out: str | None) -> Path:
-    if out and ("/" in out or out.startswith("~")):
-        return Path(out).expanduser().resolve()
-    return PROJECT_ROOT / "runs" / (out or f"{datetime.now():%Y%m%d_%H%M%S}_rescue")
-
-
 def configure_env(env_cfg, args: argparse.Namespace, profile: RobotProfile, plan: RescuePlan, max_time: float) -> None:
     """Put the route, the site and the options into the task's config."""
     from drone_lab.tasks.rescue.rescue_env_cfg import (
@@ -357,44 +352,13 @@ def configure_video(env_cfg, args: argparse.Namespace, plan: RescuePlan) -> None
         args.headless = True
 
 
-def load_policy(checkpoint: str, env, device: str, task: str):
-    """``(policy, kind)`` from a TorchScript file or an RSL-RL checkpoint; ``policy(obs)`` gives the actions."""
-    import torch
-
-    if not checkpoint:
-        raise SystemExit(f"{task} has no default policy: pass --checkpoint (an RSL-RL model_*.pt or a policy.pt)")
-    path = Path(checkpoint).expanduser().resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"Checkpoint not found: {path}")
-    try:
-        policy = torch.jit.load(str(path), map_location=device)
-        policy.eval()
-        return policy, "torchscript"
-    except Exception:  # not a TorchScript file, so it is a training checkpoint
-        pass
-    from isaaclab_rl.rsl_rl import (
-        RslRlVecEnvWrapper,
-        check_rsl_rl_version,
-        create_rsl_rl_runner,
-        handle_deprecated_rsl_rl_cfg,
-    )
-    from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry
-
-    agent_cfg = load_cfg_from_registry(task, "rsl_rl_cfg_entry_point")
-    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
-    agent_cfg.device = device
-    runner = create_rsl_rl_runner(RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions), agent_cfg)
-    runner.load(str(path), map_location=device)
-    runner.alg.eval_mode()
-    policy = runner.alg.get_policy().as_jit().to(device)
-    policy.eval()
-    return policy, "rsl_rl"
-
-
 def walk(
     args: argparse.Namespace, hydra_overrides: list[str], profile: RobotProfile, plan: RescuePlan, run_dir: Path
 ) -> None:
     """Walk the route in the simulator and write the results, also after an error or Ctrl+C, which are raised again."""
+    if not profile.checkpoint:
+        sys.exit(f"[rescue] {profile.task} has no default policy: pass --checkpoint (model_*.pt or policy.pt)")
+
     import gymnasium as gym
     import torch
 
@@ -543,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     args, hydra_overrides = parser.parse_known_args(argv)
     check_options(args)
     profile = robot_profile(args)
-    run_dir = resolve_run_dir(args.out)
+    run_dir = resolve_run_dir(args.out, "rescue")
     run_dir.mkdir(parents=True, exist_ok=True)
     log(f"run directory: {run_dir}")
     log(f"robot: {profile.name} ({profile.task}, {profile.physics})")

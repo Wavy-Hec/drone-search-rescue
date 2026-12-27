@@ -20,6 +20,7 @@ pytest.importorskip("isaaclab.app")
 pytest.importorskip("isaaclab_tasks")
 
 import drone_lab.video
+from _viewer import FakeWriter, fake_sim, fake_visualizer
 from drone_lab.sar.mission import TOUCHDOWN_HEIGHT
 from drone_lab.tasks.survey.mdp import commands
 
@@ -51,11 +52,7 @@ class _FakeEnv:
         self.steps_done = 0
         self.closed = False
         self.action_manager = SimpleNamespace(total_action_dim=4)
-        self.viewer = _FakeVisualizer()
-        markers = SimpleNamespace(clear_debug_vis_callback=lambda term: None, dispatch_callbacks=lambda: None)
-        self.sim = SimpleNamespace(
-            vis_marker_registry=markers, visualizers=[self.viewer], is_rendering=False, forward=lambda: None
-        )
+        self.sim = fake_sim(visualizers=[fake_visualizer()])
 
         waypoints = torch.tensor(env_cfg.commands.survey_target.waypoints)
         self.pad_z = float(waypoints[-1, 2]) - TOUCHDOWN_HEIGHT
@@ -117,33 +114,6 @@ class _FakeEnv:
         self.closed = True
 
 
-class _FakeVisualizer:
-    """The window that the video is recorded from."""
-
-    cfg = SimpleNamespace(visualizer_type="kit")
-
-    def supports_markers(self):
-        return True
-
-    def render_rgb_array(self):
-        return np.ones((4, 6, 3), np.uint8)
-
-
-class _FullDisk:
-    """An MP4 writer that has room for ``n_frames``."""
-
-    def __init__(self, n_frames: int):
-        self.room = n_frames
-
-    def append_data(self, frame):
-        if self.room == 0:
-            raise OSError(28, "No space left on device")
-        self.room -= 1
-
-    def close(self):
-        raise OSError(28, "No space left on device")
-
-
 @pytest.fixture
 def fly(monkeypatch, tmp_path):
     """Runs the script with its results in ``tmp_path/run``: ``fly(*options, **what_happens)``, see :class:`_FakeEnv`.
@@ -176,7 +146,7 @@ def fly(monkeypatch, tmp_path):
         monkeypatch.setattr(script, "prepare_mission", prepare_once)
         monkeypatch.setattr(script, "launch_simulation", lambda env_cfg, args: contextlib.nullcontext())
         monkeypatch.setattr(script, "gpu_memory_mib", lambda: 0)
-        monkeypatch.setattr(script, "setup_viewer", lambda base, mission: script.Viewer(base.viewer, None, None))
+        monkeypatch.setattr(script, "setup_viewer", lambda base, mission: script.Viewer(None, None, None))
         monkeypatch.setattr(gymnasium, "make", make)
         script.main()
         assert envs[0].closed
@@ -253,7 +223,7 @@ def test_an_error_in_flight_saves_the_mission_and_tells_the_ground_station(fly, 
 
 
 def test_a_full_disk_costs_the_video_and_not_the_flight(fly, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(drone_lab.video, "open_mp4_writer", lambda path, fps: _FullDisk(50))
+    monkeypatch.setattr(drone_lab.video, "open_mp4_writer", lambda path, fps: FakeWriter(room=50))
     m = fly("--video", "--max_time", "20")
     assert m["outcome"] == "timeout" and len(_rows(tmp_path)) == 200
     assert len(_rows(tmp_path, "mission_frames.csv")) == 50  # one row per frame that is in the file
