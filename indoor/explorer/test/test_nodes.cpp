@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <rclcpp_components/node_factory.hpp>
+#include <rosgraph_msgs/msg/clock.hpp>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -41,8 +42,10 @@ geometry_msgs::msg::TransformStamped transform(const rclcpp::Time& stamp, const 
 /// What is around the explorer: a SLAM, a laser, and wheels that note what they are told.
 class Surroundings : public rclcpp::Node {
  public:
-  Surroundings() : rclcpp::Node("surroundings"), broadcaster_(this), static_(this) {
+  explicit Surroundings(const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
+      : rclcpp::Node("surroundings", options), broadcaster_(this), static_(this) {
     const auto latched = rclcpp::QoS(1).reliable().transient_local();
+    clock_ = create_publisher<rosgraph_msgs::msg::Clock>("/clock", rclcpp::ClockQoS());
     maps_ = create_publisher<nav_msgs::msg::OccupancyGrid>("map", latched);
     scans_ = create_publisher<sensor_msgs::msg::LaserScan>("scan", rclcpp::SensorDataQoS());
     commands_ =
@@ -53,6 +56,13 @@ class Surroundings : public rclcpp::Node {
     explored_ = create_subscription<std_msgs::msg::Bool>(
         "explored", latched, [this](const std_msgs::msg::Bool& message) { explored = message.data ? 1 : 0; });
     static_.sendTransform(transform(now(), "base_link", "laser", 0.1, 0.0));
+  }
+
+  /// Set the clock of the nodes that go by /clock.
+  void set_clock(double seconds) {
+    rosgraph_msgs::msg::Clock message;
+    message.clock = rclcpp::Time(std::llround(1e9 * seconds));
+    clock_->publish(message);
   }
 
   /// A corridor of 10 m x 3 m along x. It is closed at the left end, and at the right one, too, if `closed`.
@@ -111,6 +121,7 @@ class Surroundings : public rclcpp::Node {
 
   tf2_ros::TransformBroadcaster broadcaster_;
   tf2_ros::StaticTransformBroadcaster static_;
+  rclcpp::Publisher<rosgraph_msgs::msg::Clock>::SharedPtr clock_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr maps_;
   rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr scans_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr commands_;
@@ -182,6 +193,37 @@ TEST_F(NodesTest, TheExplorerSteersAndStops) {
   around->publish_corridor(true);
   EXPECT_TRUE(wait_for([&] { return around->explored == 1; }, 5s, drive));
   EXPECT_TRUE(wait_for([&] { return around->command.linear.x == 0.0 && around->command.angular.z == 0.0; }, 1s, drive));
+}
+
+TEST_F(NodesTest, WhenTheSlamIsBackTheExplorerWaitsForItsNextPlan) {
+  const auto simulated = rclcpp::NodeOptions().append_parameter_override("use_sim_time", true);
+  const auto explorer = std::make_shared<ExplorerNode>(simulated);
+  const auto around = std::make_shared<Surroundings>(simulated);
+  executor_.add_node(explorer);
+  executor_.add_node(around);
+  around->publish_corridor(false);
+  double time = 100.0;
+  const auto scan_and_answer = [&](bool slam_works) {  // one scan every 0.1 s. Plans come with every full second
+    time += 0.1;
+    around->set_clock(time);
+    ASSERT_TRUE(
+        wait_for([&] { return explorer->now() == around->now() && explorer->now().seconds() > time - 0.01; }, 2s));
+    if (slam_works) around->publish_robot(2.0, 1.5);
+    wait_for([] { return false; }, 5ms);
+    const int before = around->commands;
+    around->publish_scan();
+    ASSERT_TRUE(wait_for([&] { return around->commands > before; }, 2s));
+  };
+  for (int i = 0; i < 25; ++i) scan_and_answer(true);
+  EXPECT_GT(around->command.linear.x, 0.4);
+  for (int i = 0; i < 40; ++i) scan_and_answer(false);
+  EXPECT_EQ(around->command.linear.x, 0.0);
+  for (int i = 0; i < 4; ++i) {  // until 106.9 s
+    scan_and_answer(true);
+    EXPECT_EQ(around->command.linear.x, 0.0) << time;
+  }
+  for (int i = 0; i < 3; ++i) scan_and_answer(true);
+  EXPECT_GT(around->command.linear.x, 0.4);
 }
 
 TEST_F(NodesTest, ARobotWithLegsStepsAwayFromAWall) {
