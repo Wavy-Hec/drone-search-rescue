@@ -80,7 +80,8 @@ from indoor_sar.isaac.scene import (
 from indoor_sar.isaac.walking import flat_ground, mlp_policy
 from indoor_sar.lidar_log import DriveLog
 from indoor_sar.people import Body, count_found, write_people
-from indoor_sar.pilot import Pilot, SimulatedCamera, SpeedControl, area_seen, from_start, read_moment, to_floor
+from indoor_sar.pilot import Pilot, SimulatedCamera, area_seen, from_start, read_moment, to_floor
+from indoor_sar.speed_control import SpeedControl
 from indoor_sar.standin import make_floor, write_floor
 
 TASK = "Isaac-Velocity-Rubble-Custom-Quad-v0"

@@ -1,4 +1,8 @@
-"""The C++ pilot of ``explorer/`` as a process: what a robot measures goes in, what it has to do comes out."""
+"""The C++ pilot of ``explorer/`` as a process: what a robot measures goes in, what it has to do comes out.
+
+The simulated camera works the same way. Below them is what reads a film, the maps a pilot has written on its way, and
+:func:`area_seen`, which scores the last one.
+"""
 
 from __future__ import annotations
 
@@ -164,26 +168,3 @@ def area_seen(film: Path, occupied: np.ndarray, resolution: float, narrow: float
         x, y = np.clip(cell, 0, np.array(known.shape[::-1]) - 1).T
         seen |= known[y, x]
     return float(seen.sum() * resolution**2), len(seen) * resolution**2
-
-
-class SpeedControl:
-    """Makes walking robots go as fast as they are told.
-
-    A walking policy ignores small speeds: told to go back at 0.05 m/s, it stands. This adds up how far each robot has
-    fallen behind, and asks for more until it moves. So it goes in steps then, but at the wanted speed on average. It
-    also brings a robot back that drifts to the side.
-    """
-
-    GAIN = 3.0  # so much faster for being a metre behind [1/s]
-    MOST = np.array([0.15, 0.15, 0.25])  # more does not count [m, m, rad]: a robot that was held must not run off
-    LIMIT = 1.0  # the walking policies were not trained for more [m/s, rad/s]
-
-    def __init__(self, robots: int, dt: float):
-        self.dt = dt
-        self.behind = np.zeros((robots, 3))  # [m, m, rad]
-
-    def __call__(self, wanted: np.ndarray, measured: np.ndarray) -> np.ndarray:
-        """What to tell the robots. All arrays are ``(robots, 3)``, with speeds as in :class:`Answer`."""
-        self.behind = np.clip(self.behind + self.dt * (wanted - measured), -self.MOST, self.MOST)
-        told = np.clip(wanted + self.GAIN * self.behind, -self.LIMIT, self.LIMIT)
-        return np.where((wanted == 0.0).all(axis=1, keepdims=True), 0.0, told)  # to stand is to stand

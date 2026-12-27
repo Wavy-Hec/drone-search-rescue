@@ -52,8 +52,8 @@ doors, and there is hardly more than one room to see.
 A robot with legs does not do exactly as it is told, and that made three things harder than in the simple simulator
 below:
 
-- It ignores small speeds. Told to go back at 5 cm/s, it stands. So `SpeedControl` in [`pilot.py`](indoor_sar/pilot.py)
-  adds up how far the robot has fallen behind, and asks for more until it moves.
+- It ignores small speeds. Told to go back at 5 cm/s, it stands. So [`SpeedControl`](indoor_sar/speed_control.py) adds
+  up how far the robot has fallen behind, and asks for more until it moves.
 - It sways, and in a doorway it can get so close to the frame that every movement seems to lead into it. Then it
   [plans a way out](#how-it-decides-where-to-go), like somebody who parks a car.
 - Its legs reach farther than its trunk: while it walks it needs about 1.1 m x 0.7 m.
