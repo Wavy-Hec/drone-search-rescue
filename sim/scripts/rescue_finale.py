@@ -15,7 +15,6 @@ import json
 import math
 import sys
 import time
-import traceback
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -394,8 +393,8 @@ def load_policy(checkpoint: str, env, device: str, task: str):
 
 def walk(
     args: argparse.Namespace, hydra_overrides: list[str], profile: RobotProfile, plan: RescuePlan, run_dir: Path
-) -> int:
-    """Walk the route in the simulator and write the results; returns the exit code."""
+) -> None:
+    """Walk the route in the simulator and write the results, also after an error or Ctrl+C, which are raised again."""
     import gymnasium as gym
     import torch
 
@@ -418,7 +417,7 @@ def walk(
         f"max time {max_time:.0f} s"
     )
 
-    exit_code, interrupted, stopped = 0, None, False
+    error = interrupted = None
     with launch_simulation(env_cfg, args):
         env = gym.make(profile.task, cfg=env_cfg)
         base = env.unwrapped
@@ -442,13 +441,15 @@ def walk(
         try:
             with torch.inference_mode():
                 run_steps(base, policy, obs, walk_log, sensing, video, math.ceil(max_time / base.step_dt))
-        except KeyboardInterrupt:
-            stopped, interrupted = True, "stopped with Ctrl+C"
+        except KeyboardInterrupt as exc:
+            error, interrupted = exc, "stopped with Ctrl+C"
             log("Ctrl+C: saving what was walked so far")
         except Exception as exc:
-            exit_code, interrupted = 1, f"walk loop error: {type(exc).__name__}: {exc}"
-            log(f"ERROR in the walk loop ({type(exc).__name__}: {exc}); saving what was walked so far")
-            traceback.print_exc()
+            error, interrupted = exc, f"walk loop error: {type(exc).__name__}: {exc}"
+            log(
+                f"ERROR in the walk loop ({type(exc).__name__}: {exc}); saving what was walked so far, "
+                "the traceback follows at the end"
+            )
         wall = time.time() - started
         rate = walk_log.steps / max(wall, 1e-6)
         log(f"walk ended after {walk_log.time_s:.1f} s sim time ({wall:.0f} s wall, {rate:.0f} steps/s)")
@@ -469,9 +470,8 @@ def walk(
             log(f"WARNING: env.close() failed ({exc})")
         # Leaving the "with" closes Isaac Sim, and that ends the process: nothing may follow.
         log(f"done: {run_dir}")
-        if stopped:
-            raise KeyboardInterrupt
-    return exit_code
+        if error is not None:
+            raise error  # for the exit status: 1 after an error, 130 after Ctrl+C
 
 
 def run_steps(
@@ -557,7 +557,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.plan_only:
         return 0
-    return walk(args, hydra_overrides, profile, plan, run_dir)
+    walk(args, hydra_overrides, profile, plan, run_dir)
+    return 0
 
 
 if __name__ == "__main__":

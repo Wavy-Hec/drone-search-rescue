@@ -162,10 +162,10 @@ class _WalkEnv:
     """The rescue env as far as the script's walk uses it.
 
     The task's own path-following command drives kinematic robots (``_world.Walker``), 0.2 m apart at the start of the
-    route. They never fall or run out of time.
+    route. They never fall or run out of time. Step ``fail_at`` raises ``error``.
     """
 
-    def __init__(self, env_cfg):
+    def __init__(self, env_cfg, fail_at: int | None = None, error: BaseException | None = None):
         import torch
 
         from drone_lab.tasks.rescue.mdp.commands import PathFollowCommand
@@ -192,6 +192,7 @@ class _WalkEnv:
         self.command_manager = SimpleNamespace(get_term=lambda name: self.term)
         self.walkers = []
         self.closed = False
+        self.steps_left, self.error = fail_at, error
 
     def _publish(self):
         import torch
@@ -220,6 +221,10 @@ class _WalkEnv:
     def step(self, actions):
         import torch
 
+        if self.steps_left is not None:
+            self.steps_left -= 1
+            if self.steps_left < 0:
+                raise self.error
         for w, command in zip(self.walkers, self.term.command.numpy().astype(float), strict=True):
             w.step(tuple(command), self.step_dt)
         self._publish()
@@ -237,28 +242,53 @@ def walk_modules():
         pytest.importorskip(module)
 
 
+class _Launcher:
+    """In place of ``launch_simulation``, which closes Isaac Sim at the end of its block. That ends the process, with
+    an ``exit_status`` that depends on what leaves the block."""
+
+    exit_status: int | None = None
+
+    @contextlib.contextmanager
+    def __call__(self, env_cfg, args):
+        try:
+            yield
+            self.exit_status = 0
+        except KeyboardInterrupt:
+            self.exit_status = 130
+            raise
+        except Exception:
+            self.exit_status = 1
+            raise
+
+
 @pytest.fixture
-def walk(walk_modules, monkeypatch, tmp_path):
+def launcher():
+    return _Launcher()
+
+
+@pytest.fixture
+def walk(walk_modules, launcher, monkeypatch, tmp_path):
     """Run the script with :class:`_WalkEnv` as the simulator: ``walk(*argv)`` returns the env, ``plan.json``,
     ``summary.json`` and ``summary.txt``. The run folder is ``tmp_path``."""
     import gymnasium
     import torch
 
     finale = _load_finale()
-    envs = []
+    envs, what_happens = [], {}
 
     def make(task, cfg):
-        envs.append(_WalkEnv(cfg))
+        envs.append(_WalkEnv(cfg, **what_happens))
         return envs[-1]
 
     def load_policy(checkpoint, env, device, task):
         return (lambda obs: torch.zeros(obs.shape[0], 12)), "stand-in"
 
-    monkeypatch.setattr(finale, "launch_simulation", lambda env_cfg, args: contextlib.nullcontext())
+    monkeypatch.setattr(finale, "launch_simulation", launcher)
     monkeypatch.setattr(finale, "load_policy", load_policy)
     monkeypatch.setattr(gymnasium, "make", make)
 
-    def run(*argv: str):
+    def run(*argv: str, **events):
+        what_happens.update(events)
         assert finale.main([*argv, "--out", str(tmp_path)]) == 0
         (env,) = envs
         assert env.closed
@@ -392,6 +422,24 @@ def test_the_final_leg_is_at_least_the_look_ahead_long(walk, tmp_path):
     assert plan["approach_cfg"]["lookahead_m"] == plan["approach_cfg"]["leg_min_m"] == 1.0 and leg >= 1.0
     assert env.term.planned_route.final_leg_m == leg and all(f.cfg.lookahead_m == 1.0 for f in env.term.followers)
     assert all(f.stops_at_line for f in env.term.followers) and s["strict_successes"] == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "exit_status", "interrupted"),
+    [
+        (RuntimeError("simulated PhysX failure"), 1, "walk loop error: RuntimeError: simulated PhysX failure"),
+        (KeyboardInterrupt(), 130, "stopped with Ctrl+C"),
+    ],
+)
+def test_a_walk_that_breaks_off_is_saved_and_ends_with_an_error(
+    walk, launcher, tmp_path, error, exit_status, interrupted
+):
+    with pytest.raises(type(error)):
+        walk("--plain_terrain", "--goal", "-23", "-10", "--standoff", "0", fail_at=50, error=error)
+    assert launcher.exit_status == exit_status
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["interrupted"] == interrupted and np.isclose(summary["sim_time_s"], 1.0)
+    assert (tmp_path / "walk.csv").exists()
 
 
 @pytest.fixture
