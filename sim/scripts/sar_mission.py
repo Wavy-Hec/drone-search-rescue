@@ -339,84 +339,14 @@ def fly(base, policy, plan: MissionPlan, stream, clearance: ClearanceMonitor, vi
 
     Ctrl+C and errors end up in the result, so that the mission can be saved first.
     """
-    step_dt = base.step_dt
-    term = base.command_manager.get_term("survey_target")
-    robot = base.scene["robot"]
-    scanner = base.scene.sensors["mapping_scanner"]
-    camera = base.scene.sensors["sar_camera"]
-    contacts = base.scene.sensors["contact_forces"]
-    settle_steps = max(0, round(args_cli.settle / step_dt))
     max_time = args_cli.max_time or (1.5 * plan.length / min(args_cli.speed, 1.0) + 60.0)
-    motors_off = torch.full((base.num_envs, base.action_manager.total_action_dim), ZERO_THRUST, device=base.device)
     flight = Flight(vram_peak_mib=gpu_memory_mib())
     obs, _ = base.reset()
-    pos = robot.data.root_pos_w.torch[0].cpu().numpy()
-    hits = None
     t_wall = time.time()
     print(f"[sar_mission] flying: {plan.length:.0f} m planned, time limit {max_time:.0f} s", flush=True)
     try:
         with torch.inference_mode():
-            for step in range(math.ceil(max_time / step_dt)):
-                s = flight.s = float(term.s[0])
-                phase = plan.phase(s)
-                term.cfg.speed = 0.0 if step < settle_steps else plan.speed(s)
-                actions = motors_off if flight.touchdown_t is not None else policy(obs["policy"])
-                if viewer is not None:
-                    t0 = time.perf_counter()
-                    viewer.update(pos, hits, step_dt)
-                    flight.viewer_ms.append(ms_since(t0))
-
-                t0 = time.perf_counter()
-                obs, _, terminated, _, _ = base.step(actions)
-                _ = camera.data  # without a window the camera renders when it is read: part of the step's time
-                torch.cuda.synchronize()
-                flight.step_ms.append(ms_since(t0))
-                t = flight.t = (step + 1) * step_dt
-
-                if bool(terminated[0]):  # the env has been reset already, so there is nothing left to stream
-                    flight.outcome = "crashed"
-                    print(f"[sar_mission] the drone crashed (flip / fall) at t={t:.1f} s in phase {phase}")
-                    break
-                force = contact_force(contacts)
-                if force > 1.0 and flight.touchdown_t is None:
-                    if phase not in ("descent", "touchdown"):
-                        flight.outcome = "crashed"
-                        print(f"[sar_mission] collision ({force:.1f} N) at t={t:.1f} s in phase {phase}")
-                        break
-                    flight.touchdown_t = t
-                    print(f"[sar_mission] touchdown at t={t:.1f} s: motors off", flush=True)
-                if flight.touchdown_t is not None:
-                    phase = "landed"
-
-                pos = robot.data.root_pos_w.torch[0].cpu().numpy()
-                hits = scanner.data.ray_hits_w.torch[0].cpu().numpy()
-                clearance.update(t, pos, phase, hits)
-                if stream is not None:
-                    t0 = time.perf_counter()
-                    stream.telemetry(t, robot, wp_index=plan.waypoint_index(s), carrot=term.carrot_w[0], phase=phase)
-                    stream.scan(t, scanner)
-                    if step % max(1, args_cli.camera_every) == 0:
-                        flight.camera_frames += send_camera_frame(stream, t, camera)
-                    flight.stream_ms.append(ms_since(t0))
-                flight.rows.append(trajectory_row(t, phase, pos, robot, term))
-                if video is not None and step >= settle_steps:
-                    record_frame(video, flight)
-
-                if step % 100 == 0:
-                    flight.vram_peak_mib = max(flight.vram_peak_mib, gpu_memory_mib())
-                if step % 200 == 0:
-                    rate = (step + 1) / max(time.time() - t_wall, 1e-6)
-                    print(
-                        f"[sar_mission] t={t:6.1f} s  {phase:9s} {100 * s / plan.length:5.1f} %  "
-                        f"z {pos[2]:5.2f} m  sim {rate:4.1f} steps/s",
-                        flush=True,
-                    )
-                if flight.touchdown_t is not None and t - flight.touchdown_t >= 1.0:
-                    flight.outcome = "landed"
-                    break
-                if bool(term.done[0]) and float(term.time_since_done[0]) > 5.0:
-                    flight.outcome = "complete"  # hovers over the pad without touching it
-                    break
+            flight_loop(base, policy, obs, plan, max_time, flight, stream, clearance, viewer, video)
     except KeyboardInterrupt:
         flight.outcome = "aborted"
         print(f"\n[sar_mission] Ctrl+C at t={flight.t:.1f} s: ending the mission")
@@ -429,6 +359,91 @@ def fly(base, policy, plan: MissionPlan, stream, clearance: ClearanceMonitor, vi
     flight.wall_s = time.time() - t_wall
     flight.vram_peak_mib = max(flight.vram_peak_mib, gpu_memory_mib())
     return flight
+
+
+def flight_loop(
+    base, policy, obs, plan: MissionPlan, max_time, flight: Flight, stream, clearance, viewer, video
+) -> None:
+    """The steps of :func:`fly` until the mission is over. ``flight`` gets what happens in them and how it ended."""
+    step_dt = base.step_dt
+    term = base.command_manager.get_term("survey_target")
+    robot = base.scene["robot"]
+    scanner = base.scene.sensors["mapping_scanner"]
+    camera = base.scene.sensors["sar_camera"]
+    contacts = base.scene.sensors["contact_forces"]
+    settle_steps = max(0, round(args_cli.settle / step_dt))
+    motors_off = torch.full((base.num_envs, base.action_manager.total_action_dim), ZERO_THRUST, device=base.device)
+    pos = robot.data.root_pos_w.torch[0].cpu().numpy()
+    hits = None
+    started = time.time()
+    for step in range(math.ceil(max_time / step_dt)):
+        s = flight.s = float(term.s[0])
+        phase = plan.phase(s)
+        term.cfg.speed = 0.0 if step < settle_steps else plan.speed(s)
+        actions = motors_off if flight.touchdown_t is not None else policy(obs["policy"])
+        if viewer is not None:
+            t0 = time.perf_counter()
+            viewer.update(pos, hits, step_dt)
+            flight.viewer_ms.append(ms_since(t0))
+
+        t0 = time.perf_counter()
+        obs, _, terminated, _, _ = base.step(actions)
+        _ = camera.data  # without a window the camera renders when it is read: part of the step's time
+        torch.cuda.synchronize()
+        flight.step_ms.append(ms_since(t0))
+        t = flight.t = (step + 1) * step_dt
+
+        if bool(terminated[0]):  # the env has been reset already, so there is nothing left to stream
+            flight.outcome = "crashed"
+            print(f"[sar_mission] the drone crashed (flip / fall) at t={t:.1f} s in phase {phase}")
+            return
+        force = contact_force(contacts)
+        if force > 1.0 and flight.touchdown_t is None:
+            if phase not in ("descent", "touchdown"):
+                flight.outcome = "crashed"
+                print(f"[sar_mission] collision ({force:.1f} N) at t={t:.1f} s in phase {phase}")
+                return
+            flight.touchdown_t = t
+            print(f"[sar_mission] touchdown at t={t:.1f} s: motors off", flush=True)
+        if flight.touchdown_t is not None:
+            phase = "landed"
+
+        pos = robot.data.root_pos_w.torch[0].cpu().numpy()
+        hits = scanner.data.ray_hits_w.torch[0].cpu().numpy()
+        clearance.update(t, pos, phase, hits)
+        if stream is not None:
+            stream_step(stream, base, plan, flight, step, phase)
+        flight.rows.append(trajectory_row(t, phase, pos, robot, term))
+        if video is not None and step >= settle_steps:
+            record_frame(video, flight)
+
+        if step % 100 == 0:
+            flight.vram_peak_mib = max(flight.vram_peak_mib, gpu_memory_mib())
+        if step % 200 == 0:
+            rate = (step + 1) / max(time.time() - started, 1e-6)
+            print(
+                f"[sar_mission] t={t:6.1f} s  {phase:9s} {100 * s / plan.length:5.1f} %  "
+                f"z {pos[2]:5.2f} m  sim {rate:4.1f} steps/s",
+                flush=True,
+            )
+        if flight.touchdown_t is not None and t - flight.touchdown_t >= 1.0:
+            flight.outcome = "landed"
+            return
+        if bool(term.done[0]) and float(term.time_since_done[0]) > 5.0:
+            flight.outcome = "complete"  # hovers over the pad without touching it
+            return
+
+
+def stream_step(stream, base, plan: MissionPlan, flight: Flight, step: int, phase: str) -> None:
+    """Send the ground station the state of the drone, its scan and its camera image."""
+    t0 = time.perf_counter()
+    sensors = base.scene.sensors
+    carrot = base.command_manager.get_term("survey_target").carrot_w[0]
+    stream.telemetry(flight.t, base.scene["robot"], wp_index=plan.waypoint_index(flight.s), carrot=carrot, phase=phase)
+    stream.scan(flight.t, sensors["mapping_scanner"])
+    if step % max(1, args_cli.camera_every) == 0:
+        flight.camera_frames += send_camera_frame(stream, flight.t, sensors["sar_camera"])
+    flight.stream_ms.append(ms_since(t0))
 
 
 def ms_since(t0: float) -> float:
