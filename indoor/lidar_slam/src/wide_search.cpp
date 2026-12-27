@@ -8,8 +8,8 @@ namespace lidar_slam {
 namespace {
 
 constexpr double kStep = 0.10, kStepYaw = 0.10;  // from pose to pose [m], [rad]
-constexpr std::size_t kPoints = 90;              // so many points of the scan are enough for a rough look
-constexpr std::size_t kStarts = 6;               // match() goes on from so many poses
+constexpr std::size_t kPoints = 90;              // this many points of the scan are enough for a rough look
+constexpr std::size_t kStarts = 6;               // match() goes on from this many poses, besides the guess itself
 
 /// For every cell, whether there is a wall in it or up to `around` cells beside it.
 std::vector<char> next_to_a_wall(const OccupancyGrid& map, int around) {
@@ -68,14 +68,14 @@ std::vector<Try> look_around(const OccupancyGrid& map, const std::vector<Point>&
 }  // namespace
 
 std::vector<MatchResult> search(const OccupancyGrid& map, const std::vector<Point>& points, const Pose& guess,
-                                double reach, double reach_yaw, const MatcherConfig& config) {
+                                double reach, double reach_yaw) {
+  const MatcherConfig config;
   if (points.size() < config.min_points) return {};
   std::vector<Pose> starts = {guess};
   for (const Try& next : look_around(map, points, guess, reach, reach_yaw)) {
     if (starts.size() > kStarts) break;
     const bool is_new = std::none_of(starts.begin(), starts.end(), [&](const Pose& start) {
-      return std::hypot(next.pose.x - start.x, next.pose.y - start.y) < 0.25 &&
-             std::abs(wrap_angle(next.pose.yaw - start.yaw)) < 0.1;
+      return distance(next.pose, start) < 0.25 && std::abs(wrap_angle(next.pose.yaw - start.yaw)) < 0.1;
     });
     if (is_new) starts.push_back(next.pose);
   }

@@ -10,9 +10,7 @@
 using namespace lidar_slam;
 using namespace lidar_slam::testing;
 
-namespace {
-double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
-}  // namespace
+namespace {}  // namespace
 
 /// With a laser that lists its rays in the order in which it measures them (false), and with one that does not (true).
 class TurningLaser : public ::testing::TestWithParam<bool> {

@@ -41,7 +41,7 @@ WallSpot wall_spot(const OccupancyGrid& map, const Cell& c) {
 
 NearbyWalls::NearbyWalls(const OccupancyGrid& map, double reach) : map_(map), reach_(reach) {
   const int n = static_cast<int>(std::ceil(reach / map.resolution()));
-  // from the centre of a cell to the edge of another one, so many cells away
+  // from the centre of a cell to the edge of another one, this many cells away
   const auto gap = [&](int cells) { return std::max(0.0, std::abs(cells) - 0.5) * map.resolution(); };
   for (int y = -n; y <= n; ++y) {
     for (int x = -n; x <= n; ++x) neighbours_.push_back({x, y, gap(x) * gap(x) + gap(y) * gap(y)});

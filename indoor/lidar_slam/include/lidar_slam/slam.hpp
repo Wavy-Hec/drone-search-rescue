@@ -20,8 +20,8 @@ struct SlamConfig {
   double map_size = 60.0;           ///< side of the square map, centred on the start [m]; doubled when it is too small
   double keyframe_distance = 0.20;  ///< a scan is drawn on the map after driving this far [m]
   double keyframe_yaw = 0.17;       ///< or turning this much [rad]
-  double recent = 12.0;             ///< a scan is matched with what the robot has drawn during the last so many metres
-  double reach = 15.0;              ///< and with walls that are at most so far from its way [m]
+  double recent = 12.0;             ///< a scan is matched with what the robot has drawn on its last metres,
+  double reach = 15.0;              ///< and with walls that are at most this far from its way [m]
   // how wrong one step of the odometry, from scan to scan, may be (standard deviations)
   double odometry_error = 0.10;      ///< share of the distance driven, and of the angle turned
   double odometry_error_yaw = 0.05;  ///< heading error per metre driven [rad/m]
@@ -99,7 +99,7 @@ class Slam {
   std::optional<OccupancyGrid> recent_;  ///< drawn from the keyframes of the last metres: here the scans are matched
   std::size_t first_recent_ = 0;         ///< the oldest of them
   mutable std::optional<OccupancyGrid> map_;
-  mutable std::size_t on_map_ = 0;  ///< so many of the keyframes are drawn on `map_`
+  mutable std::size_t on_map_ = 0;  ///< the number of keyframes that are drawn on `map_`
 
   Pose pose_;
   Eigen::Matrix3d covariance_ = Eigen::Matrix3d::Zero();

@@ -10,11 +10,7 @@
 using namespace lidar_slam;
 using namespace lidar_slam::testing;
 
-namespace {
-
-double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
-
-}  // namespace
+namespace {}  // namespace
 
 TEST(WideSearch, FindsARobotThatIsFarFromWhereItThinksItIs) {
   const auto walls = two_rooms();

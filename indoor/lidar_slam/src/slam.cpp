@@ -11,11 +11,11 @@ namespace lidar_slam {
 namespace {
 
 // Both ends of a step were matched with nearly the same walls, so most of their error is the same and cancels out. The
-// walls know a step better than a pose, and count so many times.
+// walls know a step better than a pose, and count this many times.
 constexpr double kSameWalls = 16.0;
 // a loop that is off by less than this is not worth drawing the map again
 constexpr double kWorthIt = 0.03, kWorthItYaw = 0.01;  // [m], [rad]
-// on the map of the last metres there are at most so many scans, and so many that are too old before it is drawn again
+// The map of the last metres has at most this many scans. It is drawn again when this many of them are too old.
 constexpr std::size_t kMostRecent = 200, kTooOld = 20;
 // The map of everything grows up to this size [m]. It takes half a gigabyte then.
 constexpr double kLargestMap = 250.0;
@@ -129,8 +129,7 @@ bool Slam::close(const std::vector<Link>& loops) {
   links_.insert(links_.end(), loops.begin(), loops.end());
   const bool fit = std::none_of(loops.begin(), loops.end(), [&](const Link& loop) {
     const Pose seen = keyframes_[loop.from].pose.inverse() * keyframes_[loop.to].pose;
-    return std::hypot(seen.x - loop.motion.x, seen.y - loop.motion.y) > kWorthIt ||
-           std::abs(wrap_angle(seen.yaw - loop.motion.yaw)) > kWorthItYaw;
+    return distance(seen, loop.motion) > kWorthIt || std::abs(wrap_angle(seen.yaw - loop.motion.yaw)) > kWorthItYaw;
   });
   if (fit) return false;
 

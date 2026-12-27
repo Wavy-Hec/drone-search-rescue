@@ -16,6 +16,6 @@ namespace lidar_slam {
 /// wall. Then match() goes on from the best few of these poses. Returns what it finds there, the closest fit first;
 /// nothing if the scan does not fit anywhere. A place a little farther away can be among it.
 std::vector<MatchResult> search(const OccupancyGrid& map, const std::vector<Point>& points, const Pose& guess,
-                                double reach, double reach_yaw, const MatcherConfig& config = {});
+                                double reach, double reach_yaw);
 
 }  // namespace lidar_slam

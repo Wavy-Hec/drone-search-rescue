@@ -10,23 +10,21 @@
 namespace lidar_slam {
 namespace {
 
-constexpr double kEvery = 1.0;  // look again after so many metres
+constexpr double kEvery = 1.0;  // it looks for old places again after this way [m]
 constexpr double kNear = 3.0;   // the old keyframe may be this far away [m]
-// The small map is drawn from the scans of so many metres before it and after it, but at most so many on either side.
+// The small map is drawn from the scans of the last 12 m before it and the 4 m after it, at most 100 on either side.
 // Before it are more, for a laser that looks ahead. On the way back it sees the other end of everything, and that was
 // drawn from there, before the robot came by.
-constexpr double kBefore = 12.0, kAfter = 4.0;
+constexpr double kBefore = 12.0, kAfter = 4.0;  // [m]
 constexpr std::size_t kMost = 100;
-constexpr double kOff = 1.5, kOffYaw = 0.3;          // the robot may be so wrong about where it is [m], [rad]
-constexpr double kOffAtFirst = 0.2;                  // but only so much right after it was at the old place,
-constexpr double kOffPerMetre = 0.02;                // and so much more for every metre it has driven since
-constexpr double kOnWalls = 0.75;                    // share of the scan that has to lie on the old walls
-constexpr double kBetter = 0.10;                     // and so much less of it at any other place
-constexpr std::size_t kInARow = 3;                   // so many scans have to say the same
+constexpr double kOff = 1.5, kOffYaw = 0.3;          // the SLAM can be this wrong about the robot [m], [rad]
+constexpr double kOffAtFirst = 0.2;                  // right after the old place only this much [m],
+constexpr double kOffPerMetre = 0.02;                // and this much more for every metre it has driven since
+constexpr double kOnWalls = 0.75;                    // this share of the scan has to lie on the old walls
+constexpr double kBetter = 0.10;                     // at any other place the share has to be smaller by this
+constexpr std::size_t kInARow = 3;                   // this many scans have to say the same,
 constexpr double kAgree = 0.10, kAgreeYaw = 0.05;    // up to this [m], [rad]
 constexpr double kError = 0.01, kErrorYaw = 0.0035;  // of the match and the small map together [m], [rad]
-
-double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
 }  // namespace
 
@@ -51,19 +49,19 @@ std::vector<Link> LoopCloser::look(const std::vector<Keyframe>& keyframes) {
 }
 
 std::optional<Link> LoopCloser::recognise(const std::vector<Keyframe>& keyframes) const {
-  const std::size_t now = keyframes.size() - 1;
-  const Keyframe& last = keyframes[now];
+  const std::size_t newest = keyframes.size() - 1;
+  const Keyframe& last = keyframes[newest];
   std::optional<std::size_t> nearest;
-  std::size_t old = 0;  // so many of the keyframes are old
-  for (; old < now && last.driven - keyframes[old].driven > recent_; ++old) {
+  std::size_t old = 0;  // the number of keyframes that are old
+  for (; old < newest && last.driven - keyframes[old].driven > recent_; ++old) {
     const double away = distance(keyframes[old].pose, last.pose);
     if (away < (nearest ? distance(keyframes[*nearest].pose, last.pose) : kNear)) nearest = old;
   }
   if (!nearest) return std::nullopt;
 
   const auto [first, end] = around(keyframes, *nearest, kBefore, kAfter, kMost);
-  const OccupancyGrid then = draw_map(keyframes, first, std::min(end, old), resolution_, reach_);
-  const std::vector<MatchResult> found = search(then, last.scan.hits, last.pose, kOff, kOffYaw);
+  const OccupancyGrid old_map = draw_map(keyframes, first, std::min(end, old), resolution_, reach_);
+  const std::vector<MatchResult> found = search(old_map, last.scan.hits, last.pose, kOff, kOffYaw);
   const auto best = std::find_if(found.begin(), found.end(),  // the first one is the closest fit
                                  [](const MatchResult& match) { return match.on_walls > kOnWalls; });
   if (best == found.end()) return std::nullopt;
@@ -76,7 +74,7 @@ std::optional<Link> LoopCloser::recognise(const std::vector<Keyframe>& keyframes
   });
   if (unclear) return std::nullopt;  // like along a bare corridor, or between pillars that look alike
   const Eigen::Vector3d error(kError, kError, kErrorYaw);
-  return Link{*nearest, now, keyframes[*nearest].pose.inverse() * best->pose,
+  return Link{*nearest, newest, keyframes[*nearest].pose.inverse() * best->pose,
               error.cwiseAbs2().cwiseInverse().asDiagonal()};
 }
 

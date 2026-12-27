@@ -9,7 +9,7 @@
 namespace lidar_slam {
 namespace {
 
-/// The number of the cell that lies so many metres from the origin. For a point very far away any number will do that
+/// The number of the cell that lies this many metres from the origin. For a point very far away any number will do that
 /// is not on the map, but it has to fit into an int.
 int cell(double metres, double resolution) {
   return static_cast<int>(std::clamp(std::floor(metres / resolution), -1e9, 1e9));

@@ -15,8 +15,6 @@ Eigen::Matrix3d known_to(double error, double error_yaw) {
   return Eigen::Vector3d(error, error, error_yaw).cwiseAbs2().cwiseInverse().asDiagonal();
 }
 
-double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
-
 /// A place the robot has recognised, measured without any error.
 Link loop(const std::vector<Pose>& poses, std::size_t from, std::size_t to) {
   return {from, to, poses[from].inverse() * poses[to], known_to(0.02, 0.007)};

@@ -61,8 +61,6 @@ Way way_in(const std::string& path) {
   return way;
 }
 
-double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
-
 }  // namespace
 
 TEST(RunLog, FollowsARobotWhoseLaserTurns) {

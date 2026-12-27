@@ -25,6 +25,9 @@ class TurningLaserSlam {
   /// Returns the robot's pose on the map at the first one.
   Pose process(const Scan& scan, const Pose& odometry, const Pose& odometry_after);
 
+  /// The last scan, straightened: as the robot would have seen it from where it was at the first ray.
+  const Scan& scan() const { return scans_[backwards()]; }
+
   /// The SLAM whose scans fit better so far. The next process() may change that.
   const Slam& best() const { return backwards() ? *slams_[1] : *slams_[0]; }
   /// Whether that is the one that takes the rays backwards.
@@ -32,6 +35,7 @@ class TurningLaserSlam {
 
  private:
   std::array<std::optional<Slam>, 2> slams_;  ///< [0] takes the rays as they are listed, [1] backwards
+  std::array<Scan, 2> scans_;                 ///< the last one, for each of them
   int votes_ = 0;                             ///< scans that fitted better in [0], minus those that did in [1]
 };
 

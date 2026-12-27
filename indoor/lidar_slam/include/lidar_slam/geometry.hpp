@@ -46,6 +46,13 @@ struct Pose {
   }
 };
 
+inline double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+/// How far a robot has got after a share of a motion, 0 to 1, if it moves evenly.
+inline Pose part_of(const Pose& motion, double share) {
+  return {share * motion.x, share * motion.y, share * motion.yaw};
+}
+
 /// One turn of the laser, in the robot's frame.
 struct Scan {
   Point sensor = Point::Zero();  ///< where the laser sits on the robot

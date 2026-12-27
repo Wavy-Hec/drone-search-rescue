@@ -93,11 +93,11 @@ MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, co
   NearbyWalls walls(map, 3.0 * config.kernel);  // farther away a wall would hardly pull any more
   const Eigen::Matrix3d information = prediction_covariance.inverse();
   Pose pose = prediction;
-  System now = linearise(walls, points, pose, prediction, information, config);
+  System system = linearise(walls, points, pose, prediction, information, config);
   for (int i = 0; i < config.max_iterations; ++i) {
-    const Eigen::Vector3d step = -now.h.ldlt().solve(now.b);
+    const Eigen::Vector3d step = -system.h.ldlt().solve(system.b);
     pose = {pose.x + step.x(), pose.y + step.y(), wrap_angle(pose.yaw + step.z())};
-    now = linearise(walls, points, pose, prediction, information, config);  // with the walls that are nearest now
+    system = linearise(walls, points, pose, prediction, information, config);  // with the walls nearest to this pose
     if (step.head<2>().norm() < 1e-4 && std::abs(step.z()) < 1e-5) break;
   }
 
@@ -113,8 +113,8 @@ MatchResult match(const OccupancyGrid& map, const std::vector<Point>& points, co
   if (near < config.min_points || result.overlap < config.min_overlap) return result;
   result.verdict = MatchResult::Verdict::kFits;
   result.pose = pose;
-  result.covariance = now.h.inverse();  // the steeper the cost around the minimum, the better the pose is known
-  result.from_walls = now.h - information;
+  result.covariance = system.h.inverse();  // the steeper the cost around the minimum, the better the pose is known
+  result.from_walls = system.h - information;
   return result;
 }
 

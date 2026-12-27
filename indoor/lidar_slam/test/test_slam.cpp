@@ -11,8 +11,6 @@ using namespace lidar_slam;
 using namespace lidar_slam::testing;
 
 namespace {
-double distance(const Pose& a, const Pose& b) { return std::hypot(a.x - b.x, a.y - b.y); }
-
 /// The SLAM on a robot that drives.
 struct Drive {
   explicit Drive(unsigned seed) { robot.random.seed(seed); }

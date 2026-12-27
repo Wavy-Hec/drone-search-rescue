@@ -23,8 +23,10 @@ Pose TurningLaserSlam::process(const Scan& scan, const Pose& odometry, const Pos
   const bool moved = std::hypot(motion.x, motion.y) + turned > 1e-6;
   if (moved && votes_ == 0 && !slams_[1]) slams_[1] = slams_[0];
 
-  if (slams_[0]) slams_[0]->process(deskew(scan, odometry, odometry_after), odometry);
-  if (slams_[1]) slams_[1]->process(deskew(reversed(scan), odometry, odometry_after), odometry);
+  scans_ = {deskew(scan, odometry, odometry_after), deskew(reversed(scan), odometry, odometry_after)};
+  for (std::size_t i : {0, 1}) {
+    if (slams_[i]) slams_[i]->process(scans_[i], odometry);
+  }
 
   // which of the two scans lies closer to the walls of its own map?
   if (slams_[0] && slams_[1] && turned > 0.03) {

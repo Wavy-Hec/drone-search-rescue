@@ -9,8 +9,7 @@ Scan deskew(const Scan& scan, const Pose& start, const Pose& end) {
   const Pose motion = start.inverse() * end;  // of the whole turn, as seen from `start`
   Scan straight = scan;
   for (std::size_t i = 0; i < scan.hits.size(); ++i) {
-    const double share = scan.when[i];
-    const Pose robot{share * motion.x, share * motion.y, share * motion.yaw};  // when it measured hit i
+    const Pose robot = part_of(motion, scan.when[i]);  // when it measured hit i
     straight.hits[i] = robot * scan.hits[i];
   }
   return straight;

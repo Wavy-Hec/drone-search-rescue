@@ -66,7 +66,7 @@ inline Scan look(const std::vector<Wall>& walls, const Pose& robot, double range
   std::normal_distribution<double> error(0.0, noise > 0.0 ? noise : 1.0);
   for (int i = 0; i < rays; ++i) {
     const double when = i / (rays - 1.0), share = backwards ? 1.0 - when : when, angle = i * 2.0 * M_PI / rays;
-    const Pose now = robot * Pose{share * motion.x, share * motion.y, share * motion.yaw};
+    const Pose now = robot * part_of(motion, share);
     const double distance = distance_to_wall(walls, {now.x, now.y}, now.yaw + angle);
     if (distance > range) continue;
     const double r = distance + (noise > 0.0 && random != nullptr ? error(*random) : 0.0);
