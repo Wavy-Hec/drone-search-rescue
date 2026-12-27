@@ -1,4 +1,4 @@
-"""Frontier exploration: each step on grids small enough to check by hand, then whole floors in the 2-D simulator."""
+"""The way of the recorded drives: each step on grids small enough to check by hand, then through whole floors."""
 
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ from indoor_sar.frontier import (
     nearest_cell,
     traversable_mask,
 )
-from indoor_sar.standin import coverage, explore, make_floor, sense
+from indoor_sar.standin import explore, make_floor, sense
 
 SQ2 = math.sqrt(2.0)
 
-# for the hand-made grids of 1 m cells: a robot with no size that goes to the nearest frontier
-POINT_ROBOT = FrontierCfg(robot_radius_m=0.0, min_frontier_m=1.0, gain_weight=0.0, max_start_snap_m=0.0)
+# for the hand-made grids of 1 m cells: a robot with no size
+POINT_ROBOT = FrontierCfg(robot_radius_m=0.0, min_frontier_m=1.0, max_start_snap_m=0.0)
 
 
 def grid_from(*rows: str) -> np.ndarray:
@@ -166,7 +166,6 @@ def test_find_frontiers_in_a_corridor_open_at_both_ends():
     assert [f.goal for f in frontiers] == [(1, 1), (1, 7)]  # nearest first
     assert [f.distance_m for f in frontiers] == [2.0, 4.0]
     assert [f.size_m for f in frontiers] == [1.0, 1.0]
-    assert [f.score for f in frontiers] == [2.0, 4.0]  # gain_weight 0: the score is the distance
 
 
 def test_touching_frontier_cells_are_one_frontier_and_its_goal_is_its_middle():
@@ -199,25 +198,6 @@ def test_short_frontiers_are_dropped():
     # the hole in the top wall makes a 1-cell frontier at (1, 4); the open right side a 3-cell one
     assert sorted(f.size_m for f in find_frontiers(grid, (2, 1), 1.0, POINT_ROBOT)) == [1.0, 3.0]
     assert [f.size_m for f in find_frontiers(grid, (2, 1), 1.0, replace(POINT_ROBOT, min_frontier_m=2.0))] == [3.0]
-
-
-def test_gain_weight_trades_driving_for_frontier_length():
-    grid = grid_from(
-        "####?######",
-        "#.........?",
-        "#.........?",
-        "#.........?",
-        "###########",
-    )
-    # from (2, 3): the 1-cell frontier at (1, 4) is 1.41 m away, the 3-cell one on the right 6 m away
-    near_first = find_frontiers(grid, (2, 3), 1.0, POINT_ROBOT)
-    assert [f.size_m for f in near_first] == [1.0, 3.0]
-    assert near_first[0].distance_m == pytest.approx(SQ2)
-    assert near_first[1].distance_m == pytest.approx(6.0)
-    # 3 m of driving per metre of frontier: scores 1.41 - 3 = -1.59 and 6 - 9 = -3, so the long one wins
-    big_first = find_frontiers(grid, (2, 3), 1.0, replace(POINT_ROBOT, gain_weight=3.0))
-    assert [f.size_m for f in big_first] == [3.0, 1.0]
-    assert big_first[0].score == pytest.approx(6.0 - 9.0)
 
 
 def two_rooms(gap_cells: int) -> np.ndarray:
@@ -293,37 +273,23 @@ CORRIDOR = grid_from(
 )
 
 
-def test_explorer_keeps_its_target_until_another_is_better_by_the_margin():
+def test_explorer_keeps_its_target_until_another_is_nearer_by_the_margin():
     cfg = replace(POINT_ROBOT, switch_margin_m=3.0)
     explorer = Explorer(cfg)
     assert explorer.update(CORRIDOR, (1, 3), 1.0).goal == (1, 1)
-    # from (1, 5) the right end is 2 m away and the left end 4 m: better by 2 m, less than the 3 m margin
+    # from (1, 5) the right end is 2 m away and the left end 4 m: nearer by 2 m, less than the 3 m margin
     assert find_frontiers(CORRIDOR, (1, 5), 1.0, cfg)[0].goal == (1, 7)
     assert explorer.update(CORRIDOR, (1, 5), 1.0).goal == (1, 1)
-    assert explorer.switches == 0
-    # from (1, 6): 1 m against 5 m, better by 4 m
+    # from (1, 6): 1 m against 5 m, nearer by 4 m
     assert explorer.update(CORRIDOR, (1, 6), 1.0).goal == (1, 7)
-    assert explorer.switches == 1
 
 
-def test_explorer_takes_the_best_frontier_when_its_target_is_gone():
+def test_explorer_takes_the_nearest_frontier_when_its_target_is_gone():
     explorer = Explorer(replace(POINT_ROBOT, switch_margin_m=100.0))
     assert explorer.update(CORRIDOR, (1, 3), 1.0).goal == (1, 1)
     seen = CORRIDOR.copy()
     seen[1, 0] = OCCUPIED  # the left end turned out to be a wall: that frontier no longer exists
     assert explorer.update(seen, (1, 2), 1.0).goal == (1, 7)
-    assert explorer.switches == 0  # not a change of mind
-
-
-def test_explorer_gives_up_on_a_goal_and_then_runs_out():
-    explorer = Explorer(POINT_ROBOT)
-    assert explorer.update(CORRIDOR, (1, 3), 1.0).goal == (1, 1)
-    explorer.give_up()
-    assert explorer.abandoned == [(1, 1)]
-    assert explorer.update(CORRIDOR, (1, 3), 1.0).goal == (1, 7)
-    explorer.give_up()
-    assert explorer.update(CORRIDOR, (1, 3), 1.0) is None
-    assert explorer.target is None
 
 
 def test_sense_marks_what_the_sensor_sees_and_nothing_behind_it():
@@ -354,14 +320,29 @@ def test_make_floor_is_repeatable_and_leaves_the_start_free():
     assert not occupied[near_start].any()
 
 
-# Floor 106 with gain_weight 1 once stopped at 95 %: a 2.7 m frontier with 3 reachable cells was dropped as short.
-@pytest.mark.parametrize(("seed", "gain_weight"), [(0, 0.0), (1, 0.0), (2, 0.0), (3, 0.0), (106, 1.0)])
-def test_exploration_maps_everything_the_robot_can_reach(seed, gain_weight):
+def coverage(occupied: np.ndarray, known: np.ndarray, start: tuple[int, int]) -> dict:
+    """Compare the robot's map ``known`` with the true floor.
+
+    ``reachable_cells`` counts the cells the robot could get to from ``start`` if it knew the whole floor, and
+    ``coverage`` is the share of them that its map shows as free. ``wrong_cells`` counts those that are free on the map
+    and occupied in truth, or the other way round.
+    """
+    radius_cells = FrontierCfg().robot_radius_m / 0.1
+    reachable = np.isfinite(distance_field(traversable_mask(~occupied, occupied, radius_cells), start))
+    free, occupied_known, _ = classify(known)
+    return {
+        "reachable_cells": int(reachable.sum()),
+        "coverage": float((free & reachable).sum() / reachable.sum()),
+        "wrong_cells": int((free & occupied).sum() + (occupied_known & ~occupied).sum()),
+    }
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_exploration_maps_everything_the_robot_can_reach(seed):
     occupied, start = make_floor(seed)
-    run = explore(occupied, start, 0.1, FrontierCfg(gain_weight=gain_weight))
+    run = explore(occupied, start, 0.1)
     assert run.finished
-    assert run.gave_up == []
-    score = coverage(occupied, run.known, start, 0.1)
+    score = coverage(occupied, run.known, start)
     assert score["wrong_cells"] == 0
     assert score["coverage"] >= 0.995
     # the robot was never on a wall or on rubble, and never jumped: every move is to a neighbour cell
@@ -379,6 +360,6 @@ def test_a_sealed_room_stays_unknown_and_the_exploration_still_ends():
     run = explore(occupied, (30, 20), 0.1)
     assert run.finished
     assert (run.known[2:-2, 62:-2] == UNKNOWN).all()
-    score = coverage(occupied, run.known, (30, 20), 0.1)
+    score = coverage(occupied, run.known, (30, 20))
     assert score["coverage"] == 1.0  # of what it could reach
     assert score["wrong_cells"] == 0

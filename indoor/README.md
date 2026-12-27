@@ -310,11 +310,11 @@ Both on the 12 walks of section 2, over ROS topics:
 
 The averages are root mean squares over a walk. I tuned `lidar_slam`, also with these floors in view, and `slam_toolbox`
 not at all. The simulated laser is a good one (1.5 cm noise). With the noise of a cheap one (1 cm plus 1 % of the
-distance) `lidar_slam` was 11 cm off, on 12 drives in the 2-D simulator below.
+distance) `lidar_slam` was 11 cm off, on 12 drives recorded with [`make_lidar_log.py`](scripts/make_lidar_log.py).
 
-The laser of these walks measures all rays at once. A real one needs about 0.1 s for a turn. On 12 drives in the 2-D
-simulator below, with such a laser (`make_lidar_log.py --turning`), `lidar_slam` was 3.8 cm off, and 18 cm without
-step 1. With a laser that measures all rays at once it was 3.4 cm.
+The laser of these walks measures all rays at once. A real one needs about 0.1 s for a turn. On the 12 recorded drives
+with such a laser (`make_lidar_log.py --turning`), `lidar_slam` was 3.8 cm off, and 18 cm without step 1. With a laser
+that measures all rays at once it was 3.4 cm.
 
 Some drivers list the rays the wrong way round and do not say so; `rplidar_ros` does. With such a laser
 (`--turning backwards`) step 1 would do harm: 1 m instead of 18 cm. So at first two SLAMs run side by side, one for
@@ -334,7 +334,7 @@ In any environment with Python 3.12, for example `vision`:
 ```bash
 sudo apt install cmake g++ libeigen3-dev libgtest-dev
 python -m pip install numpy scipy matplotlib pytest
-python indoor/scripts/make_lidar_log.py --seed 200 --out logs      # a drive in a simple 2-D simulator
+python indoor/scripts/make_lidar_log.py --seed 200 --out logs      # records a simulated drive
 scripts/check.sh lidar_slam explorer indoor                        # builds the C++ parts and runs the tests
 indoor/lidar_slam/build/run_log logs/floor_200.log --trajectory logs/slam.tum --map logs/slam.pgm
 python indoor/scripts/evaluate_trajectory.py logs/floor_200.truth.tum logs/slam.tum

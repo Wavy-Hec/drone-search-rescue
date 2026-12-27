@@ -3,10 +3,10 @@
 
     python indoor/scripts/isaac_slam.py --seed 200 --out runs/isaac --video
 
-The robot walks the way the frontier exploration takes through the floor. ``make_lidar_log.py`` drives on the same floor
-for the same seed. Writes ``floor_200.log`` and ``floor_200.truth.tum``, see ``indoor_sar/lidar_log.py``, and with
-``--video`` a view from above. If ``floor_200.log`` is a named pipe, ``play_log`` can play the walk into ROS 2 while it
-happens.
+The way is planned beforehand, by a simple exploration on a perfect map (``indoor_sar/frontier.py``).
+``make_lidar_log.py`` drives on the same floor for the same seed. Writes ``floor_200.log`` and ``floor_200.truth.tum``,
+see ``indoor_sar/lidar_log.py``, and with ``--video`` a view from above. If ``floor_200.log`` is a named pipe,
+``play_log`` can play the walk into ROS 2 while it happens.
 """
 
 from __future__ import annotations

@@ -1,29 +1,19 @@
-"""A 2-D simulator to test the exploration without Isaac Sim, ROS 2 or a SLAM: random floors, a laser, a robot.
+"""Random floors, a perfect laser, and the way through a floor for a recorded drive.
 
-The robot knows its cell exactly and the sensor makes no mistakes, so this checks the exploration alone.
+On that way a robot explores the floor. It knows its cell exactly, and its sensor makes no mistakes.
 """
 
 from __future__ import annotations
 
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt
 
-from .frontier import (
-    FREE,
-    OCCUPIED,
-    UNKNOWN,
-    Explorer,
-    FrontierCfg,
-    classify,
-    distance_field,
-    nearest_cell,
-    traversable_mask,
-)
+from .frontier import FREE, OCCUPIED, UNKNOWN, Explorer, FrontierCfg, classify, nearest_cell, traversable_mask
 
 # a floor, lengths in metres
 MIN_ROOM = 3.5
@@ -156,11 +146,8 @@ class ExplorationRun:
     known: np.ndarray  # the robot's map at the end
     trail: np.ndarray  # every cell the robot was on, in order, (N, 2)
     length_m: float = 0.0  # distance driven
-    decisions: int = 0  # how often a frontier was picked
     finished: bool = False  # no frontier was left; False when it ran out of decisions
-    switches: int = 0  # how often it left a frontier that was still there for a better one
     snaps: int = 0  # how often it stood too close to an obstacle it had just seen, and was moved off
-    gave_up: list[tuple[int, int]] = field(default_factory=list)  # goals the A* found no path to; none are expected
 
 
 def explore(
@@ -200,16 +187,11 @@ def explore(
         if target is None:
             run.finished = True
             break
-        run.decisions += 1
 
         mask = traversable()
         at = nearest_cell(mask, robot, cfg.max_start_snap_m / resolution)
         cost = np.where(mask, _cost_per_metre(known, cfg, resolution, room_m), np.inf)
-        path, _, _ = astar(cost, at, target.goal, resolution=resolution)
-        if len(path) == 0:
-            run.gave_up.append(target.goal)
-            explorer.give_up()
-            continue
+        path, _, _ = astar(cost, at, target.goal, resolution=resolution)  # there is one: the goal can be reached
         if at != robot:
             run.snaps += 1
             go_to(at)
@@ -222,7 +204,6 @@ def explore(
     for a, b in itertools.pairwise(trail):
         run.length_m += math.dist(a, b) * resolution
     run.trail = np.asarray(trail, dtype=int)
-    run.switches = explorer.switches
     return run
 
 
@@ -257,24 +238,3 @@ def legs(path: np.ndarray) -> list[np.ndarray]:
     cuts = [reach + (first + end) // 2 for first, end in edges.reshape(-1, 2)]
     pieces = np.split(path, cuts)
     return [p for p in pieces if len(p) > 1 and np.hypot(*np.diff(p, axis=0).T).sum() >= 0.5]
-
-
-def coverage(
-    occupied: np.ndarray, known: np.ndarray, start: tuple[int, int], resolution: float, cfg: FrontierCfg | None = None
-) -> dict:
-    """Compare the robot's map ``known`` with the true floor.
-
-    ``reachable_cells`` counts the cells the robot could get to from ``start`` if it knew the whole floor, and
-    ``coverage`` is the share of them that its map shows as free. ``wrong_cells`` counts those that are free on the map
-    and occupied in truth, or the other way round.
-    """
-    cfg = cfg or FrontierCfg()
-    reachable = np.isfinite(
-        distance_field(traversable_mask(~occupied, occupied, cfg.robot_radius_m / resolution), start)
-    )
-    free, occupied_known, _ = classify(known, cfg)
-    return {
-        "reachable_cells": int(reachable.sum()),
-        "coverage": float((free & reachable).sum() / max(int(reachable.sum()), 1)),
-        "wrong_cells": int((free & occupied).sum() + (occupied_known & ~occupied).sum()),
-    }

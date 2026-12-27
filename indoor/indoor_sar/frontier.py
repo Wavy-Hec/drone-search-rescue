@@ -1,4 +1,7 @@
-"""Frontier exploration on an occupancy grid: where should the robot drive next, to see more of the building?
+"""A simple frontier exploration on a perfect map. It only plans the way for the recorded drives and walks.
+
+The robot's own explorer is the C++ one in ``explorer/``. The training and the score of a search only take
+:func:`distance_field` from here.
 
 A frontier is the border between what the map knows is free and what nobody has seen yet (Yamauchi, 1997). The grid is
 that of a ``nav_msgs/OccupancyGrid``: ``(ny, nx)`` integers, -1 unknown, 0..100 the chance in percent that a cell is
@@ -25,15 +28,11 @@ SQRT2 = math.sqrt(2.0)
 class FrontierCfg:
     robot_radius_m: float = 0.35  # the robot's centre keeps this far from every occupied cell
     min_frontier_m: float = 0.5  # shorter frontiers are ignored: gaps the robot could not use, and noise in the map
-    # Metres of extra driving that one metre of frontier is worth. 0 takes the nearest frontier, which drove the least:
-    # 90 m on average on 12 floors, against 102 m with 1 and 114 m with 3.
-    gain_weight: float = 0.0
     free_max: int = 25  # [%] a cell is free up to here
     occupied_min: int = 65  # [%] and occupied from here on. In between it is neither, but it has been seen
     max_start_snap_m: float = 0.5  # a robot too close to a wall starts from the nearest cell it may be on, if this near
-    switch_margin_m: float = 1.0  # the explorer leaves its frontier only for one whose score is better by this much
+    switch_margin_m: float = 1.0  # the explorer leaves its frontier only for one that is nearer by this much
     same_frontier_m: float = 1.0  # a frontier this close to the old goal is the one the robot was driving to
-    give_up_radius_m: float = 1.0  # after giving up on a goal, frontiers with a goal this close to it are skipped
 
 
 @dataclass
@@ -44,7 +43,6 @@ class Frontier:
     goal: tuple[int, int]  # of the cells it can reach, the one nearest to the middle
     size_m: float
     distance_m: float  # the shortest known path from the robot to the goal
-    score: float  # distance_m - gain_weight * size_m, lower is better
 
     def gap_cells(self, cell: tuple[int, int]) -> float:
         """Distance from ``cell`` to the nearest cell of this frontier, in cells."""
@@ -143,7 +141,7 @@ def nearest_cell(mask: np.ndarray, cell: tuple[int, int], max_cells: float) -> t
 def find_frontiers(
     grid: np.ndarray, robot_cell: tuple[int, int], resolution: float, cfg: FrontierCfg | None = None
 ) -> list[Frontier]:
-    """The frontiers the robot can reach, best first.
+    """The frontiers the robot can reach, the nearest first.
 
     The list is empty when nothing is left to explore, and also when the robot is off the grid or farther than
     ``max_start_snap_m`` from every cell it may be on.
@@ -170,10 +168,9 @@ def find_frontiers(
         offset = standable - cells.mean(axis=0)
         goal = standable[int(np.argmin((offset * offset).sum(axis=1)))]
         goal = (int(goal[0]), int(goal[1]))
-        distance_m = float(distance[goal])
-        frontiers.append(Frontier(cells, goal, size_m, distance_m, score=distance_m - cfg.gain_weight * size_m))
+        frontiers.append(Frontier(cells, goal, size_m, float(distance[goal])))
     # the goal breaks ties, so that the order does not depend on how the pieces happen to be numbered
-    frontiers.sort(key=lambda f: (f.score, f.goal))
+    frontiers.sort(key=lambda f: (f.distance_m, f.goal))
     return frontiers
 
 
@@ -192,40 +189,27 @@ def _connected_pieces(mask: np.ndarray) -> list[np.ndarray]:
 class Explorer:
     """Picks the frontier to drive to, call after call, until none is left.
 
-    It keeps its target. A frontier shrinks while the robot looks at it, so its score gets worse on the way there, and
-    without ``switch_margin_m`` another one could overtake it by a hair at every step.
+    It takes the nearest one and keeps it. A frontier moves away while the robot looks at it, and without
+    ``switch_margin_m`` another one could be nearer by a hair at every step.
     """
 
     def __init__(self, cfg: FrontierCfg | None = None):
         self.cfg = cfg or FrontierCfg()
         self.target: Frontier | None = None  # None before the first update and when nothing is left
-        self.abandoned: list[tuple[int, int]] = []  # goals given up on
-        self.switches = 0  # how often it left a frontier that was still there for a better one
 
     def update(self, grid: np.ndarray, robot_cell: tuple[int, int], resolution: float) -> Frontier | None:
         """The frontier to drive to on this map, or None when there is nothing left to explore."""
         cfg = self.cfg
         frontiers = find_frontiers(grid, robot_cell, resolution, cfg)
-        skip_cells = cfg.give_up_radius_m / resolution
-        frontiers = [f for f in frontiers if all(math.dist(f.goal, a) > skip_cells for a in self.abandoned)]
         if not frontiers:
             self.target = None
             return None
         best = frontiers[0]
         if self.target is not None:
             old_goal = self.target.goal
-            nearest = min(frontiers, key=lambda f: f.gap_cells(old_goal))
-            still_there = nearest.gap_cells(old_goal) * resolution <= cfg.same_frontier_m
-            if still_there and nearest is not best:
-                if best.score > nearest.score - cfg.switch_margin_m:
-                    best = nearest  # not better by enough: stay with the old one
-                else:
-                    self.switches += 1
+            old = min(frontiers, key=lambda f: f.gap_cells(old_goal))
+            still_there = old.gap_cells(old_goal) * resolution <= cfg.same_frontier_m
+            if still_there and best.distance_m > old.distance_m - cfg.switch_margin_m:
+                best = old  # the new one is not nearer by enough
         self.target = best
         return best
-
-    def give_up(self) -> None:
-        """The robot cannot get to its target: do not offer it again, nor a frontier with a goal near it."""
-        if self.target is not None:
-            self.abandoned.append(self.target.goal)
-            self.target = None

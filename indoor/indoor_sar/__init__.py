@@ -1,1 +1,1 @@
-"""Search inside a building: exploring, a 2-D simulator to test it in, and the robot in Isaac Lab (``isaac``)."""
+"""Search inside a building: random floors, recorded drives, the C++ pilot, and the robot in Isaac Lab (``isaac``)."""

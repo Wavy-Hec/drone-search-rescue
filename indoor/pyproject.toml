@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "indoor_sar"
 version = "0.1.0"
-description = "Search inside a building: frontier exploration, a 2-D simulator to test it, and a training task in Isaac Lab"
+description = "Search inside a building: random floors, recorded drives, the C++ pilot, and a training task in Isaac Lab"
 requires-python = ">=3.10"
 authors = [{ name = "Hector Lugo" }]
-# The exploration and the drive logs also need drone_lab (../sim), the training task needs quadruped_lab (../quadruped).
+# The recorded drives also need drone_lab (../sim), the training task needs quadruped_lab (../quadruped).
 # The scripts find both by themselves.
 dependencies = ["numpy>=1.24", "scipy>=1.10"]
 

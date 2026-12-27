@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Record a drive in the 2-D simulator, to test the SLAM without Isaac Lab.
+"""Record a simulated drive through a random damaged floor, to test the SLAM without Isaac Lab.
 
     python indoor/scripts/make_lidar_log.py --seed 100 --out logs
 
-The robot explores a random damaged floor. Then it drives the same way again with limited speed and turn rate, a noisy
-laser and an odometry that drifts. A real laser needs 0.1 to 0.2 s for one turn, and the robot drives on while it turns.
-That is what ``--turning`` does, with 0.1 s; without it every scan is taken in one moment. ``--turning backwards`` is a
-laser that measures the last ray of the list first, as the driver ``rplidar_ros`` writes its scans. Writes
-``floor_100.log`` and ``floor_100.truth.tum``, see ``indoor_sar/lidar_log.py``.
+The way is that of a simple exploration on a perfect map (``indoor_sar/frontier.py``). The robot drives it with limited
+speed and turn rate, a noisy laser and an odometry that drifts. A real laser needs 0.1 to 0.2 s for one turn, and the
+robot drives on while it turns. That is what ``--turning`` does, with 0.1 s; without it every scan is taken in one
+moment. ``--turning backwards`` is a laser that measures the last ray of the list first, as the driver ``rplidar_ros``
+writes its scans. Writes ``floor_100.log`` and ``floor_100.truth.tum``, see ``indoor_sar/lidar_log.py``.
 """
 
 from __future__ import annotations
