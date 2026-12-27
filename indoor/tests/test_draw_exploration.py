@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import sys
 
 import numpy as np
@@ -100,12 +101,29 @@ def test_a_picture_shows_who_is_there_and_whom_the_robot_has_found(film):
     assert colour(0.4, 2.3) == drawing.FREE != colour(0.4 + drawing.MARK / drawing.SCALE, 2.3)  # a ring, not a disc
 
 
-def test_six_moments_fit_into_one_picture(film, monkeypatch):
-    out = film / "explore.png"
-    monkeypatch.setattr(
-        sys, "argv", ["draw_exploration.py", str(film / "floor.pgm"), str(film / "film"), "--out", str(out)]
-    )
+def run(film, monkeypatch, out, *options: str) -> None:
+    command = ["draw_exploration.py", str(film / "floor.pgm"), str(film / "film"), "--out", str(out), *options]
+    monkeypatch.setattr(sys, "argv", command)
     drawing.main()
+
+
+def test_six_moments_fit_into_one_picture(film, monkeypatch):
+    out = film / "new" / "explore.png"
+    run(film, monkeypatch, out)
     one = drawing.picture(cv2.imread(str(film / "floor.pgm"), cv2.IMREAD_GRAYSCALE), film / "film" / "000000.txt", "")
     height, width = one.shape[:2]
     assert cv2.imread(str(out)).shape == (2 * height, 3 * (width + 16), 3)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+@pytest.mark.parametrize("film", [(0.0, 0.0, 0.0)], indirect=True)
+@pytest.mark.parametrize(("every", "pictures"), [(1, 7), (3, 3), (4, 3)])
+def test_a_film_ends_with_the_last_moment_and_shows_none_twice(film, monkeypatch, every, pictures):
+    out = film / "new" / "explore.mkv"
+    run(film, monkeypatch, out, "--title", "", "--every", str(every))
+    video, shown = cv2.VideoCapture(str(out)), []
+    while (image := video.read()[1]) is not None:
+        shown.append(image)
+    assert len(shown) == pictures
+    floor = cv2.imread(str(film / "floor.pgm"), cv2.IMREAD_GRAYSCALE)
+    np.testing.assert_array_equal(shown[-1], drawing.picture(floor, film / "film" / "000060.txt", ""))

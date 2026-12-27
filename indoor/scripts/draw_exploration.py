@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Draw a robot that explores a floor on its own: a film, or a picture of six moments.
 
-    mkdir -p logs/film && indoor/explorer/build/explore_floor logs/floor_202.pgm --seed 202 --film logs/film
-    python indoor/scripts/draw_exploration.py logs/floor_202.pgm logs/film --out logs/explore.mkv      # or .png
+    mkdir -p logs/film
+    indoor/explorer/build/explore_floor indoor/explorer/floors/floor_202.pgm --seed 202 --film logs/film
+    python indoor/scripts/draw_exploration.py indoor/explorer/floors/floor_202.pgm logs/film --out logs/explore.mkv
 
-``isaac_explore.py`` writes such a folder, too.
+``--out logs/explore.png`` makes the picture. ``isaac_explore.py`` writes such a folder, too.
 
 White is what the robot has seen, with the walls in black. Grey is what it does not know yet, and the walls there are
 only drawn for us. Green are the places where its map ends, and the way it wants to go.
@@ -128,6 +129,7 @@ def main() -> None:
     parser.add_argument("--title", default="A simulated robot explores a building on its own")
     parser.add_argument("--out", type=Path, required=True, help="a video (.mkv) or a picture (.png)")
     args = parser.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     floor, moments = read_map(args.floor), sorted(args.film.glob("*.txt"))
     people = read_people(args.people) if args.people else []
 
@@ -136,14 +138,16 @@ def main() -> None:
         shots = [cv2.copyMakeBorder(pick, 0, 0, 8, 8, cv2.BORDER_CONSTANT, value=FREE) for pick in picks]
         cv2.imwrite(str(args.out), np.vstack([np.hstack(shots[:3]), np.hstack(shots[3:])]))
         return
-    moments = moments[:: args.every] + [moments[-1]]
-    height, width = picture(floor, moments[0], args.title).shape[:2]
+    shown = moments[:: args.every]
+    if shown[-1] != moments[-1]:
+        shown.append(moments[-1])
+    height, width = picture(floor, shown[0], args.title).shape[:2]
     command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}"]
     command += ["-r", str(FPS), "-i", "-", "-c:v", "libx264rgb", "-qp", "0", str(args.out)]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as ffmpeg:
-        for path in moments:
+        for path in shown:
             ffmpeg.stdin.write(picture(floor, path, args.title, people).tobytes())
-    print(f"{args.out}: {len(moments)} pictures")
+    print(f"{args.out}: {len(shown)} pictures")
 
 
 if __name__ == "__main__":

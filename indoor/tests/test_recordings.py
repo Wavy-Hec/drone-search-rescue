@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import math
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -132,11 +133,12 @@ def test_the_picture_shows_the_walls_where_they_are(tmp_path):
     (tmp_path / "room.pgm").write_bytes(b"P5\n1200 1200\n255\n" + grid.tobytes())
     np.testing.assert_array_equal(draw.read_map(tmp_path / "room.pgm"), grid)
     tum = tmp_path / "room.truth.tum"
-    files = [tmp_path / "room.log", tum, tmp_path / "room.pgm", "--truth", tum, "--out", tmp_path / "room.png"]
+    out = tmp_path / "new" / "room.png"
+    files = [tmp_path / "room.log", tum, tmp_path / "room.pgm", "--truth", tum, "--out", out]
     script = [sys.executable, SCRIPTS / "draw_map.py", *files]
     done = subprocess.run(script, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert (tmp_path / "room.png").read_bytes().startswith(b"\x89PNG")
+    assert out.read_bytes().startswith(b"\x89PNG")
 
 
 def test_the_start_stays_in_the_middle_of_a_map_that_grows():
@@ -173,3 +175,27 @@ def test_the_video_shows_the_robot_on_its_map():
     assert colour(2.0, 5.0) != movie.FREE  # the way
     assert colour(2.02, 3.25) == movie.ROBOT
     assert colour(4.5, 3.25) == movie.BEAM
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_the_video_has_a_picture_for_every_map(tmp_path, monkeypatch):
+    cv2 = pytest.importorskip("cv2")
+    import draw_movie as movie
+
+    truth = maker.drive(np.array([[1.0 + 0.1 * i, 2.0] for i in range(30)]))
+    with DriveLog(tmp_path / "room", sensor=maker.SENSOR) as log:
+        maker.record(log, room(42, 52), truth)
+    way = (tmp_path / "room.truth.tum").read_text().splitlines(keepends=True)
+    grid = np.full((1200, 1200), 254, dtype=np.uint8)
+    grid[560:640, [570, 650]] = grid[[560, 640], 570:650] = 0
+    maps, out = tmp_path / "maps", tmp_path / "new" / "room.mkv"
+    maps.mkdir()
+    for scan in (9, 19, 29):
+        (maps / f"{scan:06d}.pgm").write_bytes(b"P5\n1200 1200\n255\n" + grid.tobytes())
+        (maps / f"{scan:06d}.tum").write_text("".join(way[: scan + 1]))
+    monkeypatch.setattr(sys, "argv", ["draw_movie.py", str(tmp_path / "room.log"), str(maps), "--out", str(out)])
+    movie.main()
+    video, shown = cv2.VideoCapture(str(out)), 0
+    while video.read()[0]:
+        shown += 1
+    assert shown == 3

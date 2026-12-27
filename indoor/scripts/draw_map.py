@@ -89,6 +89,7 @@ def main() -> None:
     parser.add_argument("--floor", type=int, help="also draw this floor of the simulators")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
 
     with open(args.log) as file:
         head = [float(v) for v in file.readline().split()]

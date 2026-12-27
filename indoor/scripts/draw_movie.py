@@ -85,6 +85,7 @@ def main() -> None:
     parser.add_argument("--title", default="The SLAM on a real robot's recording")
     parser.add_argument("--out", type=Path, required=True, help="the video; .mkv keeps every pixel")
     args = parser.parse_args()
+    args.out.parent.mkdir(parents=True, exist_ok=True)
 
     with open(args.log) as file:
         first, step, low, high, x, y, _ = map(float, file.readline().split())
