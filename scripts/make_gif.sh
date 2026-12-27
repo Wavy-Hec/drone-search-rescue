@@ -21,21 +21,6 @@ Make a GIF from a video with ffmpeg.
   --dither NAME              bayer0 (strongest) to bayer5, bayer (= bayer3), sierra or none
                              (default bayer, with --dashboard none)
   --no-denoise               do not smooth the video's compression noise, which makes GIFs bigger
-
-The GIFs of the main README come from one flight (sar_mission.py --video --video_size 1920 1080, gcs.py --record), one
-walk (rescue_finale.py --video), and the flight replayed in a larger window (gcs.py --replay runs/gifs/link.dgcrec
---replay-speed 1 --size 2050x1350 --headless). The replay was saved without loss, but its dashboard.mp4 works too:
-
-  scripts/make_gif.sh sim/runs/gifs/mission.mp4 docs/media/flight.gif --start 9.4 --duration 7.5 --speed 1.5 \
-      --width 944 --colors 64 --dither bayer5
-  scripts/make_gif.sh sim/runs/finale_gifs/rescue.mp4 docs/media/finale.gif --start 23 --duration 10.28 --hold 1 \
-      --width 884 --fps 12.5 --colors 32 --dither bayer5
-  scripts/make_gif.sh gcs/runs/gifs_2050/dashboard.mp4 docs/media/detection.gif --dashboard --no-denoise \
-      --start 97.08 --duration 8.58 --speed 1.43 --crop 642:508:11:49 --width 642 --fps 12
-  scripts/make_gif.sh gcs/runs/gifs_2050/dashboard.mp4 docs/media/hero.gif --dashboard --no-denoise \
-      --start 28.75 --speed 24 --hold 1 --crop 1387:1301:663:49 --width 1387 --fps 12
-
-The start times fit that flight; look yours up in the video. How docs/media/slam.gif is made is in indoor/README.md.
 END
 }
 
