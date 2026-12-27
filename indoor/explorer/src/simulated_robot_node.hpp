@@ -27,10 +27,12 @@ class SimulatedRobotNode : public rclcpp::Node {
  private:
   void step();
 
+  static constexpr double kBegin = 100.0;  ///< [s]; not 0, because that means "the latest" to tf
+
   SimulationConfig config_;
   std::unique_ptr<SimulatedRobot> robot_;
   Command command_;
-  double time_ = 100.0, last_command_ = 0.0;  ///< [s]; not from 0, because that means "the latest" to tf
+  double time_ = kBegin, last_command_ = 0.0;  ///< [s]
   int bumps_ = 0;
   tf2_ros::TransformBroadcaster broadcaster_;
   tf2_ros::StaticTransformBroadcaster static_broadcaster_;

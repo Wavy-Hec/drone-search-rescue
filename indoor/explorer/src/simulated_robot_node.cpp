@@ -50,15 +50,16 @@ SimulatedRobotNode::SimulatedRobotNode(const rclcpp::NodeOptions& options)
 void SimulatedRobotNode::step() {
   if (time_ - last_command_ > 0.5) command_ = {};
   const double begin = time_;
-  if (begin == 100.0) broadcaster_.sendTransform(transform(begin, "odom", "base_link", robot_->odometry()));
+  // the first scan also needs the odometry at its first ray
+  if (begin == kBegin) broadcaster_.sendTransform(transform(begin, "odom", "base_link", robot_->odometry()));
   robot_->drive(command_);
   time_ += config_.step;
   if (robot_->bumps() > bumps_) RCLCPP_WARN(get_logger(), "the robot has run into a wall");
   bumps_ = robot_->bumps();
 
-  rosgraph_msgs::msg::Clock now;
-  now.clock = stamp(time_);
-  clock_->publish(now);
+  rosgraph_msgs::msg::Clock clock;
+  clock.clock = stamp(time_);
+  clock_->publish(clock);
   broadcaster_.sendTransform(transform(time_, "odom", "base_link", robot_->odometry()));
 
   sensor_msgs::msg::LaserScan scan;  // stamped with its first ray; the last one is measured at the end of the step

@@ -67,26 +67,26 @@ class LogPlayer : public rclcpp::Node {
     Clock::time_point begin;
     double first = 0.0;
     std::size_t scans = 0;
-    LaserLog::Record now, before, sent;
-    while (rclcpp::ok() && log_.next(now)) {
+    LaserLog::Record record, before, sent;
+    while (rclcpp::ok() && log_.next(record)) {
       if (before.ranges.empty()) {
         begin = Clock::now();
-        first = now.time;
+        first = record.time;
         static_broadcaster_.sendTransform(
             transform(stamp(first), "base_link", "laser", {log_.sensor.x(), log_.sensor.y(), 0.0}));
       }
-      const std::chrono::duration<double> since_begin((now.time - first) / rate_);
+      const std::chrono::duration<double> since_begin((record.time - first) / rate_);
       std::this_thread::sleep_until(begin + std::chrono::duration_cast<Clock::duration>(since_begin));
       if (scans > 0) note(sent);  // with what the SLAM knows by the time it gets the next scan
-      publish_clock(now.time);
-      broadcaster_.sendTransform(transform(stamp(now.time), "odom", "base_link", now.odometry));
+      publish_clock(record.time);
+      broadcaster_.sendTransform(transform(stamp(record.time), "odom", "base_link", record.odometry));
       // A laser that turns has a scan complete when the next one begins. So the last one in the log is not played.
-      sent = log_.time_step > 0.0 ? before : now;
+      sent = log_.time_step > 0.0 ? before : record;
       if (!sent.ranges.empty()) {
         publish_scan(sent);
         ++scans;
       }
-      std::swap(before, now);
+      std::swap(before, record);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     if (scans > 0) note(sent);
