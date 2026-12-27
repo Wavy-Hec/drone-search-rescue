@@ -1,5 +1,8 @@
-"""The station without a window or a socket: keys, mission changes, detections, video timing."""
+"""The station without a window: keys, mission changes, detections, what the report says, video timing."""
 
+import contextlib
+import io
+import json
 import os
 import time
 import unittest
@@ -12,9 +15,10 @@ import numpy as np
 from drone_gcs import protocol as P
 from drone_gcs.app import AppConfig, GCSApp, decode_key, link_label
 from drone_gcs.detector import Detection, DetectorWorker
-from drone_gcs.state import GCSState
+from drone_gcs.state import GCSConfig, GCSState
 from drone_gcs.video import VideoRecorder
 
+from ._missions import run_app
 from ._util import rmtree, short_tmpdir
 
 AREA = {"x_min": -10.0, "x_max": 10.0, "y_min": -10.0, "y_max": 10.0}
@@ -42,8 +46,11 @@ class TempDirTest(unittest.TestCase):
         self.tmp = Path(short_tmpdir("dgcs_app"))
         self.addCleanup(rmtree, self.tmp)
 
+    def config(self, **cfg):
+        return AppConfig(addr=f"unix:{self.tmp}/a.sock", out_dir=self.tmp, name="run", **cfg)
+
     def app(self, **cfg):
-        return GCSApp(AppConfig(addr=f"unix:{self.tmp}/a.sock", out_dir=self.tmp, name="run", **cfg))
+        return GCSApp(self.config(**cfg))
 
 
 class TestKeys(TempDirTest):
@@ -169,6 +176,66 @@ class TestWindow(TempDirTest):
         app.window = "drone_gcs"
         self.assertFalse(app.exit_on_end)
         self.assertFalse(self.app(headless=True, exit_on_end=False).exit_on_end)  # --stay
+
+
+class BreaksDown:
+    """A detector that sees one person in each of its first ``n_good`` frames and fails after that."""
+
+    def __init__(self, n_good):
+        self.n_left = n_good
+
+    def detect(self, rgb):
+        self.n_left -= 1
+        if self.n_left < 0:
+            raise RuntimeError("CUDA out of memory")
+        return [Detection(0, "person", 0.9, (28.0, 20.0, 36.0, 28.0))]
+
+
+class TestDetectorFailure(TempDirTest):
+    def test_a_detector_that_breaks_down_is_reported_and_takes_nobody_away(self):
+        app = self.app(detector="blob", headless=True, gcs=GCSConfig(min_rate=0.2))
+        app._init_detector()
+        app.worker.detector = BreaksDown(3)
+        app.handle_message(mission("A"))
+        app.handle_message(telemetry(0.0, "A"))
+        depth = np.full((48, 64), 8.0, np.float32)
+        with self.assertLogs("drone_gcs.detector", "ERROR") as log:
+            for t in range(30):
+                fields = {"t": float(t), "K": K, "pos": [0.0, 0.0, 8.0], "quat": [0, 1, 0, 0]}
+                app.handle_message(msg(P.CAMERA, fields, {"rgb": BLACK, "depth": depth}))
+                app.worker.wait_idle(5.0)
+                app._apply_detector_results()
+        self.assertEqual(len(log.output), 1)  # once, not for every frame
+        self.assertIn("RuntimeError: CUDA out of memory", log.output[0])
+        # a frame without a result is not a frame without people: 3 of 3, not 3 of 30
+        self.assertEqual([(ob.cls, ob.hits, ob.views) for ob in app.state.tracker.confirmed()], [("person", 3, 3)])
+
+        self.assertEqual(app.dashboard._detector_cell(app.ui_dict()["detector"])[1], "27 failed")
+        app.finish()
+        station = json.loads((app.run_dir / "summary.json").read_text())["gcs"]
+        self.assertEqual((station["detector_frames"], station["detector_failed_frames"]), (3, 27))
+        self.assertEqual(station["detector_error"], "RuntimeError: CUDA out of memory")
+        warning = "the detector failed on 27 of 30 images (RuntimeError: CUDA out of memory)"
+        self.assertIn(warning, (app.run_dir / "report.md").read_text())
+
+    def test_a_report_without_a_detector_says_so(self):
+        """Otherwise "0 found" reads as if nobody were there."""
+        weights = str(self.tmp / "missing.pt")
+        for detector, warned in (("yolo", True), ("none", True), ("gt", False)):
+            cfg = self.config(detector=detector, weights=weights, headless=True, video=False, max_time=0.0)
+            with self.subTest(detector=detector), contextlib.redirect_stdout(io.StringIO()) as terminal:
+                app, _ = run_app(cfg)
+                self.assertEqual("no detector ran (" in (app.run_dir / "report.md").read_text(), warned)
+                self.assertEqual("no detector ran (" in terminal.getvalue(), warned)
+
+
+class TestReport(TempDirTest):
+    def test_a_report_that_cannot_be_written_is_an_error(self):
+        """scripts/run_demo.sh would otherwise print the path of a report that is not there."""
+        app = self.app(detector="none", headless=True, video=False, max_time=0.0)
+        (app.run_dir / "summary.json").mkdir()  # in the way of the file
+        with mock.patch.object(app, "_install_signals"), self.assertRaises(IsADirectoryError):
+            app.run()
 
 
 class TestSimulatorBoxes(TempDirTest):

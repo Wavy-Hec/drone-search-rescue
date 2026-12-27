@@ -304,6 +304,8 @@ class Dashboard:
             colors["PEOPLE FOUND"] = class_color("person")
         if not link["connected"]:
             colors["LINK"] = PAL["red"] if state.has_data and not state.ended else PAL["dim"]
+        if ui["detector"]["failed"]:
+            colors["DETECTOR"] = PAL["red"]
         for i, (label, value, detail) in enumerate(cells):
             left = int(x + i * (w / len(cells)))
             if i:
@@ -340,6 +342,8 @@ class Dashboard:
             return "DETECTOR", "off", ""
         if kind == "gt":
             return "DETECTOR", "truth", "boxes from the sim"
+        if detector["failed"]:
+            return "DETECTOR", f"{detector['failed']} failed", "frames, see the log"
         return "DETECTOR", f"{detector['ms']:4.0f} ms", f"{detector['fps']:.1f} fps  {kind}"
 
     @staticmethod

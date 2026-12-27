@@ -232,6 +232,7 @@ class GCSApp:
                 "kind": self.cfg.detector,
                 "ms": w.avg_ms if w else 0.0,
                 "fps": w.fps if w else 0.0,
+                "failed": w.n_failed if w else 0,
             },
             "recording": self.recorder is not None,
             "rec_seconds": self.recorder.seconds if self.recorder else 0.0,
@@ -312,7 +313,7 @@ class GCSApp:
         old = self.state
         folder = self.run_dir / f"mission{old.missions_seen}_{old.mission.get('name', 'survey')}"
         try:
-            write_report(old, folder)
+            write_report(old, folder, warning=self._detector_warning())
             self.reports.append(folder)
             log.info("new mission: previous one archived in %s", folder)
         except Exception:  # noqa: BLE001  (the new mission goes on)
@@ -410,7 +411,7 @@ class GCSApp:
         return f"mission end ({self.state.end_reason})"
 
     def finish(self) -> None:
-        """Stop everything and write the report."""
+        """Stop everything, then write the report. An error there, such as a full disk, ends the program."""
         log.info("stopping: %s", self.quit_reason)
         if self.worker is not None:
             self._apply_detector_results()  # results that finished in the meantime still count
@@ -427,12 +428,22 @@ class GCSApp:
                 for _ in range(5):
                     cv2.waitKey(1)
         video = self.recorder.close() if self.recorder is not None else None
-        try:
-            summary = write_report(self.state, self.run_dir, video_path=video, extra={"gcs": self._station_summary()})
-            print(format_summary(summary))
-            print(f"report: {self.run_dir}")
-        except Exception:  # noqa: BLE001
-            log.exception("report failed")
+        warning = self._detector_warning()
+        extra = {"gcs": self._station_summary()}
+        summary = write_report(self.state, self.run_dir, video_path=video, extra=extra, warning=warning)
+        print(format_summary(summary))
+        if warning is not None:
+            print(f"  WARNING: {warning}")
+        print(f"report: {self.run_dir}")
+
+    def _detector_warning(self) -> str | None:
+        """Why "0 found" may not mean that nobody is there, else None."""
+        if not self.ui["detector_on"]:
+            return f"no detector ran ({self.detector_desc})"
+        w = self.worker
+        if w is None or w.n_failed == 0:
+            return None
+        return f"the detector failed on {w.n_failed} of {w.n_failed + w.n_done} images ({w.last_error})"
 
     def _station_summary(self) -> dict:
         """The ``gcs`` part of ``summary.json``."""
@@ -443,6 +454,8 @@ class GCSApp:
             "detector_mean_ms": round(worker.avg_ms, 2) if worker else None,
             "detector_frames": worker.n_done if worker else 0,
             "detector_dropped_frames": worker.n_dropped if worker else 0,
+            "detector_failed_frames": worker.n_failed if worker else 0,
+            "detector_error": worker.last_error if worker else None,
             "dashboard_loop_ms": round(self.loop_ms, 2),
             "link_bytes": self.receiver.total_bytes,
             "link_messages": dict(self.receiver.counts),

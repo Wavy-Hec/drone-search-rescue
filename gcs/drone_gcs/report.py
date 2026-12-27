@@ -40,11 +40,12 @@ def write_report(
     *,
     video_path: str | Path | None = None,
     extra: dict | None = None,
+    warning: str | None = None,
     map_size: int = 1200,
 ) -> dict:
     """Write the report into ``run_dir``; returns the summary, with the keys of ``extra`` added.
 
-    ``map_size`` is the side of the map pictures [px].
+    ``warning`` goes to the top of ``report.md``. ``map_size`` is the side of the map pictures [px].
     """
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -76,7 +77,7 @@ def write_report(
         **(extra or {}),
     }
     (run_dir / "summary.json").write_text(json.dumps(jsonable(summary), indent=2))
-    (run_dir / "report.md").write_text(report_markdown(summary, confirmed, state.gt_objects))
+    (run_dir / "report.md").write_text(report_markdown(summary, confirmed, state.gt_objects, warning))
     return summary
 
 
@@ -300,7 +301,9 @@ def _metres(v: float | None, digits: int = 2) -> str:
     return "-" if v is None else f"{v:.{digits}f} m"
 
 
-def report_markdown(summary: dict, confirmed: list[dict], gt_objects: list[dict] | None) -> str:
+def report_markdown(
+    summary: dict, confirmed: list[dict], gt_objects: list[dict] | None, warning: str | None = None
+) -> str:
     """The text of ``report.md``: scorecard, maps and the list of finds."""
     flight = summary["flight"]
     lines = [
@@ -309,6 +312,7 @@ def report_markdown(summary: dict, confirmed: list[dict], gt_objects: list[dict]
         f"{summary['created'].replace('T', ' ')} · end: {summary['end_reason'] or 'no END received'} · "
         f"flight {_duration(flight['flight_time_s'])}, {flight['path_length_m']:.0f} m flown",
         "",
+        *([f"**Warning:** {warning}.", ""] if warning else []),
         "| Scorecard | |",
         "|---|---|",
         *_scorecard_rows(summary["scorecard"]),

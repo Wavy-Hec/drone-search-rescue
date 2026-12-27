@@ -59,7 +59,7 @@ def dashboard_ui(**changes) -> dict:
         "active_drone": 0,
         "detector_on": True,
         "link": link,
-        "detector": {"on": True, "name": "colour blobs", "kind": "blob", "ms": 3.0, "fps": 5.0},
+        "detector": {"on": True, "name": "colour blobs", "kind": "blob", "ms": 3.0, "fps": 5.0, "failed": 0},
         "recording": False,
         "rec_seconds": 0.0,
     }

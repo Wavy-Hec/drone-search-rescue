@@ -258,10 +258,10 @@ class DetectorWorker:
 
     def __init__(self, detector: Detector):
         self.detector = detector
-        self.n_submitted = self.n_done = self.n_dropped = 0
+        self.n_submitted = self.n_done = self.n_dropped = self.n_failed = 0
         self.avg_ms = 0.0
         self.fps = 0.0
-        self.last_error = ""
+        self.last_error: str | None = None
         self._pending: dict[Hashable, tuple[np.ndarray, Any]] = {}  # in the order of service
         self._results: collections.deque = collections.deque(maxlen=64)
         self._done_times: collections.deque = collections.deque(maxlen=50)
@@ -316,16 +316,23 @@ class DetectorWorker:
             start = time.perf_counter()
             try:
                 detections = self.detector.detect(rgb)
-            except Exception as e:  # noqa: BLE001  (the ground station goes on, whatever the model does)
-                self.last_error = f"{type(e).__name__}: {e}"
-                detections = []
-            now = time.perf_counter()
-            ms = (now - start) * 1000.0
-            self._count(now, ms)
-            self._results.append((context, detections, ms))
+            except Exception as e:  # the ground station goes on, whatever the model does
+                self._note_failure(f"{type(e).__name__}: {e}")
+            else:
+                now = time.perf_counter()
+                ms = (now - start) * 1000.0
+                self._count(now, ms)
+                self._results.append((context, detections, ms))
             with self._cond:
                 self._busy = False
                 self._cond.notify_all()
+
+    def _note_failure(self, error: str) -> None:
+        """The frame gets no result. An empty one would mean that nobody is in it."""
+        self.n_failed += 1
+        if error != self.last_error:  # once, not for every frame
+            log.error("the detector failed: %s", error)
+        self.last_error = error
 
     def _count(self, now: float, ms: float) -> None:
         """Update the running mean of the inference time and the rate over the last three seconds."""
