@@ -15,13 +15,12 @@ from drone_lab.sar.assets import ASSETS, CLASS_IDS, asset_root, assets_of
 from drone_lab.sar.natural_people import _SUPPORT_GAP, RESPONDER_ASSETS, RESPONDER_GROUP
 from drone_lab.sar.people import (
     CELL,
+    DATA_FILE,
     MIRROR_SUFFIX,
     POSES,
     RESPONDER_POSES,
     RESPONDER_TAGS,
     VICTIM_POSES,
-    VICTIM_TAGS,
-    data_digests,
     pose_geometry,
 )
 from drone_lab.sar.placement import pose_family
@@ -40,7 +39,8 @@ TPOSE_GT_SHA256 = {
 
 
 def test_pose_data_is_up_to_date():
-    assert data_digests() == {k: p.digest() for k, p in POSES.items()}, "run drone_lab.sar.people --write-data"
+    baked = json.loads(DATA_FILE.read_text())["poses"]
+    assert baked == {k: p.digest() for k, p in POSES.items()}, "run drone_lab.sar.people --write-data"
 
 
 @pytest.mark.parametrize("person", PEOPLE)
@@ -69,7 +69,7 @@ def test_the_face_looks_forward_in_the_recovery_position():
 def test_pose_names_and_roles():
     bases = [k for k in POSES if not k.endswith(MIRROR_SUFFIX)]
     assert sorted(POSES) == sorted(bases + [k + MIRROR_SUFFIX for k in bases])
-    assert set(VICTIM_TAGS) == {"lying", "on side", "sitting", "waving"}
+    assert {POSES[k].tag for k in VICTIM_POSES} == {"lying", "on side", "sitting", "waving"}
     assert set(RESPONDER_TAGS) == {"looking", "pointing", "walking"}
 
 

@@ -75,7 +75,3 @@ class TestComposeVideo(unittest.TestCase):
             self.assertAlmostEqual(float(frames[4][:, 160:].mean()), 80.0, delta=6.0)
         finally:
             rmtree(tmp)
-
-
-if __name__ == "__main__":
-    unittest.main()

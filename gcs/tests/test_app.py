@@ -150,7 +150,7 @@ class TestRollover(TempDirTest):
         # a frame of mission A whose detections finish now is not put on the map of B
         car = Detection(0, "car", 0.9, (20.0, 14.0, 44.0, 34.0))
         for gen, expected in ((0, 0), (1, 1)):
-            app.worker = FinishedWork((gen, frame), [car], 5.0)
+            app.worker = FinishedWork((gen, frame), [car])
             app._apply_detector_results()
             self.assertEqual(new.tracker.n_detections, expected)
 

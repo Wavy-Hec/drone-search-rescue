@@ -14,7 +14,6 @@ from .state import CameraFrame, DroneState, GCSState
 from .text import TextRenderer
 
 LAYERS = ("elevation", "photo", "coverage")  # of the map
-STATS = ("mean", "max")  # what the elevation layer shows
 
 MARGIN = 12
 TOP_BAR_H = 44

@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from .geometry import camera_quat_to_ros, quat_xyzw_to_wxyz
-from .link import Sender, area_dict, never_raises
+from .link import Sender, never_raises
 from .protocol import is_proxy_array, to_numpy
 
 
@@ -45,7 +45,7 @@ class IsaacLabStreamer:
     """Reads one environment of Isaac Lab and calls ``Sender.send_*``. Its methods never raise either.
 
     ``origin`` is the environment's origin in the world. It is subtracted from everything read from Isaac Lab, so the
-    station works in the frame of the environment. Positions passed in are in that frame too, unless ``world=True``."""
+    station works in the frame of the environment. Positions passed in are in that frame too."""
 
     def __init__(self, sender: Sender, env_id: int = 0, origin: Any = None, jpeg: bool = False):
         self.sender = sender
@@ -60,36 +60,11 @@ class IsaacLabStreamer:
     def _local(self, pos: Any) -> np.ndarray:
         return np.asarray(to_numpy(pos), dtype=np.float64) - self.origin
 
-    def _local_object(self, obj: dict | tuple) -> dict | tuple:
-        if isinstance(obj, dict):
-            return {**obj, "pos": self._local(obj["pos"]).tolist()}
-        return obj[0], self._local(obj[1]).tolist()
-
     @never_raises
     def mission(
-        self,
-        area: Any,
-        resolution: float,
-        planned_path: Any = None,
-        survey_altitude: float | None = None,
-        *,
-        world: bool = False,
-        **kw: Any,
+        self, area: Any, resolution: float, planned_path: Any = None, survey_altitude: float | None = None, **kw: Any
     ) -> bool:
         """Announce the survey, with the arguments of :meth:`Sender.send_mission`."""
-        if world:
-            ox, oy, oz = self.origin
-            a = area_dict(area)
-            area = (a["x_min"] - ox, a["x_max"] - ox, a["y_min"] - oy, a["y_max"] - oy)
-            if planned_path is not None:
-                path = np.asarray(to_numpy(planned_path), dtype=np.float64)
-                planned_path = path - self.origin[: path.shape[1]]
-            if survey_altitude is not None:
-                survey_altitude = float(survey_altitude) - oz
-            if kw.get("ground_z") is not None:
-                kw["ground_z"] = float(kw["ground_z"]) - oz
-            if kw.get("z_range") is not None:
-                kw["z_range"] = [float(z) - oz for z in to_numpy(kw["z_range"])]
         return self.sender.send_mission(area, resolution, planned_path, survey_altitude, drone_id=self.env_id, **kw)
 
     @never_raises
@@ -116,16 +91,16 @@ class IsaacLabStreamer:
         return self.sender.send_scan(t, hits, origin=self._local(row(d.pos_w, i)), drone_id=i, **extra)
 
     @never_raises
-    def camera(self, t: float, camera: Any, force: bool = False, **extra: Any) -> bool:
+    def camera(self, t: float, camera: Any, **extra: Any) -> bool:
         """Send the image if it is a new capture, so it can be called every step. ``False`` if nothing was sent.
 
-        The station would count a repeated image as another sighting. ``force`` sends it all the same."""
+        The station would count a repeated image as another sighting."""
         d, i = camera.data, self.env_id  # reading .data makes Isaac Lab update an outdated camera
         capture = _async_capture(d)
         counter = getattr(camera, "frame", None) if capture is None else capture.get("frame")
         if counter is not None:
             frame_id = int(row(counter, i))
-            if frame_id == self._last_frame and not force:
+            if frame_id == self._last_frame:
                 return False
         else:
             frame_id = 0 if self._last_frame is None else self._last_frame + 1
@@ -153,19 +128,13 @@ class IsaacLabStreamer:
         )
 
     @never_raises
-    def gt_objects(self, objects: Iterable[dict | tuple], *, world: bool = False) -> bool:
+    def gt_objects(self, objects: Iterable[dict | tuple]) -> bool:
         """Ground truth for the evaluation: ``{"class", "pos"}`` or ``(class, pos)`` per object."""
-        if world:
-            objects = [self._local_object(obj) for obj in objects]
         return self.sender.send_gt_objects(objects, drone_id=self.env_id)
 
     @never_raises
-    def gt_terrain(self, heights: Any, x_min: float, y_min: float, resolution: float, *, world: bool = False) -> bool:
+    def gt_terrain(self, heights: Any, x_min: float, y_min: float, resolution: float) -> bool:
         """True terrain height (ny, nx) for the evaluation."""
-        if world:
-            ox, oy, oz = self.origin
-            heights = np.asarray(to_numpy(heights), dtype=np.float32) - np.float32(oz)
-            x_min, y_min = float(x_min) - ox, float(y_min) - oy
         return self.sender.send_gt_terrain(heights, x_min, y_min, resolution, drone_id=self.env_id)
 
     def end(self, reason: str = "complete", t: float | None = None, **kw: Any) -> bool:

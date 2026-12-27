@@ -279,16 +279,6 @@ class FakeWorld:
         parts = [_lookup(self.height, mx[:, i : i + n], my[:, i : i + n]) for i in range(0, mx.size, n)]
         return np.concatenate(parts, axis=1).reshape(x.shape).astype(np.float64)
 
-    def truth_on_grid(self, grid: GridSpec) -> np.ndarray:
-        """Mean terrain height over each cell of ``grid``."""
-        k = max(1, int(math.ceil(grid.resolution / self.grid.resolution)))  # samples per cell and axis
-        offset = (np.arange(k) + 0.5) / k * grid.resolution
-        xs = grid.x_min + np.arange(grid.nx)[:, None] * grid.resolution + offset
-        ys = grid.y_min + np.arange(grid.ny)[:, None] * grid.resolution + offset
-        X, Y = np.meshgrid(xs.reshape(-1), ys.reshape(-1))
-        h = self.height_at(X, Y).reshape(grid.ny, k, grid.nx, k)
-        return h.mean(axis=(1, 3)).astype(np.float32)
-
     def gt_objects(self) -> list[dict]:
         """The objects as a GT_OBJECTS message lists them."""
         return [o.to_gt() for o in self.objects]

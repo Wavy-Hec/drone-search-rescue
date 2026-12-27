@@ -229,11 +229,11 @@ class TestViewsOfAFrame(unittest.TestCase):
     def setUp(self):
         self.st = new_state()
         frame = frame_at(0.0, 0.0)
-        self.st.apply_detections(frame, [box_of(frame)], 0.0)
+        self.st.apply_detections(frame, [box_of(frame)])
         self.ob = self.st.tracker.objects[0]
 
     def look(self, frame, detections=()):
-        self.st.apply_detections(frame, list(detections), 0.0)
+        self.st.apply_detections(frame, list(detections))
         return self.ob.hits, self.ob.views
 
     def test_first_sighting_is_a_view(self):
@@ -319,7 +319,7 @@ class TestViewsOfAFrame(unittest.TestCase):
         # with "bottom" the pin is at 95 % of the height of its box, here v = 129
         st = new_state(det_ref="bottom")
         frame = frame_at(0.0, 0.0)
-        st.apply_detections(frame, [box_of(frame)], 0.0)  # the box spans v = 110..130
+        st.apply_detections(frame, [box_of(frame)])  # the box spans v = 110..130
         ob = st.tracker.objects[0]
         np.testing.assert_allclose(ob.pos, [-0.9, 0.0, 0.0], atol=1e-6)
         self.assertEqual(st.objects_in_view(frame), {ob.id})
@@ -347,7 +347,7 @@ class TestReportAndDashboard(unittest.TestCase):
             frame = frame_at(0.0, 0.0)
             dets = [box_of(frame, -4.0, 0.0)] if k < 2 else []
             dets += [box_of(frame, 4.0, 0.0)] if k < 3 else []
-            st.apply_detections(frame, dets, 0.0)
+            st.apply_detections(frame, dets)
         cls.state = st
 
     def tearDown(self):

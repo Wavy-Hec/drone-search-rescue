@@ -9,7 +9,7 @@ from itertools import pairwise
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .planner import PlanResult, json_xy, plan_path
+from .planner import PlanResult, plan_path
 from .polyline import SPACING_M
 from .traversability import TraversabilityMap
 
@@ -47,32 +47,6 @@ class TourResult:
     def cost(self) -> float:
         """What the order minimises: the A* costs of the legs."""
         return float(sum(self.leg_costs))
-
-    def to_dict(self) -> dict:
-        """JSON summary, without the paths."""
-        return {
-            "success": self.success,
-            "message": self.message,
-            "method": self.method,
-            "start_xy": json_xy(self.start_xy),
-            "order": self.order,
-            "unreachable": self.unreachable,
-            "stranded": self.stranded,
-            "length_m": round(self.length_m, 3),
-            "cost": round(self.cost, 3),
-            "legs": [
-                {
-                    "goal": goal,
-                    "goal_xy": json_xy(leg.goal_xy),
-                    "from_xy": json_xy(leg.start_snapped_xy),
-                    "stop_xy": json_xy(leg.goal_snapped_xy),
-                    "goal_snap_m": round(leg.goal_snap_m, 3),
-                    "length_m": round(leg.length_m, 3),
-                    "cost": round(leg.graph_cost, 3),
-                }
-                for goal, leg in zip(self.order, self.legs, strict=True)
-            ],
-        }
 
 
 def route_cost(cost: np.ndarray, order: list[int]) -> float:

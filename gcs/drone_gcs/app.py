@@ -270,9 +270,9 @@ class GCSApp:
     def _apply_detector_results(self) -> None:
         if self.worker is None:
             return
-        for (gen, frame), detections, ms in self.worker.poll():
+        for (gen, frame), detections in self.worker.poll():
             if gen == self.gen and frame.drone_id in self.state.drones:
-                self.state.apply_detections(frame, detections, ms)
+                self.state.apply_detections(frame, detections)
 
     def handle_message(self, msg: Message) -> None:
         """Apply a message to the mission state and give a camera frame to the detector."""
@@ -288,7 +288,7 @@ class GCSApp:
         if self.worker is not None:
             self.worker.submit(frame.rgb, (self.gen, frame), key=frame.drone_id)
         elif self.cfg.detector == "gt" and frame.gt_boxes is not None:
-            self.state.apply_detections(frame, detections_from_boxes(frame.gt_boxes), 0.0)
+            self.state.apply_detections(frame, detections_from_boxes(frame.gt_boxes))
 
     def _replay_until(self, deadline: float) -> None:
         """Lossless replay: apply messages until ``deadline`` (``time.monotonic()``), at least one.

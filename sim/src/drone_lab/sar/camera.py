@@ -113,16 +113,3 @@ def world_to_pixel(
     with np.errstate(divide="ignore", invalid="ignore"):
         uv = (pc @ K.T)[:, :2] / pc[:, 2:3]
     return uv, pc[:, 2]
-
-
-def pixel_to_world(
-    uv: ArrayLike, depth: ArrayLike, cam_pos_w: ArrayLike, cam_quat_w_ros: ArrayLike, K: ArrayLike
-) -> np.ndarray:
-    """World points (N, 3) of pixels (N, 2) with their depths (N,): the inverse of :func:`world_to_pixel`."""
-    uv = np.asarray(uv, dtype=float).reshape(-1, 2)
-    d = np.asarray(depth, dtype=float).reshape(-1)
-    K = np.asarray(K, dtype=float)
-    x = (uv[:, 0] - K[0, 2]) / K[0, 0] * d
-    y = (uv[:, 1] - K[1, 2]) / K[1, 1] * d
-    pc = np.column_stack([x, y, d])
-    return pc @ quat_xyzw_to_matrix(cam_quat_w_ros).T + np.asarray(cam_pos_w, dtype=float)

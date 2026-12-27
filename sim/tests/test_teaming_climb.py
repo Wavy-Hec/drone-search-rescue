@@ -178,7 +178,6 @@ def test_a_tour_with_two_dead_ends_strands_one():
     assert len(tour.order) == 2 and tour.order[0] == 2 and len(tour.stranded) == 1
     assert sorted(tour.order + tour.stranded) == [0, 1, 2] and not tour.unreachable
     assert np.isfinite(tour.cost) and "stranded" in tour.message
-    assert tour.to_dict()["stranded"] == tour.stranded
 
 
 def test_orders_with_nodes_that_cannot_be_left():

@@ -28,7 +28,7 @@ class RecordingSender:
 
 
 def xyzw(q_wxyz):
-    return G.quat_wxyz_to_xyzw(np.asarray(q_wxyz, float))
+    return np.asarray(q_wxyz, float)[[1, 2, 3, 0]]
 
 
 def make_camera(n=2, h=6, w=8):
@@ -89,9 +89,8 @@ class TestIsaacBridge(unittest.TestCase):
         self.assertFalse(s.camera(0.14, cam))
         cam.frame = FakeProxy(np.array([2, 2], np.int64))
         self.assertTrue(s.camera(0.2, cam))
-        self.assertTrue(s.camera(0.22, cam, force=True))
         sent = [c for c in tx.calls if c[0] == "send_camera"]
-        self.assertEqual([c[2]["frame_id"] for c in sent], [1, 2, 2])
+        self.assertEqual([c[2]["frame_id"] for c in sent], [1, 2])
         _, (_, rgb, _, pos, quat), kw = sent[0]
         self.assertEqual(rgb.shape, (6, 8, 3))
         self.assertEqual(kw["depth"].shape, (6, 8, 1))
@@ -129,24 +128,18 @@ class TestIsaacBridge(unittest.TestCase):
         self.assertTrue(s.camera(0.1, cam))
         self.assertEqual([c[2]["frame_id"] for c in tx.calls], [0, 1])
 
-    def test_world_flag_subtracts_the_env_origin(self):
+    def test_the_mission_and_the_ground_truth_are_passed_on_as_they_are(self):
+        """They are in the frame of the environment already, unlike what is read from Isaac Lab."""
         tx = RecordingSender()
         s = IsaacLabStreamer(tx, env_id=2, origin=[100.0, -50.0, 1.0])
-        s.mission((80, 120, -70, -30), 0.25, np.array([[80, -70], [120, -30]], float), 9.0, world=True, name="w")
-        s.mission((-20, 20, -20, 20), 0.25, name="local")
-        s.gt_objects([{"class": "car", "pos": [101, -49, 1]}, ("tent", (99, -51, 1))], world=True)
-        s.gt_objects([{"class": "car", "pos": [1, 1, 0]}])
-        (_, a1, k1), (_, a2, _), (_, g1, kg), (_, g2, _) = tx.calls
-        self.assertEqual(a1[0], (-20.0, 20.0, -20.0, 20.0))
-        np.testing.assert_allclose(a1[2], [[-20, -20], [20, 20]])
-        self.assertEqual(a1[3], 8.0)
-        self.assertEqual((k1["drone_id"], k1["name"]), (2, "w"))
-        self.assertEqual(a2[0], (-20, 20, -20, 20))
-        self.assertEqual(g1[0][0]["pos"], [1.0, 1.0, 0.0])
-        self.assertEqual(g1[0][1], ("tent", [-1.0, -1.0, 0.0]))
-        self.assertEqual(kg["drone_id"], 2)
-        self.assertEqual(g2[0][0]["pos"], [1, 1, 0])
-        s.gt_terrain(np.full((2, 3), 4.0), 74.0, -76.0, 0.5, world=True)
-        (_, (h, x0, y0, res), kt) = tx.calls[-1]
-        np.testing.assert_allclose(h, 3.0)
-        self.assertEqual((x0, y0, res, kt["drone_id"]), (-26.0, -26.0, 0.5, 2))
+        objects = [{"class": "car", "pos": [1, 1, 0]}]
+        heights = np.zeros((2, 3))
+        self.assertTrue(s.mission((-20, 20, -20, 20), 0.25, name="local"))
+        self.assertTrue(s.gt_objects(objects))
+        self.assertTrue(s.gt_terrain(heights, -26.0, -26.0, 0.5))
+        expected = [
+            ("send_mission", ((-20, 20, -20, 20), 0.25, None, None), {"drone_id": 2, "name": "local"}),
+            ("send_gt_objects", (objects,), {"drone_id": 2}),
+            ("send_gt_terrain", (heights, -26.0, -26.0, 0.5), {"drone_id": 2}),
+        ]
+        self.assertEqual(tx.calls, expected)

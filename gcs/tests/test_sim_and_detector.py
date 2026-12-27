@@ -16,7 +16,7 @@ from drone_gcs.mapping import GridSpec
 from drone_gcs.sim.fake_world import OBJECT_CLASSES, FakeWorld
 from drone_gcs.sim.flight import CarrotFlight, lawnmower
 
-from ._util import rmtree, short_tmpdir
+from ._util import rmtree, short_tmpdir, truth_on_grid
 
 
 def camera_over(x, y, z, yaw=0.0, tilt=0.0):
@@ -69,7 +69,7 @@ class TestFakeWorld(unittest.TestCase):
 
     def test_truth_on_grid(self):
         g = GridSpec.from_bounds(-2, 2, -2, 2, 0.25)
-        t = self.w.truth_on_grid(g)
+        t = truth_on_grid(self.w, g)
         self.assertEqual(t.shape, g.shape)
         xs, ys = g.cell_centers()
         X, Y = np.meshgrid(xs, ys)
@@ -129,7 +129,7 @@ class TestDetectors(unittest.TestCase):
         self.assertIn(9, [r[0] for r in res])
         self.assertLess(len(res), 10)
         self.assertGreater(wk.n_dropped, 0)
-        self.assertGreater(res[0][2], 40)  # ms per frame
+        self.assertGreater(wk.avg_ms, 40)
 
     def test_default_weights(self):
         tmp = Path(short_tmpdir("dgcs_w"))

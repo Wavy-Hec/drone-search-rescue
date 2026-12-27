@@ -38,7 +38,6 @@ class TestRotations(unittest.TestCase):
     def test_xyzw_wxyz(self):
         q = np.array([0.1, 0.2, 0.3, 0.9])
         np.testing.assert_allclose(G.quat_xyzw_to_wxyz(q), [0.9, 0.1, 0.2, 0.3])
-        np.testing.assert_allclose(G.quat_wxyz_to_xyzw(G.quat_xyzw_to_wxyz(q)), q)
 
     def test_matches_isaaclab_3_warp_constants(self):
         # isaaclab/utils/warp/warp_math.py multiplies from the right with these (x, y, z, w)
@@ -85,4 +84,4 @@ class TestPinhole(unittest.TestCase):
 
     def test_center_pixel_ray_is_optical_axis(self):
         r = self.cam.rays([319.5], [239.5])[0]  # pixel index 319.5 is the image centre, 320
-        np.testing.assert_allclose(r / np.linalg.norm(r), self.cam.optical_axis, atol=1e-12)
+        np.testing.assert_allclose(r / np.linalg.norm(r), self.cam.R[:, 2], atol=1e-12)

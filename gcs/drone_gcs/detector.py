@@ -285,8 +285,8 @@ class DetectorWorker:
             self.n_submitted += 1
             self._cond.notify_all()
 
-    def poll(self) -> list[tuple[Any, list[Detection], float]]:
-        """What was finished since the last call: context, detections and inference time [ms] of every frame."""
+    def poll(self) -> list[tuple[Any, list[Detection]]]:
+        """Context and detections of every frame that was finished since the last call. Failed frames are left out."""
         results = []
         while self._results:
             results.append(self._results.popleft())
@@ -320,9 +320,8 @@ class DetectorWorker:
                 self._note_failure(f"{type(e).__name__}: {e}")
             else:
                 now = time.perf_counter()
-                ms = (now - start) * 1000.0
-                self._count(now, ms)
-                self._results.append((context, detections, ms))
+                self._count(now, (now - start) * 1000.0)
+                self._results.append((context, detections))
             with self._cond:
                 self._busy = False
                 self._cond.notify_all()

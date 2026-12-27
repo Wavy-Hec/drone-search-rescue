@@ -14,7 +14,7 @@ import pytest
 from _sar_site import sar_scenario, terrain_site
 from drone_lab.sar import asset_cache
 from drone_lab.sar.assets import ASSETS, GROUND_MATERIALS, SEMANTIC_TYPE, UNLABELED, asset_root, assets_of
-from drone_lab.sar.camera import SAR_CAMERA, pixel_to_world, quat_xyzw_to_matrix, world_to_pixel
+from drone_lab.sar.camera import SAR_CAMERA, quat_xyzw_to_matrix, world_to_pixel
 
 SAR = "DroneLab-SAR-ARL-Robot-1-v0"
 SURVEY = "DroneLab-Survey-ARL-Robot-1-v0"
@@ -170,7 +170,7 @@ def test_assets_units_and_urls():
 
 
 @pytest.mark.parametrize("yaw", (0.0, 0.7, -2.0))
-def test_projection_round_trip_and_image_orientation(yaw):
+def test_projection_and_image_orientation(yaw):
     pytest.importorskip("isaaclab")
     from drone_lab.sar.scene import _matrix_to_quat
 
@@ -193,7 +193,9 @@ def test_projection_round_trip_and_image_orientation(yaw):
     assert np.allclose(pixel_on_the_ground(right), [cam.cx + cam.focal_px / h, cam.cy], atol=1e-6)
     points = np.array([[1.0, 2.0, 0.3], [-2.0, -6.0, 1.7], [4.0, -1.0, -1.2]])
     uv, depth = world_to_pixel(points, pos, quat, K)
-    assert np.allclose(pixel_to_world(uv, depth, pos, quat, K), points, atol=1e-9)
+    ahead, left, up = ((points - pos) @ R_body).T
+    assert np.allclose(depth, -up) and np.allclose(cam.cy - uv[:, 1], cam.focal_px * ahead / depth, atol=1e-6)
+    assert np.allclose(cam.cx - uv[:, 0], cam.focal_px * left / depth, atol=1e-6)
 
 
 def test_look_at_quaternion():

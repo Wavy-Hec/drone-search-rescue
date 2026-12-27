@@ -250,7 +250,3 @@ class TestEvalDetector(unittest.TestCase):
             self.assertEqual(ev.counts(person, names, [0]), {"person": {"found": 1, "missed": 0, "false_alarms": 1}})
         finally:
             rmtree(tmp)
-
-
-if __name__ == "__main__":
-    unittest.main()

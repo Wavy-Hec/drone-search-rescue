@@ -19,7 +19,7 @@ from drone_gcs.sim.fake_world import FakeWorld
 from drone_gcs.sim.flight import CarrotFlight, lawnmower
 from drone_gcs.state import GCSState
 
-from ._util import dashboard_ui, rmtree, short_tmpdir
+from ._util import dashboard_ui, rmtree, short_tmpdir, truth_on_grid
 
 
 def msg(mtype, fields, arrays=None, drone_id=0):
@@ -47,7 +47,7 @@ class TestDashboardAndReport(unittest.TestCase):
         st.apply(msg(P.GT_OBJECTS, {"objects": w.gt_objects()}))
         truth_grid = GridSpec.from_bounds(-12.0, 12.0, -12.0, 12.0, 0.25)
         fields = {"x_min": truth_grid.x_min, "y_min": truth_grid.y_min, "resolution": truth_grid.resolution}
-        st.apply(msg(P.GT_TERRAIN, fields, {"heights": w.truth_on_grid(truth_grid).astype(np.float32)}))
+        st.apply(msg(P.GT_TERRAIN, fields, {"heights": truth_on_grid(w, truth_grid)}))
         f = CarrotFlight(path, speed=3.0)
         K = intrinsics_from_fov(320, 240, 75)
         det = ColorBlobDetector()
@@ -85,7 +85,7 @@ class TestDashboardAndReport(unittest.TestCase):
                     "frame_id": k,
                 }
                 frame = st.apply(msg(P.CAMERA, fields, {"rgb": rgb, "depth": depth}))
-                st.apply_detections(frame, det.detect(frame.rgb), 1.0)
+                st.apply_detections(frame, det.detect(frame.rgb))
         w.close()
         cls.state = st
 
@@ -276,7 +276,3 @@ class TestLabelPlacement(unittest.TestCase):
         self.assertLessEqual(right[3][2], 300)
         self.assertEqual(left[2], "lm")
         self.assertGreaterEqual(left[3][0], 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

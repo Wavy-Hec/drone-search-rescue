@@ -184,10 +184,6 @@ def test_goals_out_of_reach_are_left_out_and_reported():
     assert "2 unreachable" in tour.message
     beside_the_wall = tour.legs[1]
     assert beside_the_wall.goal_snapped_xy[0] < 4.0 - 0.35 and 0.2 + 0.35 < beside_the_wall.goal_snap_m < 1.0
-    d = tour.to_dict()
-    assert json.loads(json.dumps(d)) == d
-    assert d["order"] == [3, 4, 0] and d["unreachable"] == [1, 2] and [leg["goal"] for leg in d["legs"]] == [3, 4, 0]
-    assert d["legs"][0]["goal_xy"] == [2.0, 3.0] and d["method"] == "held_karp"
     assert plan_tour(tmap, (1.0, 1.0), goals, max_goal_snap_m=0.4).unreachable == [1, 2, 4]
 
     for start, targets, reason in (
@@ -198,7 +194,7 @@ def test_goals_out_of_reach_are_left_out_and_reported():
         none = plan_tour(tmap, start, targets)
         assert not none.success and none.order == [] and none.legs == [] and none.method == ""
         assert none.unreachable == list(range(len(targets))) and reason in none.message
-        assert none.length_m == 0.0 and none.cost == 0.0 and none.to_dict()["legs"] == []
+        assert none.length_m == 0.0 and none.cost == 0.0
 
 
 def test_the_legs_connect_and_add_up():
@@ -227,10 +223,6 @@ def test_the_legs_connect_and_add_up():
     assert np.allclose(tour.leg_lengths_m, lengths) and abs(tour.length_m - sum(lengths)) < 1e-9
     assert abs(polyline_length(np.vstack([leg.path_xy for leg in tour.legs])) - tour.length_m) < 1e-9
     assert tour.leg_costs == [leg.graph_cost for leg in tour.legs] and abs(tour.cost - sum(tour.leg_costs)) < 1e-9
-    d = tour.to_dict()
-    assert abs(d["length_m"] - sum(lengths)) < 1e-3 and abs(d["cost"] - tour.cost) < 1e-3
-    assert abs(sum(leg["length_m"] for leg in d["legs"]) - d["length_m"]) < 2e-3
-    assert [leg["from_xy"] for leg in d["legs"][1:]] == [leg["stop_xy"] for leg in d["legs"][:-1]]
 
     coarse = plan_tour(tmap, start, goals, spacing=0.3)
     assert coarse.order == tour.order

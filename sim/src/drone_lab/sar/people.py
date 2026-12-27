@@ -233,7 +233,6 @@ POSES: dict[str, PoseSpec] = {p.key: p for base in _BASE_POSES for p in (base, b
 
 VICTIM_POSES = tuple(k for k, p in POSES.items() if p.role == "victim")
 RESPONDER_POSES = tuple(k for k, p in POSES.items() if p.role == "responder")
-VICTIM_TAGS = tuple(dict.fromkeys(POSES[k].tag for k in VICTIM_POSES))
 RESPONDER_TAGS = tuple(dict.fromkeys(POSES[k].tag for k in RESPONDER_POSES))
 
 
@@ -282,11 +281,6 @@ def pose_geometry(asset_key: str, pose: str) -> PoseGeometry:
         face=tuple(record["face"]),
         underside=underside,
     )
-
-
-def data_digests() -> dict[str, str]:
-    """Digests of the poses that ``people_poses.json`` was made with."""
-    return dict(_load_data()["poses"])
 
 
 def _write_data(records: dict[str, dict[str, dict]]) -> None:

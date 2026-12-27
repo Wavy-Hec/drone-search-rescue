@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import tempfile
@@ -12,7 +13,9 @@ from pathlib import Path
 import numpy as np
 
 from drone_gcs.link import Receiver
+from drone_gcs.mapping import GridSpec
 from drone_gcs.protocol import Message
+from drone_gcs.sim.fake_world import FakeWorld
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,6 +50,16 @@ def collect(rx: Receiver, n: int, timeout: float = 5.0) -> list[Message]:
 
     wait_for(enough, timeout)
     return out
+
+
+def truth_on_grid(world: FakeWorld, grid: GridSpec) -> np.ndarray:
+    """Mean terrain height over each cell of ``grid``."""
+    k = max(1, math.ceil(grid.resolution / world.grid.resolution))  # samples per cell and axis
+    offset = (np.arange(k) + 0.5) / k * grid.resolution
+    xs = grid.x_min + np.arange(grid.nx)[:, None] * grid.resolution + offset
+    ys = grid.y_min + np.arange(grid.ny)[:, None] * grid.resolution + offset
+    heights = world.height_at(*np.meshgrid(xs.reshape(-1), ys.reshape(-1)))
+    return heights.reshape(grid.ny, k, grid.nx, k).mean(axis=(1, 3)).astype(np.float32)
 
 
 def dashboard_ui(**changes) -> dict:

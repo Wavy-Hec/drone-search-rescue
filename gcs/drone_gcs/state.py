@@ -54,7 +54,6 @@ class CameraFrame:
     name: str = "cam0"
     gt_boxes: list | None = None  # boxes rendered by the simulator, for --detector gt
     detections: list | None = None  # [(Detection, position from Geolocator.locate)] once the detector has run
-    det_ms: float = 0.0
 
 
 @dataclass
@@ -426,8 +425,8 @@ class GCSState:
         self.end_wall = time.time()
         self.event(f"END received ({self.end_reason})")
 
-    def apply_detections(self, frame: CameraFrame, detections: list, ms: float) -> None:
-        """Locate the detections of a frame and give them to the tracker. ``ms`` is the detector's time."""
+    def apply_detections(self, frame: CameraFrame, detections: list) -> None:
+        """Locate the detections of a frame and give them to the tracker."""
         if self.geolocator is None:
             return
         self.geolocator.ground_z = self.ground_level()
@@ -451,7 +450,6 @@ class GCSState:
         in_view = self.objects_in_view(frame)
         touched = self.tracker.update(batch)
         self.tracker.count_views(in_view | {ob.id for ob in touched})
-        frame.det_ms = ms
         self.drone(frame.drone_id).det_frame = frame
 
     def _inside_margin(self, cam: PinholeCamera, x1: float, y1: float, x2: float, y2: float) -> bool:

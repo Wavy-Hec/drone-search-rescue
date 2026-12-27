@@ -299,7 +299,3 @@ class TestEvalRobustness(unittest.TestCase):
             self.assertIn(f"| dark | {PRESETS['dark'].about} | 1 | 0 / 1 | 0 | 0 / 2 | 0 |", table)
         finally:
             rmtree(tmp)
-
-
-if __name__ == "__main__":
-    unittest.main()

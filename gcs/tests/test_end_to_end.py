@@ -15,7 +15,7 @@ import numpy as np
 from drone_gcs.mapping import GridSpec
 from drone_gcs.sim.fake_world import FakeWorld
 
-from ._util import ROOT, rmtree, short_tmpdir
+from ._util import ROOT, rmtree, short_tmpdir, truth_on_grid
 
 AREA = 24.0
 SEED = 3
@@ -85,7 +85,7 @@ class TestEndToEnd(unittest.TestCase):
         g = json.loads((self.run_dir / "maps" / "grid.json").read_text())
         grid = GridSpec.from_dict(g["elevation_grid"])
         w = FakeWorld((-AREA / 2, AREA / 2, -AREA / 2, AREA / 2), seed=SEED)
-        truth = w.truth_on_grid(grid)
+        truth = truth_on_grid(w, grid)
         # in a cell with a wall or the edge of a tree the rays hit only one side of the step
         k = 5
         fine = GridSpec(grid.x_min, grid.y_min, grid.resolution / k, grid.nx * k, grid.ny * k)

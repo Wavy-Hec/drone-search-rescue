@@ -33,11 +33,6 @@ def quat_xyzw_to_wxyz(q: ArrayLike) -> np.ndarray:
     return q[..., [3, 0, 1, 2]]
 
 
-def quat_wxyz_to_xyzw(q: ArrayLike) -> np.ndarray:
-    q = np.asarray(q, dtype=np.float64)
-    return q[..., [1, 2, 3, 0]]
-
-
 def quat_normalize(q: ArrayLike) -> np.ndarray:
     """Unit quaternion(s) along the last axis (a zero quaternion stays zero)."""
     q = np.asarray(q, dtype=np.float64)
@@ -165,10 +160,6 @@ class PinholeCamera:
     @property
     def quat(self) -> np.ndarray:
         return matrix_to_quat(self.R)
-
-    @property
-    def optical_axis(self) -> np.ndarray:
-        return self.R[:, 2].copy()
 
     def nadir_angle_deg(self) -> float:
         """Angle between the optical axis and straight down."""

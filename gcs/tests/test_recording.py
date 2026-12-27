@@ -375,7 +375,7 @@ def process_in_order(recording):
     for msg in read_recording(recording):
         frame = state.apply(msg)
         if frame is not None:
-            state.apply_detections(frame, detector.detect(frame.rgb), 0.0)
+            state.apply_detections(frame, detector.detect(frame.rgb))
     return state
 
 

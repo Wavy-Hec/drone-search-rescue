@@ -520,7 +520,3 @@ class TestVisDroneLabels(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
             self.script.main(["--src", str(self.src), "--out", str(self.tmp / "labels")])
         self.assertEqual(cm.exception.code, 2)
-
-
-if __name__ == "__main__":
-    unittest.main()
