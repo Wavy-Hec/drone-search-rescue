@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import math
 import os
+import pickle
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -114,6 +116,24 @@ def test_the_exported_policy_is_the_trained_one():
     with torch.inference_mode():
         torch.testing.assert_close(exported(seen), policy(seen))
         assert policy(seen).shape == (4, 12)
+
+
+def test_the_export_belongs_to_the_checkpoint_that_is_there_now(tmp_path):
+    """Also when that is an older file which was put back: ``mv`` does not touch the time of a file."""
+    checkpoint, seen = tmp_path / "policy.pt", torch.randn(3, 6)
+    for age in (0.0, 1000.0):
+        layers = torch.nn.Sequential(torch.nn.Linear(6, 4), torch.nn.ELU(), torch.nn.Linear(4, 2))
+        torch.save({"actor_state_dict": {f"mlp.{k}": v for k, v in layers.state_dict().items()}}, checkpoint)
+        os.utime(checkpoint, 2 * (time.time() - age,))
+        with torch.inference_mode():
+            torch.testing.assert_close(torch.jit.load(exported_policy(checkpoint))(seen), layers(seen))
+
+
+def test_a_checkpoint_with_more_than_numbers_in_it_is_refused(tmp_path):
+    """Loading any other object can run code from the file."""
+    torch.save({"actor_state_dict": {}, "infos": SimpleNamespace()}, tmp_path / "policy.pt")
+    with pytest.raises(pickle.UnpicklingError, match="weights_only"):
+        mlp_policy(tmp_path / "policy.pt")
 
 
 @needs_policy

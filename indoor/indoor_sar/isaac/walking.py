@@ -13,7 +13,7 @@ def mlp_policy(checkpoint: str | Path) -> torch.nn.Sequential:
     """The actor of an RSL-RL checkpoint, which in this project is always linear layers with ELU between them."""
     if not Path(checkpoint).is_file():
         raise FileNotFoundError(f"{checkpoint} is missing (the walking policies: scripts/download_assets.sh)")
-    weights = torch.load(checkpoint, map_location="cpu", weights_only=False)["actor_state_dict"]
+    weights = torch.load(checkpoint, map_location="cpu", weights_only=True)["actor_state_dict"]
     numbers = sorted(int(key.split(".")[1]) for key in weights if key.startswith("mlp.") and key.endswith(".weight"))
     layers: list[torch.nn.Module] = []
     for n in numbers:
@@ -25,15 +25,13 @@ def mlp_policy(checkpoint: str | Path) -> torch.nn.Sequential:
 
 
 def exported_policy(checkpoint: str | Path) -> str:
-    """Path of the policy as TorchScript, which Isaac Lab's pre-trained policy action reads.
+    """Write the policy next to the checkpoint as TorchScript, which Isaac Lab's pre-trained policy action reads.
 
-    It is written next to the checkpoint when it is not there yet or older.
+    Returns the path. A file that is there already may be the export of another policy, so it is always written again.
     """
-    policy = mlp_policy(checkpoint)
     checkpoint = Path(checkpoint)
     out = checkpoint.with_name(f"{checkpoint.stem}_jit.pt")
-    if not out.is_file() or out.stat().st_mtime < checkpoint.stat().st_mtime:
-        torch.jit.script(policy).save(str(out))
+    torch.jit.script(mlp_policy(checkpoint)).save(str(out))
     return str(out)
 
 
