@@ -275,7 +275,7 @@ def test_apply_rescue_task_is_robot_agnostic():
     qx, qy, qz, qw = person.init_state.rot
     assert np.allclose([qy, qz], 0.0, atol=1e-12) and np.isclose(qx, -qw) and np.isclose(qw, np.sqrt(0.5))
     # same rotation as the SAR scenario's lying_face_up (so both scenes put people down the same way)
-    from drone_lab.sar.scenario import pose_quaternion
+    from drone_lab.sar.placement import pose_quaternion
 
     assert np.allclose(pose_quaternion("lying_face_up"), person.init_state.rot)
     standing = person_asset_cfg((1.0, 2.0), 0.3)

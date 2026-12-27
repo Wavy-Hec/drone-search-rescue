@@ -87,7 +87,7 @@ def resolve_device(device: str) -> tuple[str, str]:
     with the simulator, and the CPU is fast enough for a 5-10 Hz camera."""
     if device != "auto":
         return device, ""
-    import torch  # noqa: PLC0415
+    import torch
 
     if not torch.cuda.is_available():
         return "cpu", "auto: no CUDA device"
@@ -120,7 +120,7 @@ class YoloDetector:
     ):
         os.environ.setdefault("YOLO_OFFLINE", "1")  # no update checks and no analytics
         os.environ.setdefault("YOLO_VERBOSE", "False")
-        from ultralytics import YOLO  # noqa: PLC0415  (heavy, optional)
+        from ultralytics import YOLO  # heavy, optional
 
         self.weights = str(Path(weights).expanduser() if weights else default_weights())
         if not Path(self.weights).exists():
@@ -199,7 +199,7 @@ class ColorBlobDetector:
     MAX_AREA_SHARE = 0.3  # of the image
 
     def __init__(self):
-        from .sim.fake_world import OBJECT_CLASSES  # noqa: PLC0415
+        from .sim.fake_world import OBJECT_CLASSES
 
         self.hues = {}
         for name, spec in OBJECT_CLASSES.items():

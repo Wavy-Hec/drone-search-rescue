@@ -7,8 +7,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from drone_lab.carrot import advance_carrot, clamp_offset, interpolate_path, pad_paths, path_reference  # noqa: E402
-from drone_lab.paths import Area, lawnmower  # noqa: E402
+from drone_lab.carrot import advance_carrot, clamp_offset, interpolate_path, pad_paths, path_reference
+from drone_lab.paths import Area, lawnmower
 
 DIAGONAL = np.array([[0.0, 0.0, 5.0], [30.0, 40.0, 5.0]])  # 50 m, direction (0.6, 0.8, 0)
 CLIMB = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]])  # 10 m straight up, padded to the length of the diagonal

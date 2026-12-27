@@ -14,18 +14,18 @@ import matplotlib
 
 matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib import patheffects  # noqa: E402
-from matplotlib.colors import LightSource, LinearSegmentedColormap, ListedColormap, to_rgb  # noqa: E402
-from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.patches import Circle, Patch, Polygon, Rectangle  # noqa: E402
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib import patheffects
+from matplotlib.colors import LightSource, LinearSegmentedColormap, ListedColormap, to_rgb
+from matplotlib.lines import Line2D
+from matplotlib.patches import Circle, Patch, Polygon, Rectangle
 
-from drone_lab.plotting import Theme, get_theme  # noqa: E402
+from drone_lab.plotting import Theme, get_theme
 
-from .planner import PlanResult  # noqa: E402
-from .tour import TourResult  # noqa: E402
-from .traversability import TraversabilityMap  # noqa: E402
+from .planner import PlanResult
+from .tour import TourResult
+from .traversability import TraversabilityMap
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike

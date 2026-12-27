@@ -293,7 +293,7 @@ class GCSState:
             return None
         try:
             return handler(msg)
-        except Exception as e:  # noqa: BLE001  (a bad message must not stop the station)
+        except Exception as e:  # a bad message must not stop the station
             self.errors[msg.type] += 1
             self.last_error = f"{msg.type}: {type(e).__name__}: {e}"
             log.exception("failed to apply %s", msg.type)

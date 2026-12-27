@@ -316,7 +316,7 @@ class GCSApp:
             write_report(old, folder, warning=self._detector_warning())
             self.reports.append(folder)
             log.info("new mission: previous one archived in %s", folder)
-        except Exception:  # noqa: BLE001  (the new mission goes on)
+        except Exception:  # the new mission goes on
             log.exception("could not archive the previous mission")
         self.state = GCSState(self.cfg.gcs)
         self.state.missions_seen = old.missions_seen
@@ -334,7 +334,7 @@ class GCSApp:
             return 2
         try:
             self._init_detector()
-        except Exception as e:  # noqa: BLE001  (the station can map without a detector)
+        except Exception as e:  # the station can map without a detector
             log.error("detector disabled: %s", e)
             self.detector_desc = f"detector failed: {e}"[:80]
         self._init_window()

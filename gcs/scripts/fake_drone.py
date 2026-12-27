@@ -18,10 +18,10 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.geometry import C_BODY_TO_NADIR_CAM, PinholeCamera, intrinsics_from_fov, quat_to_matrix  # noqa: E402
-from drone_gcs.link import Sender, default_address  # noqa: E402
-from drone_gcs.sim.fake_world import FakeWorld  # noqa: E402
-from drone_gcs.sim.flight import CarrotFlight, lawnmower  # noqa: E402
+from drone_gcs.geometry import C_BODY_TO_NADIR_CAM, PinholeCamera, intrinsics_from_fov, quat_to_matrix
+from drone_gcs.link import Sender, default_address
+from drone_gcs.sim.fake_world import FakeWorld
+from drone_gcs.sim.flight import CarrotFlight, lawnmower
 
 log = logging.getLogger("fake_drone")
 

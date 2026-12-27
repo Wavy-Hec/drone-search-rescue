@@ -21,7 +21,7 @@ import cv2
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.yolo_files import list_images  # noqa: E402
+from drone_gcs.yolo_files import list_images
 
 
 def convert_line(line: str, width: int, height: int) -> str | None:

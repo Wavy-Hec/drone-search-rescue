@@ -22,7 +22,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.noise import KEYS, parse_noise  # noqa: E402
+from drone_gcs.noise import KEYS, parse_noise
 
 GCS_SCRIPT = PROJECT_ROOT / "scripts" / "gcs.py"
 

@@ -20,11 +20,11 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PROJECT_ROOT), str(PROJECT_ROOT / "scripts")]
 
-from degrade_dataset import degrade, parse_presets  # noqa: E402
-from drone_gcs.corruptions import PRESETS  # noqa: E402
-from drone_gcs.detector import Detector, YoloDetector  # noqa: E402
-from drone_gcs.yolo_files import list_images, read_data_yaml  # noqa: E402
-from eval_detector import MATCH_IOU, PERSON, counts, station_matrix  # noqa: E402
+from degrade_dataset import degrade, parse_presets
+from drone_gcs.corruptions import PRESETS
+from drone_gcs.detector import Detector, YoloDetector
+from drone_gcs.yolo_files import list_images, read_data_yaml
+from eval_detector import MATCH_IOU, PERSON, counts, station_matrix
 
 CLEAN = "clean"  # the row of the split as it is
 COLUMNS = (  # of robustness.csv

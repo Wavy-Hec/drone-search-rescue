@@ -19,7 +19,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.dataset import ConvertConfig, convert_dataset  # noqa: E402
+from drone_gcs.dataset import ConvertConfig, convert_dataset
 
 
 def parse_prim_rules(text: str | None) -> dict[str, str]:

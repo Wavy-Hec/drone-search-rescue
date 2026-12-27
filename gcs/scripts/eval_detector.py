@@ -29,8 +29,8 @@ if TYPE_CHECKING:
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.detector import COCO_WEIGHTS, Detector, YoloDetector  # noqa: E402
-from drone_gcs.yolo_files import Label, list_images, pixel_box, read_data_yaml, read_labels  # noqa: E402
+from drone_gcs.detector import COCO_WEIGHTS, Detector, YoloDetector
+from drone_gcs.yolo_files import Label, list_images, pixel_box, read_data_yaml, read_labels
 
 PERSON = 0  # class id, in COCO too
 MATCH_IOU = 0.45  # a detection finds a label above this IoU, as in the validator's confusion matrix

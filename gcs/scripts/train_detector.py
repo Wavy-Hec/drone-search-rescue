@@ -21,8 +21,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.detector import COCO_WEIGHTS  # noqa: E402
-from drone_gcs.yolo_files import list_images, read_data_yaml, read_labels  # noqa: E402
+from drone_gcs.detector import COCO_WEIGHTS
+from drone_gcs.yolo_files import list_images, read_data_yaml, read_labels
 
 
 def count_split(root: Path, image_dir: str) -> tuple[int, int]:
@@ -65,7 +65,7 @@ def train(a: argparse.Namespace, names: dict[int, str], report: dict) -> None:
     """Train, copy the best weights to ``--out`` and write their scores and curves next to them."""
     if a.offline:
         os.environ["YOLO_OFFLINE"] = "1"
-    from ultralytics import YOLO  # noqa: PLC0415
+    from ultralytics import YOLO
 
     start = time.time()
     model = YOLO(str(Path(a.model).expanduser()))

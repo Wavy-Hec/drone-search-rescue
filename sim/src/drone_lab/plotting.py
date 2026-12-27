@@ -10,17 +10,17 @@ import matplotlib
 
 matplotlib.use("Agg")
 
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-from matplotlib import patheffects  # noqa: E402
-from matplotlib.colors import LightSource, LinearSegmentedColormap  # noqa: E402
-from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.patches import Patch, Rectangle  # noqa: E402
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib import patheffects
+from matplotlib.colors import LightSource, LinearSegmentedColormap
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch, Rectangle
 
-from .mapping import GridSpec  # noqa: E402
-from .paths import Area  # noqa: E402
-from .survey_io import SurveyRun, load_run  # noqa: E402
-from .survey_summary import map_error_stats  # noqa: E402
+from .mapping import GridSpec
+from .paths import Area
+from .survey_io import SurveyRun, load_run
+from .survey_summary import map_error_stats
 
 
 @dataclass(frozen=True)

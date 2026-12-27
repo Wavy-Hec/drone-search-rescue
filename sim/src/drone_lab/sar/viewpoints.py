@@ -8,7 +8,8 @@ import numpy as np
 
 from ..paths import Area, lawnmower
 from .people import POSES, pose_geometry
-from .scenario import Scenario, SceneObject, TerrainSite, pose_family
+from .placement import SceneObject, pose_family
+from .scenario import Scenario, TerrainSite
 from .topdown import person_tag
 
 

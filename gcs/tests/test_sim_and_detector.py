@@ -153,7 +153,7 @@ class TestDetectors(unittest.TestCase):
     @unittest.skipUnless(COCO_WEIGHTS.is_file(), "COCO YOLO weights not found")
     def test_yolo_wrapper_on_cpu(self):
         try:
-            import ultralytics  # noqa: F401
+            import ultralytics
         except ImportError:
             self.skipTest("ultralytics not installed")
         import cv2

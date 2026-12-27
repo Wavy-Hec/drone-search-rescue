@@ -17,9 +17,9 @@ from drone_lab.mapping import MeshHeightQuery
 
 from .assets import ASSETS, CLASS_IDS, CLASSES, SEMANTIC_TYPE, UNLABELED, AssetSpec, asset_root, assets_of
 from .camera import SAR_CAMERA
-from .natural_people import RESPONDER_GROUP, pose_people  # noqa: F401 (other modules import the group from here)
+from .natural_people import pose_people
 from .people import PEOPLE_STYLES
-from .placement import Candidate, Placer, SceneObject, pose_family, pose_quaternion  # noqa: F401 (the last two as well)
+from .placement import Candidate, Placer, SceneObject
 
 if TYPE_CHECKING:
     from isaaclab.terrains import TerrainGeneratorCfg

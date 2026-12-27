@@ -23,9 +23,9 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.detector import Detector, YoloDetector  # noqa: E402
-from drone_gcs.external_eval import MISSION_TILE, PERSON, evaluate_people, read_yolo_labels  # noqa: E402
-from drone_gcs.yolo_files import list_images  # noqa: E402
+from drone_gcs.detector import Detector, YoloDetector
+from drone_gcs.external_eval import MISSION_TILE, PERSON, evaluate_people, read_yolo_labels
+from drone_gcs.yolo_files import list_images
 
 
 def yolo_detector(a: argparse.Namespace) -> YoloDetector:

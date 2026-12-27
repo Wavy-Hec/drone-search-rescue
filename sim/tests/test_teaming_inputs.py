@@ -141,8 +141,9 @@ def test_the_face_looks_where_the_site_turned_each_responder():
     """The site turns every responder towards the vehicle or the centre of the area, up to 0.4 rad off."""
     pytest.importorskip("isaaclab")
     pytest.importorskip("trimesh")
+    from drone_lab.sar.natural_people import RESPONDER_GROUP
     from drone_lab.sar.people import pose_geometry
-    from drone_lab.sar.scenario import RESPONDER_GROUP, ScenarioCfg, TerrainSite, generate_scenario
+    from drone_lab.sar.scenario import ScenarioCfg, TerrainSite, generate_scenario
 
     gt = generate_scenario(ScenarioCfg(seed=0), site=TerrainSite()).ground_truth()
     a = gt["area"]

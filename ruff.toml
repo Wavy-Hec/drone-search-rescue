@@ -15,7 +15,7 @@ src = [
 ]
 
 [lint]
-select = ["E", "F", "I", "UP", "B", "SIM"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF100"]  # RUF100: a noqa that switches off nothing
 
 [lint.flake8-bugbear]
 extend-immutable-calls = ["isaaclab.managers.SceneEntityCfg"]  # Isaac Lab takes it as a default argument
@@ -38,7 +38,7 @@ isaaclab = [
 [lint.per-file-ignores]
 "**/__init__.py" = ["F401", "F403"]
 "**/scripts/*.py" = ["E402"]  # they set the search paths first
-"**/tests/*.py" = ["E402"]
+"{quadruped,sim}/tests/*.py" = ["E402"]  # they skip first what is not installed
 
 [format]
 docstring-code-format = true

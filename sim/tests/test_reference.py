@@ -8,7 +8,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from drone_lab.reference import SHAPES, ReferenceBank  # noqa: E402
+from drone_lab.reference import SHAPES, ReferenceBank
 
 
 def _fixed(shape: str, size: float = 2.0, z_amp: float = 0.0) -> ReferenceBank:

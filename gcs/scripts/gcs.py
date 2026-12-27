@@ -21,11 +21,11 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from drone_gcs.app import AppConfig, GCSApp  # noqa: E402
-from drone_gcs.detector import COCO_WEIGHTS, MODELS_DIR, SAR_WEIGHTS  # noqa: E402
-from drone_gcs.link import default_address  # noqa: E402
-from drone_gcs.noise import KEYS, parse_noise  # noqa: E402
-from drone_gcs.state import GCSConfig  # noqa: E402
+from drone_gcs.app import AppConfig, GCSApp
+from drone_gcs.detector import COCO_WEIGHTS, MODELS_DIR, SAR_WEIGHTS
+from drone_gcs.link import default_address
+from drone_gcs.noise import KEYS, parse_noise
+from drone_gcs.state import GCSConfig
 
 
 def parse_size(s: str) -> tuple[int, int]:

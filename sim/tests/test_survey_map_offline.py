@@ -16,14 +16,14 @@ gymnasium = pytest.importorskip("gymnasium")
 pytest.importorskip("isaaclab.app")
 pytest.importorskip("isaaclab_tasks")
 
-import drone_lab.tasks.survey.mdp as survey_mdp  # noqa: E402
-import drone_lab.video  # noqa: E402
-from _viewer import FakeWriter, fake_sim, fake_visualizer  # noqa: E402
-from drone_lab.carrot import advance_carrot, interpolate_path, pad_paths  # noqa: E402
-from drone_lab.mapping import MeshHeightQuery, grid_offsets  # noqa: E402
-from drone_lab.paths import build_env_paths, waypoints_array  # noqa: E402
-from drone_lab.survey_io import read_trajectory_csv  # noqa: E402
-from drone_lab.terrain import generate_terrain_mesh, terrain_area, terrain_height_range  # noqa: E402
+import drone_lab.tasks.survey.mdp as survey_mdp
+import drone_lab.video
+from _viewer import FakeWriter, fake_sim, fake_visualizer
+from drone_lab.carrot import advance_carrot, interpolate_path, pad_paths
+from drone_lab.mapping import MeshHeightQuery, grid_offsets
+from drone_lab.paths import build_env_paths, waypoints_array
+from drone_lab.survey_io import read_trajectory_csv
+from drone_lab.terrain import generate_terrain_mesh, terrain_area, terrain_height_range
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "survey_map.py"
 

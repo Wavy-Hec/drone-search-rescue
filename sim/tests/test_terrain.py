@@ -10,7 +10,7 @@ from drone_lab.mapping import MeshHeightQuery
 pytest.importorskip("isaaclab")
 pytest.importorskip("trimesh")
 
-from drone_lab import terrain  # noqa: E402
+from drone_lab import terrain
 
 
 def test_terrain_is_deterministic_and_independent_of_global_rng():
