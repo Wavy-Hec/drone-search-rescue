@@ -101,7 +101,7 @@ from drone_lab.sar.mission import (
     survey_geometry,
 )
 from drone_lab.sar.scenario import Scenario, TerrainSite
-from drone_lab.video import capture_frame, find_kit_visualizer, open_mp4_writer, playback_speedup
+from drone_lab.video import VideoRecorder, find_kit_visualizer
 
 TASK = PILOT_TASKS[args_cli.pilot]
 SITE = "/World/sar"
@@ -314,21 +314,14 @@ def setup_viewer(base, mission: Mission) -> Viewer | None:
     return Viewer(viz, camera, rays)
 
 
-def open_video(run_dir: Path, step_dt: float, viewer: Viewer | None):
-    if viewer is None:
-        print("[sar_mission] WARNING: no Kit visualizer is active; no video will be recorded.")
-        return None
-    speedup = playback_speedup(args_cli.video_fps, step_dt)
-    print(f"[sar_mission] video: {args_cli.video_fps} fps = {speedup:g}x real time")
-    return open_mp4_writer(run_dir / "mission.mp4", args_cli.video_fps)
-
-
 @dataclass
 class Flight:
     """What the flight loop measured."""
 
     outcome: str = "timeout"
     t: float = 0.0
+    s: float = 0.0  # where the carrot was before the last step [m]; a crash resets the carrot itself
+    error: Exception | None = None  # to raise again once everything is saved
     wall_s: float = 0.0
     touchdown_t: float | None = None
     rows: list[list] = field(default_factory=list)  # of trajectory.csv
@@ -342,7 +335,10 @@ class Flight:
 
 
 def fly(base, policy, plan: MissionPlan, stream, clearance: ClearanceMonitor, viewer: Viewer | None, video) -> Flight:
-    """Fly the plan until the drone has landed, crashed or run out of time. ``stream`` and ``video`` may be None."""
+    """Fly the plan until the drone has landed, crashed or run out of time. ``stream`` and ``video`` may be None.
+
+    Ctrl+C and errors end up in the result, so that the mission can be saved first.
+    """
     step_dt = base.step_dt
     term = base.command_manager.get_term("survey_target")
     robot = base.scene["robot"]
@@ -361,7 +357,7 @@ def fly(base, policy, plan: MissionPlan, stream, clearance: ClearanceMonitor, vi
     try:
         with torch.inference_mode():
             for step in range(math.ceil(max_time / step_dt)):
-                s = float(term.s[0])
+                s = flight.s = float(term.s[0])
                 phase = plan.phase(s)
                 term.cfg.speed = 0.0 if step < settle_steps else plan.speed(s)
                 actions = motors_off if flight.touchdown_t is not None else policy(obs["policy"])
@@ -404,7 +400,7 @@ def fly(base, policy, plan: MissionPlan, stream, clearance: ClearanceMonitor, vi
                     flight.stream_ms.append(ms_since(t0))
                 flight.rows.append(trajectory_row(t, phase, pos, robot, term))
                 if video is not None and step >= settle_steps:
-                    record_frame(video, base.sim, viewer, flight)
+                    record_frame(video, flight)
 
                 if step % 100 == 0:
                     flight.vram_peak_mib = max(flight.vram_peak_mib, gpu_memory_mib())
@@ -424,6 +420,12 @@ def fly(base, policy, plan: MissionPlan, stream, clearance: ClearanceMonitor, vi
     except KeyboardInterrupt:
         flight.outcome = "aborted"
         print(f"\n[sar_mission] Ctrl+C at t={flight.t:.1f} s: ending the mission")
+    except Exception as exc:
+        flight.outcome, flight.error = "aborted", exc
+        print(
+            f"[sar_mission] ERROR at t={flight.t:.1f} s ({type(exc).__name__}: {exc}): ending the mission, "
+            "the traceback follows"
+        )
     flight.wall_s = time.time() - t_wall
     flight.vram_peak_mib = max(flight.vram_peak_mib, gpu_memory_mib())
     return flight
@@ -445,13 +447,11 @@ def send_camera_frame(stream, t: float, camera) -> int:
     return int(stream.camera(t, camera, **extra))
 
 
-def record_frame(video, sim, viewer: Viewer, flight: Flight) -> None:
+def record_frame(video: VideoRecorder, flight: Flight) -> None:
     t0 = time.perf_counter()
-    frame = capture_frame(sim, viewer.viz)
-    if frame is not None and frame.any():
-        video.append_data(frame)
+    if video.add_frame():
         flight.video_t.append(round(flight.t, 3))
-    flight.video_ms.append(ms_since(t0))
+        flight.video_ms.append(ms_since(t0))
 
 
 def frame_boxes(camera) -> list[dict]:
@@ -593,30 +593,33 @@ def main() -> None:
 
         stream = None if sender is None else open_stream(sender, base, mission)
         viewer = setup_viewer(base, mission)
-        video = open_video(run_dir, base.step_dt, viewer) if args_cli.video else None
+        video = None
+        if args_cli.video:
+            video = VideoRecorder(base.sim, run_dir / "mission.mp4", args_cli.video_fps, base.step_dt)
 
         clearance = ClearanceMonitor(mission.scenario.objects)
         flight = fly(base, policy, mission.plan, stream, clearance, viewer, video)
-        s = float(base.command_manager.get_term("survey_target").s[0])
         stats = {
             "closest_approach": clearance.summary(),
             "flight_time_s": round(flight.t, 2),
             "touchdown_t": flight.touchdown_t,
-            "progress_pct": round(100.0 * s / mission.plan.length, 1),
+            "progress_pct": round(100.0 * flight.s / mission.plan.length, 1),
         }
         link = None
         if stream is not None:
             stream.end(flight.outcome, t=flight.t, flush_timeout=5.0, stats=stats)
             link = sender.stats()
             sender.close()
+        print_result(flight, save_outputs(run_dir, mission, flight, stats, link))
         if video is not None:
             video.close()
-        print_result(flight, save_outputs(run_dir, mission, flight, stats, link))
         print(f"[sar_mission] wrote {run_dir}", flush=True)
         try:
             env.close()
         except Exception as exc:  # the results are written, so a failing shutdown is only worth a warning
             print(f"[sar_mission] WARNING: env.close() failed ({exc})")
+        if flight.error is not None:
+            raise flight.error  # for the exit status: 1 after an error
 
 
 if __name__ == "__main__":
