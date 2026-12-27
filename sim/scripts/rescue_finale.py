@@ -320,7 +320,7 @@ def configure_env(env_cfg, args: argparse.Namespace, profile: RobotProfile, plan
     if args.plain_terrain:
         # across the end of the route, so that the robot walks up to the person's side
         dx, dy = route[-1] - route[max(0, len(route) - 6)] if len(route) > 1 else (1.0, 0.0)
-        z = float(np.nan_to_num(plan.tmap.height_at(goal.xy)[0], nan=0.0))
+        z = float(np.nan_to_num(plan.tmap.height_at(goal.xy[None])[0], nan=0.0))
         lying = person_pose(goal, args.person_pose) == "lying"
         use_plain_terrain(env_cfg, person_asset_cfg((goal.x, goal.y), z, lying=lying, yaw=math.atan2(dy, dx)))
     elif getattr(env_cfg.scene, "sar_site", None) is not None:

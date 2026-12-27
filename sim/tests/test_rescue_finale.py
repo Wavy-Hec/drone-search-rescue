@@ -377,6 +377,12 @@ def test_the_summary_says_when_no_stop_passed(walk):
     assert "approach         : none, no stop 1 m or more from the person's footprint passes the rules" in text
 
 
+def test_a_walk_on_the_plain_terrain(walk):
+    env, plan, s, _ = walk("--plain_terrain", "--goal", "-23", "-10", "--standoff", "0")
+    assert plan["person_xy"] == [-23.0, -10.0] and s["sar_seed"] is None
+    assert (s["arrivals"], s["strict_successes"]) == (1, 1)
+
+
 def test_the_final_leg_is_at_least_the_look_ahead_long(walk, tmp_path):
     # by default the route on site 8 ends in a leg shorter than this look-ahead
     _, short = _cli(tmp_path / "short", "--sar_seed", "8")
