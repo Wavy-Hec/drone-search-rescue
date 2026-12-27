@@ -56,16 +56,10 @@ bool leads_through(const std::vector<Point>& way, const Point& place) {
   return std::any_of(way.begin(), way.end(), [&](const Point& p) { return (p - place).norm() < 0.4; });
 }
 
-ExplorerConfig config() {
-  ExplorerConfig config;
-  config.coarser = 1;
-  return config;
-}
-
 }  // namespace
 
 TEST(Explorer, DrivesToTheNearestFrontier) {
-  Explorer explorer(config());
+  Explorer explorer;
   const Explorer::Plan plan = explorer.plan(corridor(5, 20), {8.0, 1.5, 0.0}, 0.0);
   ASSERT_FALSE(plan.way.empty());
   EXPECT_FALSE(plan.explored);
@@ -76,16 +70,16 @@ TEST(Explorer, DrivesToTheNearestFrontier) {
 }
 
 TEST(Explorer, KeepsItsTargetWhenAnotherOneIsOnlyALittleNearer) {
-  Explorer explorer(config());
+  Explorer explorer;
   EXPECT_LT(explorer.plan(corridor(5, 20), {12.0, 1.5, 0.0}, 0.0).way.back().x(), 6.0);
   // it sees farther now: the frontier has receded, and the other one is nearer by 0.6 m
   EXPECT_LT(explorer.plan(corridor(4.2, 20), {12.4, 1.5, 0.0}, 1.0).way.back().x(), 5.0);
-  Explorer another(config());
+  Explorer another;
   EXPECT_GT(another.plan(corridor(4.2, 20), {12.4, 1.5, 0.0}, 1.0).way.back().x(), 19.0);
 }
 
 TEST(Explorer, KeepsItsTargetWhenTheGapToItLooksNarrowerFromCloseUp) {
-  Explorer explorer(config());
+  Explorer explorer;
   const Pose near{16.4, 1.6, 0.0};
   EXPECT_GT(explorer.plan(rooms_with_a_gap(8), {15.6, 1.6, 0.0}, 0.0).way.back().x(), 19.0);
   EXPECT_GT(explorer.plan(rooms_with_a_gap(6), near, 1.0).way.back().x(), 19.0);  // it may still get through
@@ -94,13 +88,13 @@ TEST(Explorer, KeepsItsTargetWhenTheGapToItLooksNarrowerFromCloseUp) {
 }
 
 TEST(Explorer, LeavesItForOneThatIsMuchNearer) {
-  Explorer explorer(config());
+  Explorer explorer;
   EXPECT_LT(explorer.plan(corridor(5, 20), {12.0, 1.5, 0.0}, 0.0).way.back().x(), 6.0);
   EXPECT_GT(explorer.plan(corridor(5, 20), {15.0, 1.5, 0.0}, 1.0).way.back().x(), 19.0);
 }
 
 TEST(Explorer, GivesUpOnATargetItDoesNotGetNearerTo) {
-  Explorer explorer(config());
+  Explorer explorer;
   const GridMap map = corridor(5, 20);
   for (double time = 0.0; time < 14.0; time += 1.0) {
     EXPECT_LT(explorer.plan(map, {8.0, 1.5, 0.0}, time).way.back().x(), 6.0) << time;
@@ -115,12 +109,22 @@ TEST(Explorer, GivesUpOnATargetItDoesNotGetNearerTo) {
   EXPECT_EQ(plan.given_up.size(), 2U);
 }
 
+TEST(Explorer, TakesNoOpenFloorForATightPlace) {
+  ExplorerConfig config;
+  config.room = 0.5;  // a robot that likes to be close to walls
+  Explorer explorer(config);
+  Explorer::Plan plan;
+  for (double time = 0.0; time < 18.0; time += 1.0) plan = explorer.plan(corridor(5, 20), {8.0, 1.5, 0.0}, time);
+  ASSERT_EQ(plan.given_up.size(), 1U);
+  EXPECT_LT(plan.given_up.front().x(), 6.0);  // it gives up its target, and not the floor it stands on
+}
+
 TEST(Explorer, GivesUpOnlyOnAPartOfAWideFrontier) {
   // a hall that is open to the right over 8 m
   std::vector<std::string> rows(82, '#' + std::string(100, '.') + std::string(20, '?'));
   rows.front() = rows.back() = std::string(121, '#');
   const GridMap map = map_of(rows, 0.1);
-  Explorer explorer(config());
+  Explorer explorer;
   const Point first = explorer.plan(map, {5.0, 4.0, 0.0}, 0.0).way.back();
   const Explorer::Plan plan = explorer.plan(map, {5.0, 4.0, 0.0}, 20.0);
   EXPECT_EQ(plan.given_up.size(), 1U);
@@ -131,7 +135,7 @@ TEST(Explorer, GivesUpOnlyOnAPartOfAWideFrontier) {
 }
 
 TEST(Explorer, TakesAnotherWayWhenItDoesNotGetThroughADoor) {
-  Explorer explorer(config());
+  Explorer explorer;
   const GridMap map = rooms_with_doors(true, true);
   const Pose robot{3.4, 1.5, 0.0};
   EXPECT_TRUE(leads_through(explorer.plan(map, robot, 0.0).way, kLowerDoor));
@@ -146,7 +150,7 @@ TEST(Explorer, TakesAnotherWayWhenItDoesNotGetThroughADoor) {
 
 TEST(Explorer, TakesAnotherWayForAWideRobotAlso) {
   // Through this door a robot that is 0.7 m wide should fit. But for some reason it does not get on.
-  ExplorerConfig wide = config();
+  ExplorerConfig wide;
   wide.narrow = 0.5;
   Explorer explorer(wide);
   const GridMap map = rooms_with_doors(true, true, 14);
@@ -158,7 +162,7 @@ TEST(Explorer, TakesAnotherWayForAWideRobotAlso) {
 }
 
 TEST(Explorer, TakesAnotherWayHomeToo) {
-  Explorer explorer(config());
+  Explorer explorer;
   const GridMap map = rooms_with_doors(true, false);
   explorer.plan(map, {1.0, 1.5, 0.0}, 0.0);
   const Pose robot{4.3, 1.5, 1.6};  // it stands in the door, and cannot turn
@@ -170,7 +174,7 @@ TEST(Explorer, TakesAnotherWayHomeToo) {
 }
 
 TEST(Explorer, TriesAgainWhenThereIsNoOtherWayHome) {
-  Explorer explorer(config());
+  Explorer explorer;
   const GridMap map = rooms_with_doors(false, false);
   explorer.plan(map, {1.0, 1.5, 0.0}, 0.0);
   for (double time = 10.0; time < 60.0; time += 1.0) {
@@ -181,7 +185,7 @@ TEST(Explorer, TriesAgainWhenThereIsNoOtherWayHome) {
 }
 
 TEST(Explorer, GivesSomethingUpWhenItGoesToAndFroBetweenTwoTargets) {
-  Explorer explorer(config());
+  Explorer explorer;
   const GridMap map = corridor(5, 20);
   std::vector<double> targets;
   std::size_t given_up = 0;
@@ -199,7 +203,7 @@ TEST(Explorer, GivesSomethingUpWhenItGoesToAndFroBetweenTwoTargets) {
 }
 
 TEST(Explorer, IsPatientWhileItGetsNearerOrSeesSomethingNew) {
-  Explorer drives(config()), sees(config());
+  Explorer drives, sees;
   for (int i = 0; i < 50; ++i) {
     EXPECT_LT(drives.plan(corridor(5, 39), {18.0 - 0.2 * i, 1.5, 0.0}, i).way.back().x(), 6.0) << i;
     // the frontier recedes as fast as the robot drives
@@ -210,7 +214,7 @@ TEST(Explorer, IsPatientWhileItGetsNearerOrSeesSomethingNew) {
 
 TEST(Explorer, IsPatientAlsoWhenTheMapHasShrunk) {
   // When the SLAM closes a loop it draws the map again, and some of it may be gone: here the far end.
-  Explorer explorer(config());
+  Explorer explorer;
   explorer.plan(corridor(12, 39), {15.0, 1.5, 0.0}, 0.0);
   for (int i = 1; i < 40; ++i) {
     const double receded = 0.2 * i;
@@ -220,7 +224,7 @@ TEST(Explorer, IsPatientAlsoWhenTheMapHasShrunk) {
 }
 
 TEST(Explorer, DrivesBackToTheStartWhenNothingIsLeft) {
-  Explorer explorer(config());
+  Explorer explorer;
   explorer.plan(corridor(5, 20), {8.0, 1.5, 0.0}, 0.0);
   Explorer::Plan plan = explorer.plan(corridor(5, 20, true), {17.0, 1.5, 0.0}, 1.0);
   EXPECT_TRUE(plan.explored);
@@ -244,7 +248,7 @@ TEST(Explorer, FindsItsWayBackThroughAGapThatLooksNarrowerNow) {
     return map_of(rows, 0.1);
   };
   for (const int gap : {6, 4, 2}) {
-    Explorer explorer(config());
+    Explorer explorer;
     EXPECT_TRUE(explorer.plan(rooms(8), {1.5, 1.5, 0.0}, 0.0).way.empty());  // at the start, and nothing is left
     const Explorer::Plan plan = explorer.plan(rooms(gap), {6.5, 1.5, 0.0}, 60.0);
     EXPECT_TRUE(plan.explored) << gap;
@@ -258,7 +262,7 @@ TEST(Explorer, ComesBackAsNearToItsStartAsItFits) {
   std::vector<std::string> rows(32, std::string(15, '#') + std::string(64, '.') + '#');
   for (std::size_t y = 13; y < 19; ++y) rows[y].replace(1, 14, 14, '.');
   rows.front() = rows.back() = std::string(80, '#');
-  Explorer explorer(config());
+  Explorer explorer;
   explorer.plan(map_of(rows, 0.1), {0.9, 1.6, 0.0}, 0.0);
   const Explorer::Plan back = explorer.plan(map_of(rows, 0.1), {6.0, 1.6, 0.0}, 10.0);
   ASSERT_FALSE(back.way.empty());
@@ -268,7 +272,7 @@ TEST(Explorer, ComesBackAsNearToItsStartAsItFits) {
 }
 
 TEST(Explorer, HasNoWayWhileItKnowsNothing) {
-  Explorer explorer(config());
+  Explorer explorer;
   const Explorer::Plan nothing = explorer.plan(map_of({"???", "???"}), {1.0, 1.0, 0.0}, 0.0);
   EXPECT_TRUE(nothing.way.empty());
   EXPECT_FALSE(nothing.explored);
@@ -276,4 +280,36 @@ TEST(Explorer, HasNoWayWhileItKnowsNothing) {
   const Explorer::Plan stuck = explorer.plan(corridor(5, 20), {8.0, 3.9, 0.0}, 1.0);
   EXPECT_TRUE(stuck.way.empty());
   EXPECT_FALSE(stuck.explored);
+}
+
+TEST(Explorer, AlsoGoesWhereItIsWanted) {
+  Explorer explorer;
+  const GridMap room = corridor(5, 20, true);  // nothing is left to see
+  EXPECT_TRUE(explorer.plan(room, {8.0, 1.5, 0.0}, 0.0).explored);
+  const Point wanted(17.05, 1.55);
+  const Explorer::Plan plan = explorer.plan(room, {8.0, 1.5, 0.0}, 1.0, {wanted});
+  EXPECT_FALSE(plan.explored);
+  ASSERT_FALSE(plan.way.empty());
+  EXPECT_LT((plan.way.back() - wanted).norm(), 0.1);
+  EXPECT_TRUE(explorer.plan(room, {8.0, 1.5, 0.0}, 2.0, {Point(17.0, 7.0)}).explored);  // it cannot get there
+}
+
+TEST(Explorer, GivesUpOnAPlaceItIsWantedAtWithoutGettingThere) {
+  Explorer explorer;
+  const GridMap room = corridor(5, 20, true);
+  const std::vector<Point> wanted = {{12.05, 1.55}, {17.05, 1.55}};
+  double time = 0.0;
+  for (; time < 14.0; time += 1.0)
+    EXPECT_LT((explorer.plan(room, {8.0, 1.5, 0.0}, time, wanted).way.back() - wanted[0]).norm(), 0.1);
+  EXPECT_LT((explorer.plan(room, {8.0, 1.5, 0.0}, time + 2.0, wanted).way.back() - wanted[1]).norm(), 0.1);
+}
+
+TEST(Explorer, StillSeesAFrontierBesideAPlaceItHasGivenUpOn) {
+  Explorer explorer;
+  const GridMap open = corridor(5, 20);  // both ends are open, and at one of them the robot is wanted, too
+  const std::vector<Point> wanted = {{6.05, 1.55}};
+  double time = 0.0;
+  for (; time < 14.0; time += 1.0)
+    EXPECT_NEAR(explorer.plan(open, {9.0, 1.5, 0.0}, time, wanted).way.back().x(), 6.05, 0.1);
+  EXPECT_NEAR(explorer.plan(open, {9.0, 1.5, 0.0}, time + 2.0, wanted).way.back().x(), 5.05, 0.1);
 }

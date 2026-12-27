@@ -35,7 +35,7 @@ TEST(Ways, LeadRoundAWall) {
                               1);
   const auto at = [&](double x, double y) { return map.cell_at({x + 0.5, y + 0.5}); };
   const Ways ways = ways_from(map, at(0, 0), kPoint, kPoint);
-  EXPECT_NEAR(ways.length[static_cast<std::size_t>(at(4, 0))], 12.0, 1e-9);  // up, across and down again
+  EXPECT_NEAR(ways.cost[static_cast<std::size_t>(at(4, 0))], 12.0, 1e-9);  // up, across and down again
   const std::vector<int> way = ways.to(at(4, 0));
   ASSERT_EQ(way.size(), 13U);
   EXPECT_EQ(way.front(), at(0, 0));
@@ -49,10 +49,10 @@ TEST(Ways, LeadRoundAWall) {
 TEST(Ways, GoDiagonallyButNotRoundACornerOfAWall) {
   const GridMap open = coarser(map_of({"...", "...", "..."}), 1);
   const auto at = [&](double x, double y) { return open.cell_at({x + 0.5, y + 0.5}); };
-  EXPECT_NEAR(ways_from(open, at(0, 0), kPoint, kPoint).length[static_cast<std::size_t>(at(2, 2))],
-              2.0 * std::sqrt(2.0), 1e-9);
+  EXPECT_NEAR(ways_from(open, at(0, 0), kPoint, kPoint).cost[static_cast<std::size_t>(at(2, 2))], 2.0 * std::sqrt(2.0),
+              1e-9);
   const GridMap corner = coarser(map_of({"...", ".#.", "..."}), 1);
-  EXPECT_NEAR(ways_from(corner, at(0, 0), kPoint, kPoint).length[static_cast<std::size_t>(at(2, 2))], 4.0, 1e-9);
+  EXPECT_NEAR(ways_from(corner, at(0, 0), kPoint, kPoint).cost[static_cast<std::size_t>(at(2, 2))], 4.0, 1e-9);
 }
 
 TEST(Ways, KeepTheRobotAwayFromWalls) {

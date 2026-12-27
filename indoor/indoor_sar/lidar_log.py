@@ -5,6 +5,10 @@ every scan is a line ``t odom_x odom_y odom_yaw range_0 range_1 ...``, with ``in
 ``t`` and the odometry belong to the first ray, and every other ray is ``time_step`` later than the one before; 0 is a
 laser that measures all of them in one moment.
 
+Before a scan there can be a line ``picture``. Then comes ``person score x y x y ...`` for everybody a detector has
+found in it: how sure it is, from 0 to 1, and points of them on the floor, as the robot sees them [m]. And ``obstacles x
+y x y ...`` are points of everything that lies on the floor, whether the detector knows it or not.
+
 ``name.truth.tum`` holds the true poses as ``t x y z qx qy qz qw``, the TUM format. The odometry starts at the true
 pose, so both files are in the same frame.
 """
@@ -18,6 +22,8 @@ from typing import TextIO
 import numpy as np
 
 from drone_lab.teaming.localization import DriftingOdometry, OdometryDriftCfg, integrate_pose, wrap_angle
+
+from .people import Shot
 
 RANGE_MIN = 0.1  # [m]
 
@@ -70,6 +76,13 @@ class DriveLog:
     def __exit__(self, *_) -> None:
         self._truth.close()  # first: closing a pipe that nobody reads any more fails
         self._log.close()
+
+    def picture(self, shot: Shot) -> None:
+        """Note what the camera has seen just before the next scan."""
+        self._write("picture")
+        for score, points in shot.people:
+            self._write("person " + " ".join(f"{v:.3f}" for v in (score, *points.ravel())))
+        self._write("obstacles " + " ".join(f"{v:.3f}" for v in shot.obstacles.ravel()))
 
     def add(self, t: float, pose: np.ndarray, ranges: np.ndarray) -> None:
         """Write one scan, given the true pose ``x, y, yaw`` at time ``t`` and the true ranges."""

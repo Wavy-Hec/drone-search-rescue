@@ -7,6 +7,8 @@
 
 namespace explorer {
 
+constexpr double kSlowly = 0.4;  ///< on a way out the robot moves at this share of its top speeds
+
 /// The poses that lead to `goal`, where every one is a small movement after the one before. All of it is seen from the
 /// robot, as `hits` are, what the laser sees. The robot may arrive in any direction. If it cannot get there, they lead
 /// to where the body has more room. Empty if there is no such place either.

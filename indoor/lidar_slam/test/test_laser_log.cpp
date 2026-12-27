@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "laser_log.hpp"
+#include "lidar_slam/laser_log.hpp"
 
 using lidar_slam::LaserLog;
 using lidar_slam::Point;
@@ -47,6 +47,17 @@ TEST(LaserLog, ReadsTheLaserAndEveryScan) {
   EXPECT_DOUBLE_EQ(record.odometry.y, 2.5);
   EXPECT_EQ(record.ranges.size(), 3U);  // not added to those of the first scan
   EXPECT_FALSE(log.next(record));
+}
+
+TEST(LaserLog, KeepsNotesAboutAScan) {
+  LaserLog log(log_with("0 1 0.1 8 0 0 0\npicture\nperson 1.5 2\n0.0 1 2 3 4 5\n0.1 1 2 3 4 5\npicture\n"));
+  LaserLog::Record record;
+  ASSERT_TRUE(log.next(record));
+  EXPECT_EQ(record.notes, (std::vector<std::string>{"picture", "person 1.5 2"}));
+  EXPECT_EQ(record.ranges.size(), 2U);
+  ASSERT_TRUE(log.next(record));
+  EXPECT_TRUE(record.notes.empty());
+  EXPECT_FALSE(log.next(record));  // a note without a scan
 }
 
 TEST(LaserLog, GivesEveryHitItsPlaceAndItsTime) {

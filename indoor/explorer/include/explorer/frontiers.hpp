@@ -12,7 +12,8 @@ namespace explorer {
 struct Frontier {
   std::vector<int> cells;  ///< free cells that touch an unknown one, and each other
   int goal = -1;           ///< of those the robot can get to, the one nearest to their middle
-  double length = 0.0;     ///< of the way there, see Ways
+  double cost = 0.0;       ///< of the way there, see Ways
+  bool wanted = false;     ///< it is no frontier, but a place somebody wants the robot to go to, see Explorer::plan()
 };
 
 /// The frontiers the robot can get to, the nearest one first. Shorter ones than `least` [m] are left out: gaps it could

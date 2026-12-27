@@ -18,8 +18,9 @@ void write_moment(const std::string& folder, const Moment& moment) {
   image << "P5\n" << map.width << ' ' << map.height << "\n255\n";
   for (int y = map.height - 1; y >= 0; --y) {  // an image begins at the top
     for (int x = 0; x < map.width; ++x) {
-      const int cell = y * map.width + x;
-      image.put(static_cast<char>(map.unknown(cell) ? 205 : map.free(cell) ? 254 : 0));
+      const int cell = y * map.width + x, there = moment.searched.map.cell_at(map.centre_of(cell));
+      const bool searched = there < 0 || !moment.searched.map.unknown(there);
+      image.put(static_cast<char>(map.unknown(cell) ? 205 : !map.free(cell) ? 0 : searched ? 254 : 230));
     }
   }
 
@@ -37,6 +38,7 @@ void write_moment(const std::string& folder, const Moment& moment) {
   line("way", way);
   line("plan", moment.plan.way);
   for (const std::vector<Point>& frontier : moment.plan.frontiers) line("frontier", frontier);
+  for (const Person& person : moment.searched.people) line(person.sure() ? "person" : "maybe", {person.place});
   if (!image || !text) throw std::runtime_error("cannot write to " + folder);
 }
 

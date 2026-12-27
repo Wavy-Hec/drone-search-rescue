@@ -24,7 +24,7 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <thread>
 
-#include "laser_log.hpp"
+#include "lidar_slam/laser_log.hpp"
 
 namespace {
 

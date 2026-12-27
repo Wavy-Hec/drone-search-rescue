@@ -40,4 +40,9 @@ GridMap coarser(const GridMap& map, int times) {
   return out;
 }
 
+GridMap with_cells_of(double size, const GridMap& map) {
+  if (map.cells.empty()) return {};
+  return coarser(map, std::max(1, static_cast<int>(std::lround(size / map.resolution))));
+}
+
 }  // namespace explorer

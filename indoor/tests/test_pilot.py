@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from indoor_sar.lidar_log import DriveLog
-from indoor_sar.pilot import PROGRAM, Pilot, SpeedControl, area_seen, from_start, to_floor
+from indoor_sar.people import Body, write_people
+from indoor_sar.pilot import PROGRAM, Pilot, SimulatedCamera, SpeedControl, area_seen, from_start, to_floor
 from indoor_sar.standin import cast
 
 needs_pilot = pytest.mark.skipif(not PROGRAM.is_file(), reason="scripts/check.sh lidar_slam explorer builds the pilot")
@@ -33,6 +34,60 @@ def test_the_pilot_answers_every_scan_at_once(tmp_path):
             assert not answer.finished
             assert np.abs(answer.pose).max() < 0.1
     assert np.abs(answer.speed).max() > 0.2
+
+
+def floor_file(path, occupied):
+    pixels = np.where(occupied[::-1], 0, 254).astype(np.uint8)
+    path.write_bytes(b"P5\n%d %d\n255\n" % pixels.shape[::-1] + pixels.tobytes())
+    return path
+
+
+@needs_pilot
+def test_the_simulated_camera_finds_who_is_ahead(tmp_path):
+    person = Body(3.0, 2.0, 0.5, "lying")
+    write_people(tmp_path / "people.txt", [person])
+    with SimulatedCamera(floor_file(tmp_path / "floor.pgm", two_rooms()), tmp_path / "people.txt", seed=3) as camera:
+        ahead = [camera.look(np.array([0.8 + 0.1 * i, 2.0, 0.0])) for i in range(8)]
+        behind = camera.look(np.array([1.0, 2.0, math.pi]))
+    assert behind.people == []
+    assert behind.obstacles.shape == (0, 2)
+    found = [
+        (s.points.mean(axis=0) + (0.8 + 0.1 * i, 2.0), s.score) for i, shot in enumerate(ahead) for s in shot.people
+    ]
+    scores = [score for place, score in found if math.dist(place, (person.x, person.y)) < 0.5]
+    assert len(scores) >= 4
+    assert 0.15 <= min(scores) <= max(scores) <= 1.0
+    for i, shot in enumerate(ahead):  # found or not, something lies there
+        assert math.dist(shot.obstacles.mean(axis=0) + (0.8 + 0.1 * i, 2.0), (person.x, person.y)) < 0.5
+
+
+@needs_pilot
+def test_a_robot_with_a_camera_finds_a_person_and_keeps_away(tmp_path):
+    occupied, pose = two_rooms(), np.array([1.0, 1.0, 0.0])
+    person = Body(6.5, 3.0, 1.5, "lying")
+    write_people(tmp_path / "people.txt", [person])
+    floor = floor_file(tmp_path / "floor.pgm", occupied)
+    body, found = person.points(0.1), 0
+    with (
+        SimulatedCamera(floor, tmp_path / "people.txt", seed=1) as camera,
+        Pilot("--front", "0.3", "--side", "0.2", "--camera") as pilot,
+        DriveLog(tmp_path / "drive", rays=180, sensor=(0.0, 0.0), reader=pilot) as log,
+    ):
+        for i in range(3000):
+            if i % 2 == 0:
+                log.picture(camera.look(pose))
+            log.add(0.1 * i, pose - (1.0, 1.0, 0.0), cast(occupied, CELL, pose[:2], log.angles + pose[2], 8.0))
+            answer = pilot.answer()
+            found = max(found, answer.people)
+            if answer.finished:
+                break
+            forward, left, turn = answer.speed
+            c, s = math.cos(pose[2] + 0.05 * turn), math.sin(pose[2] + 0.05 * turn)
+            pose += 0.1 * np.array([c * forward - s * left, s * forward + c * left, turn])
+            seen = np.abs((body - pose[:2]) @ np.array([[c, -s], [s, c]]))
+            assert not ((seen[:, 0] < 0.3) & (seen[:, 1] < 0.2)).any()
+    assert answer.finished
+    assert found >= 1
 
 
 @needs_pilot

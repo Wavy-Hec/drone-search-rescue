@@ -7,6 +7,7 @@ import sys
 import numpy as np
 import pytest
 
+from indoor_sar.people import Body, read_people, write_people
 from indoor_sar.pilot import from_start, to_floor
 from indoor_sar.standin import make_floor
 
@@ -47,10 +48,12 @@ def film(request, tmp_path):
     on_the_floor = to_floor(start, corner + 0.05 * (np.stack([x, y], axis=-1) + 0.5))
     x, y = np.moveaxis(on_the_floor, -1, 0)
     known = np.where((x > 0) & (x < 2.5) & (y > 0) & (y < 3), 254, 205)
+    known[(known == 254) & (y > 2.7)] = 230  # there the camera has not looked yet
     known[(known == 254) & (x < 0.07)] = 0
 
     things = ["robot 1 1.5 2 1.5", "hits 0.1 0.1 2.4 0.1 2.4 2.8 0.1 2.8", "way 0.5 0.5 1 0.5 1 1.5"]
     things += ["plan 1 1.5 2.2 1.5", "frontier 2.45 1.2 2.45 1.5", "frontier 2.45 2.5"]
+    things += ["person 2.2 0.4", "maybe 0.4 2.3"]
     lines = ["corner -5 -5"]
     for what, *numbers in map(str.split, things):
         own = from_start(start, np.array(numbers, dtype=float).reshape(-1, 2))
@@ -59,17 +62,24 @@ def film(request, tmp_path):
         write_pgm(folder / f"{second:06d}.pgm", known[::-1])
         (folder / f"{second:06d}.txt").write_text("\n".join(lines) + "\n")
     write_pgm(tmp_path / "floor.pgm", floor)
+    write_people(tmp_path / "people.txt", [Body(2.15, 0.45, 0.0, "sitting"), Body(3.5, 1.5, 1.57, "lying")])
     return tmp_path
 
 
-def test_a_picture_shows_what_the_robot_knows_and_what_it_does_not(film):
+def colours(film, people=()):
+    """Draws the first moment, and returns what tells the colour at a place on the floor."""
     floor = cv2.imread(str(film / "floor.pgm"), cv2.IMREAD_GRAYSCALE)
-    image = drawing.draw(floor, film / "film" / "000000.txt")
+    image = drawing.draw(floor, film / "film" / "000000.txt", people)
 
     def colour(x: float, y: float) -> tuple[int, ...]:
         row, column = (3.0 + drawing.EDGE - y) * drawing.SCALE, (x + drawing.EDGE) * drawing.SCALE
         return tuple(int(v) for v in image[int(row), int(column)])
 
+    return colour
+
+
+def test_a_picture_shows_what_the_robot_knows_and_what_it_does_not(film):
+    colour = colours(film)
     assert colour(0.03, 1.0) == drawing.WALL
     assert colour(2.45, 0.05) == drawing.FREE  # known, but the laser does not reach it now
     assert colour(2.0, 2.0) == drawing.BEAM
@@ -79,6 +89,15 @@ def test_a_picture_shows_what_the_robot_knows_and_what_it_does_not(film):
     assert colour(1.2, 1.5) == drawing.FREE  # the arrow on it
     assert colour(0.75, 0.5) == drawing.WAY
     assert colour(1.8, 1.5) == colour(2.45, 1.2) == colour(2.45, 2.5) == drawing.PLAN
+
+
+def test_a_picture_shows_who_is_there_and_whom_the_robot_has_found(film):
+    colour = colours(film, read_people(film / "people.txt"))
+    assert colour(0.5, 2.85) == drawing.NOT_SEARCHED
+    assert colour(3.5, 1.0) == colour(3.5, 2.0) == drawing.HIDDEN_PERSON  # behind the wall
+    assert colour(1.75, 0.45) == drawing.PERSON  # the feet
+    assert colour(2.2, 0.4) == drawing.FOUND
+    assert colour(0.4, 2.3) == drawing.FREE != colour(0.4 + drawing.MARK / drawing.SCALE, 2.3)  # a ring, not a disc
 
 
 def test_six_moments_fit_into_one_picture(film, monkeypatch):

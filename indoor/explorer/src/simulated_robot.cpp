@@ -73,15 +73,15 @@ SimulatedRobot::SimulatedRobot(Floor floor, const Pose& start, unsigned seed, co
 
 Scan SimulatedRobot::drive(const Command& command) {
   const double share = config_.lag > 0.0 ? 1.0 - std::exp(-config_.step / config_.lag) : 1.0;
-  now_.forward += share * (command.forward - now_.forward);
-  now_.turn += share * (command.turn - now_.turn);
-  Pose motion{config_.step * now_.forward, 0.0, config_.step * now_.turn};
+  speed_.forward += share * (command.forward - speed_.forward);
+  speed_.turn += share * (command.turn - speed_.turn);
+  Pose motion{config_.step * speed_.forward, 0.0, config_.step * speed_.turn};
   if (fits(pose_ * motion)) {
     touching_ = false;
   } else {
     if (!touching_) ++bumps_;
     touching_ = true;
-    now_ = {};
+    speed_ = {};
     motion = {};
   }
 
@@ -90,7 +90,7 @@ Scan SimulatedRobot::drive(const Command& command) {
   ranges_.clear();
   for (int i = 0; i < config_.rays; ++i) {
     const double when = i / (config_.rays - 1.0), angle = -M_PI + i * 2.0 * M_PI / config_.rays;
-    const Pose robot = pose_ * Pose{when * motion.x, 0.0, when * motion.yaw};
+    const Pose robot = pose_ * part_of(motion, when);
     double range = floor_.distance(robot * config_.laser, robot.yaw + angle, config_.range);
     if (std::isfinite(range)) {
       range += config_.range_noise * normal_(random_);

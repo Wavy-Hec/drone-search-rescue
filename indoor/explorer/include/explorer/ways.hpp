@@ -12,8 +12,8 @@ std::vector<double> distance_to_walls(const GridMap& map, double most);
 
 /// The best ways from one cell to all the others.
 struct Ways {
-  std::vector<double> length;  ///< [m], but a metre close to a wall counts more. Endless where the robot cannot go
-  std::vector<int> before;     ///< the cell before this one on the way, -1 at the start
+  std::vector<double> cost;  ///< metres, but one close to a wall counts more. Endless where the robot cannot go
+  std::vector<int> before;   ///< the cell before this one on the way, -1 at the start
 
   bool reach(int cell) const;
   /// The cells from the start to this one.

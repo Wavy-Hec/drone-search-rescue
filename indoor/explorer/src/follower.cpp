@@ -9,22 +9,32 @@
 namespace explorer {
 namespace {
 
-constexpr double kAhead = 0.6;   // the robot steers for the point of the way that is so far ahead [m]
-constexpr double kGap = 0.05;    // it keeps this far from everything it sees [m]
-constexpr double kLook = 1.0;    // it looks so far into the future [s],
-constexpr double kStep = 0.1;    // in steps of so much
-constexpr double kTurned = 0.3;  // to look past the goal by a radian is as bad as to be so many metres away from it
-constexpr double kStands = 0.3;  // and so is standing still
-constexpr int kPatience = 30;    // after so many scans in one place it searches for a way out,
-constexpr int kEvery = 10;       // and if there is none, again after so many
-constexpr double kNear = 0.05;   // so near to a pose of the way out it goes on to the next one [m]
+constexpr double kAhead = 0.6;      // the robot steers for the point of the way that is this far ahead [m]
+constexpr double kThere = 0.1;      // this near to the end of the way it is there [m]
+constexpr double kGap = 0.05;       // it keeps this far from everything it sees [m]
+constexpr double kLook = 1.0;       // it looks this far into the future [s],
+constexpr double kStep = 0.1;       // in steps of this [s]
+constexpr double kTurned = 0.3;     // to look past the goal by a radian is as bad as to be this far away from it [m],
+constexpr double kStands = 0.3;     // and so is standing still
+constexpr double kBackwards = 0.5;  // it backs out at this share of its top speed, because it sees less there
 
-/// Whether the body keeps its distance from everything for so long. What is closer already must not get any closer.
+// If it does not leave a place, it searches for a way out.
+constexpr double kLeft = 0.3, kLeftYaw = 0.5;  // it has left it after moving this far [m], or turning this far [rad]
+constexpr int kPatience = 30;                  // it searches after this many scans in one place,
+constexpr int kEvery = 10;                     // if there was none, again after this many more,
+constexpr int kEnough = 120;                   // and gives up a way out when it is still there after this many
+constexpr double kNear = 0.05;                 // this near to a pose of the way out it goes on to the next one [m]
+constexpr double kGain = 4.0;                  // its speed on the way out for every metre to the next pose [1/s]
+constexpr double kSoon = 0.3;                  // it stops if something will be in the way this soon [s],
+constexpr double kNoise = 0.01;                // and closer by this than now: the laser is not exact [m]
+
+/// Whether the body keeps its distance from everything for this time. What is closer already must not get any closer.
 bool is_clear(const Command& command, double seconds, const std::vector<Point>& hits, const Body& body) {
-  for (double time = kStep; time < seconds + kStep; time += kStep) {
-    const std::vector<Point> then = after(command, time).inverse() * hits;
+  const int steps = static_cast<int>(seconds / kStep) + 1;
+  for (int step = 1; step <= steps; ++step) {
+    const std::vector<Point> moved = after(command, step * kStep).inverse() * hits;
     for (std::size_t i = 0; i < hits.size(); ++i) {
-      if (away(then[i], body) < std::min(kGap, away(hits[i], body))) return false;
+      if (away(moved[i], body) < std::min(kGap, away(hits[i], body))) return false;
     }
   }
   return true;
@@ -42,8 +52,8 @@ Point point_ahead(const std::vector<Point>& way, const Point& here) {
 }  // namespace
 
 Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const std::vector<Point>& hits) {
-  if (way.empty() || std::hypot(robot.x - spot_.x, robot.y - spot_.y) > 0.3 ||
-      std::abs(lidar_slam::wrap_angle(robot.yaw - spot_.yaw)) > 0.5) {
+  if (way.empty() || distance(robot, spot_) > kLeft ||
+      std::abs(lidar_slam::wrap_angle(robot.yaw - spot_.yaw)) > kLeftYaw) {
     spot_ = robot;
     stays_ = 0;
   }
@@ -55,7 +65,7 @@ Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const 
   }
 
   const Point here(robot.x, robot.y);
-  if ((way.back() - here).norm() < 0.1) {
+  if ((way.back() - here).norm() < kThere) {
     // It is there, but its map has not changed: look around.
     const Command around{0.0, 0.5 * body_.turn_rate};
     return is_clear(around, kLook, hits, body_) ? around : Command{};
@@ -78,7 +88,7 @@ Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const 
   double least = goal.norm() + kTurned * std::abs(nose) + kStands;  // of standing still
   for (const double share : {1.0, 0.7, 0.4, 0.2, 0.0}) {
     for (const double turn : {0.0, 0.15, -0.15, 0.3, -0.3, 0.6, -0.6, 1.0, -1.0}) {
-      const Command command{(back ? -0.5 : 1.0) * share * body_.speed, turn * body_.turn_rate};
+      const Command command{(back ? -kBackwards : 1.0) * share * body_.speed, turn * body_.turn_rate};
       if (share == 0.0 && (back || !can_turn || turn * direction <= 0.0)) continue;
       const Pose end = after(command, kLook);
       const double cost =
@@ -99,18 +109,18 @@ Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const 
 
 Command Follower::get_out(const Pose& robot, const std::vector<Point>& hits) {
   // As fast as the search has planned it. A robot without legs does not mind being a little to one side of its way.
-  const auto towards = [](double distance, double fastest) { return std::clamp(4.0 * distance, -fastest, fastest); };
-  while (!way_out_.empty() && stays_ < 4 * kPatience) {
+  const auto towards = [](double away, double fastest) { return std::clamp(kGain * away, -fastest, fastest); };
+  while (!way_out_.empty() && stays_ < kEnough) {
     const Pose next = robot.inverse() * way_out_.back();
     if (std::abs(next.x) < kNear && std::abs(next.yaw) < 2.0 * kNear &&
         (std::abs(next.y) < kNear || body_.sideways == 0.0)) {
       way_out_.pop_back();
       continue;
     }
-    const Command command{towards(next.x, 0.4 * body_.speed), towards(next.yaw, 0.4 * body_.turn_rate),
+    const Command command{towards(next.x, kSlowly * body_.speed), towards(next.yaw, kSlowly * body_.turn_rate),
                           towards(next.y, body_.sideways)};
-    const double then = room(after(command, 0.3).inverse() * hits, body_);
-    if (then < 0.0 && then < room(hits, body_) - 0.01) break;
+    const double room_soon = room(after(command, kSoon).inverse() * hits, body_);
+    if (room_soon < 0.0 && room_soon < room(hits, body_) - kNoise) break;
     return command;
   }
   way_out_.clear();

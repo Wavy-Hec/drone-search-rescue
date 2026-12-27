@@ -57,6 +57,15 @@ TEST(GridMap, ThePlanningMapEndsWhereTheKnownPartEnds) {
   }
 }
 
+TEST(GridMap, CanHaveCellsOfAnySize) {
+  const std::vector<std::string> rows(8, std::string(12, '.'));
+  EXPECT_NEAR(with_cells_of(0.1, map_of(rows, 0.05)).resolution, 0.1, 1e-12);
+  EXPECT_NEAR(with_cells_of(0.1, map_of(rows, 0.025)).resolution, 0.1, 1e-12);
+  EXPECT_NEAR(with_cells_of(0.1, map_of(rows, 0.1)).resolution, 0.1, 1e-12);
+  EXPECT_NEAR(with_cells_of(0.1, map_of(rows, 0.2)).resolution, 0.2, 1e-12);  // it cannot make them smaller
+  EXPECT_TRUE(with_cells_of(0.1, {}).cells.empty());
+}
+
 TEST(GridMap, NothingIsLeftOfAnUnknownMap) {
   const GridMap map = coarser(map_of({"???", "???"}), 2);
   EXPECT_TRUE(map.cells.empty());

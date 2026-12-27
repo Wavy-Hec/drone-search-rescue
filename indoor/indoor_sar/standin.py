@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt
@@ -88,6 +89,12 @@ def make_floor(
             continue
         occupied |= (yy + 0.5 - cy) ** 2 + (xx + 0.5 - cx) ** 2 <= radius**2
     return occupied, start
+
+
+def write_floor(path: Path, occupied: np.ndarray) -> None:
+    """A floor as a grey image in the format PGM, a pixel for every cell: walls and rubble are black."""
+    pixels = np.where(occupied[::-1], 0, 254).astype(np.uint8)  # an image begins at the top
+    path.write_bytes(b"P5\n%d %d\n255\n" % pixels.shape[::-1] + pixels.tobytes())
 
 
 def sense(occupied: np.ndarray, known: np.ndarray, cell: tuple[int, int], range_cells: float) -> None:

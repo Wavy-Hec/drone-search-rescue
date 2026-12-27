@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -13,14 +14,29 @@
 
 namespace lidar_slam {
 
+/// The numbers a line begins with. Not `stream >> double`: that cannot read "inf".
+inline std::vector<double> numbers(const std::string& line) {
+  std::vector<double> out;
+  const char* at = line.c_str();
+  char* end = nullptr;
+  while (true) {
+    const double value = std::strtod(at, &end);
+    if (end == at) return out;  // no number any more
+    out.push_back(value);
+    at = end;
+  }
+}
+
 /// First line `angle_min angle_step range_min range_max sensor_x sensor_y time_step`, then one line per scan:
-/// `t odom_x odom_y odom_yaw range_0 range_1 ...`, with `inf` for a ray that met nothing.
+/// `t odom_x odom_y odom_yaw range_0 range_1 ...`, with `inf` for a ray that met nothing. A line that begins with a
+/// letter is a note about the scan that follows, for example what a camera has seen.
 class LaserLog {
  public:
   struct Record {
     double time = 0.0;
     Pose odometry;
     std::vector<double> ranges;
+    std::vector<std::string> notes;
   };
 
   explicit LaserLog(const std::string& path) : path_(path), file_(path) {
@@ -39,7 +55,12 @@ class LaserLog {
   /// The next scan; false at the end of the file.
   bool next(Record& record) {
     std::string line;
-    if (!std::getline(file_, line)) return false;
+    record.notes.clear();
+    while (true) {
+      if (!std::getline(file_, line)) return false;
+      if (line.empty() || std::isalpha(static_cast<unsigned char>(line.front())) == 0) break;
+      record.notes.push_back(line);
+    }
     const std::vector<double> row = numbers(line);
     if (row.size() < 5) throw std::runtime_error(path_ + ": a scan needs a time, a pose and ranges");
     record.time = row[0];
@@ -67,8 +88,7 @@ class LaserLog {
     const double until_next = next.time - record.time;
     if (!(turn > 0.0 && until_next > 0.0)) return record.odometry;  // a snapshot, or a clock that was set back
     const double share = std::min(1.0, turn / until_next);          // the next scan cannot begin before this one ends
-    const Pose motion = record.odometry.inverse() * next.odometry;
-    return record.odometry * Pose{share * motion.x, share * motion.y, share * motion.yaw};
+    return record.odometry * part_of(record.odometry.inverse() * next.odometry, share);
   }
 
   double angle_min = 0.0, angle_step = 0.0, range_min = 0.0, range_max = 0.0;
@@ -76,19 +96,6 @@ class LaserLog {
   double time_step = 0.0;        ///< from one ray to the next [s]; 0 if they were all measured in one moment
 
  private:
-  /// Not `stream >> double`: that cannot read "inf".
-  static std::vector<double> numbers(const std::string& line) {
-    std::vector<double> out;
-    const char* at = line.c_str();
-    char* end = nullptr;
-    while (true) {
-      const double value = std::strtod(at, &end);
-      if (end == at) return out;  // no number any more
-      out.push_back(value);
-      at = end;
-    }
-  }
-
   std::string path_;
   std::ifstream file_;
 };

@@ -27,7 +27,7 @@ TEST(Frontiers, LieWhereTheMapEnds) {
   ASSERT_EQ(found.size(), 1U);
   EXPECT_EQ(found[0].cells.size(), 3U);
   EXPECT_EQ(found[0].goal, map.cell_at({4.5, 2.5}));  // its middle
-  EXPECT_NEAR(found[0].length, 3.0, 1e-9);
+  EXPECT_NEAR(found[0].cost, 3.0, 1e-9);
 }
 
 TEST(Frontiers, AreThereNoneInAClosedRoom) {
@@ -55,7 +55,7 @@ TEST(Frontiers, TheNearestOneComesFirst) {
   ASSERT_EQ(found.size(), 2U);
   EXPECT_LT(closed.centre_of(found[0].goal).x(), 2.0);
   EXPECT_GT(closed.centre_of(found[1].goal).x(), 10.0);
-  EXPECT_LT(found[0].length, found[1].length);
+  EXPECT_LT(found[0].cost, found[1].cost);
   found = frontiers_of(closed, {8.5, 1.5});
   EXPECT_GT(closed.centre_of(found[0].goal).x(), 10.0);
 }

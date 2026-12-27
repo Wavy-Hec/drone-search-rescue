@@ -7,7 +7,7 @@
 namespace explorer {
 namespace {
 
-constexpr double kNear = 1.5;  // a place the robot has given up on takes so much of the frontier with it [m]
+constexpr double kNear = 1.5;  // a place the robot has given up on takes the frontier with it up to here [m]
 
 }  // namespace
 
@@ -53,12 +53,11 @@ std::vector<Frontier> find_frontiers(const GridMap& map, const Ways& ways, doubl
       frontier.goal = cell;
     }
     if (frontier.goal < 0) continue;  // the robot cannot get there
-    frontier.length = ways.length[static_cast<std::size_t>(frontier.goal)];
+    frontier.cost = ways.cost[static_cast<std::size_t>(frontier.goal)];
     frontiers.push_back(std::move(frontier));
   }
-  std::sort(frontiers.begin(), frontiers.end(), [](const Frontier& a, const Frontier& b) {
-    return std::tie(a.length, a.goal) < std::tie(b.length, b.goal);
-  });
+  std::sort(frontiers.begin(), frontiers.end(),
+            [](const Frontier& a, const Frontier& b) { return std::tie(a.cost, a.goal) < std::tie(b.cost, b.goal); });
   return frontiers;
 }
 

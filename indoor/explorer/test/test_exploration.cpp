@@ -17,7 +17,7 @@ TEST(Exploration, TheRobotSeesTheWholeBuildingAndComesBack) {
   const Pose start{1.5, 1.5, 0.7};  // it does not know how it stands to the walls: its map is turned
   std::size_t plans = 0, frontiers = 0;
   std::vector<std::pair<double, Pose>> steered_by;
-  const Exploration result = explore(building(), start, 3, 900.0, {}, [&](const Moment& moment) {
+  const Exploration result = explore({building(), start, 3, 900.0}, [&](const Moment& moment) {
     ++plans;
     frontiers += moment.plan.frontiers.size();
     steered_by.push_back({moment.time, moment.robot});
@@ -48,8 +48,45 @@ TEST(Exploration, TheRobotSeesTheWholeBuildingAndComesBack) {
   }
 }
 
+TEST(Exploration, TheRobotFindsEverybodyInTheBuilding) {
+  const std::vector<Somebody> people = {
+      {{2.0, 7.5, 0.3}}, {{5.8, 7.8, 1.6}}, {{10.6, 6.3, 1.2}, 1.0, 0.5}, {{8.0, 1.2, 0.0}}, {{8.2, 2.1, 0.1}}};
+  DetectorConfig detector;  // it knows everybody
+  detector.lying = detector.sitting = {{1.0, {0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8}}};
+  const Exploration result = explore({building(), {1.5, 1.5, 0.7}, 3, 1200.0, people, detector});
+  EXPECT_TRUE(result.finished);
+  EXPECT_EQ(result.bumps, 0);
+  EXPECT_EQ(result.steps_on_people, 0);
+  EXPECT_EQ(result.found.size(), people.size());
+  for (const Somebody& somebody : people) {
+    double nearest = 1e9;
+    for (const Person& person : result.found) {
+      nearest = std::min(nearest, (person.place - Point(somebody.pose.x, somebody.pose.y)).norm());
+    }
+    EXPECT_LT(nearest, 0.3) << somebody.pose.x << ' ' << somebody.pose.y;
+  }
+}
+
+TEST(Exploration, KnowsWhomTheRobotCouldHaveFound) {
+  Floor floor = building();
+  for (int y = 5; y < 35; ++y) floor.walls[static_cast<std::size_t>(y * floor.width + 57)] = 1;  // no way to the right
+  Task task{floor, {1.5, 1.5, 0.0}, 3, 1.0};
+  task.people = {{{2.0, 7.5, 0.3}}, {{8.0, 1.2, 0.0}}};
+  EXPECT_EQ(explore(task).in_reach, (std::vector<char>{1, 0}));
+}
+
+TEST(Exploration, TheRobotStepsOnNobodyAlsoWhenItsDetectorIsBlind) {
+  Task task{building(), {1.5, 1.5, 0.7}, 3, 1200.0};
+  task.people = {{{2.6, 3.0, 0.3}}, {{5.8, 7.8, 1.6}}, {{8.0, 1.2, 0.0}}};
+  for (std::vector<Scores>* table : {&task.detector.lying, &task.detector.sitting}) *table = {{1.0, {}}};
+  const Exploration result = explore(task);
+  EXPECT_TRUE(result.finished);
+  EXPECT_TRUE(result.found.empty());
+  EXPECT_EQ(result.steps_on_people, 0);
+}
+
 TEST(Exploration, StopsWhenTheTimeIsUp) {
-  const Exploration result = explore(building(), {1.5, 1.5, 0.0}, 3, 10.0);
+  const Exploration result = explore({building(), {1.5, 1.5, 0.0}, 3, 10.0});
   EXPECT_FALSE(result.finished);
   EXPECT_NEAR(result.time, 10.0, 0.2);
   EXPECT_LT(result.explored, 0.9);
@@ -59,5 +96,5 @@ TEST(Exploration, StopsWhenTheTimeIsUp) {
 TEST(Exploration, SaysSoWhenTheLaserNeverSawAWall) {
   Floor hall{0.1, 300, 200, std::vector<char>(300 * 200, 0)};
   for (std::size_t x = 0; x < 300; ++x) hall.walls[x] = hall.walls[199 * 300 + x] = 1;
-  EXPECT_THROW(explore(hall, {15.0, 10.0, 0.0}, 3, 5.0), std::runtime_error);  // the walls are 10 m away
+  EXPECT_THROW(explore({hall, {15.0, 10.0, 0.0}, 3, 5.0}), std::runtime_error);  // the walls are 10 m away
 }

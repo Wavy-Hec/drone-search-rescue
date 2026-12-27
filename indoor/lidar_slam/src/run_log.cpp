@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-#include "laser_log.hpp"
+#include "lidar_slam/laser_log.hpp"
 #include "lidar_slam/turning_laser_slam.hpp"
 
 namespace {

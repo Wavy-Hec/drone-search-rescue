@@ -106,8 +106,7 @@ TEST(SimulatedRobot, MovesOnWhileItsLaserTurns) {
     return std::abs(std::min({p.x() - 0.1, 10.1 - p.x(), p.y() - 0.1, 6.1 - p.y()}));
   };
   for (const std::size_t i : {0U, 90U, 200U, 359U}) {  // seen from where the robot was at that moment they fit
-    const double share = scan.when[i];
-    EXPECT_LT(beside_the_walls(i, before * Pose{share * motion.x, share * motion.y, share * motion.yaw}), 0.002) << i;
+    EXPECT_LT(beside_the_walls(i, before * part_of(motion, scan.when[i])), 0.002) << i;
   }
   EXPECT_GT(beside_the_walls(300, before), 0.05);
 }

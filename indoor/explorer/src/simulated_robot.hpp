@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "explorer/follower.hpp"
+#include "explorer/body.hpp"
 #include "lidar_slam/geometry.hpp"
 
 namespace explorer {
@@ -29,11 +29,10 @@ struct Floor {
 Floor read_floor(const std::string& path, double resolution);
 
 struct SimulationConfig {
-  double step = 0.1;  ///< time of one turn of the laser [s]
-  // the body of the walking robot, from its middle [m]
-  double front = 0.45;
-  double side = 0.22;
-  double lag = 0.3;  ///< the robot needs about so long until it drives as it is told [s]
+  double step = 0.1;            ///< time of one turn of the laser [s]
+  double front = Body().front;  ///< its outline, as the follower knows it
+  double side = Body().side;
+  double lag = 0.3;  ///< the robot needs about this long until it drives as it is told [s]
   // the laser
   Point laser{0.12, 0.0};
   int rays = 360;
@@ -68,7 +67,7 @@ class SimulatedRobot {
   std::normal_distribution<double> normal_{0.0, 1.0};
   double speed_scale_, turn_bias_;
   Pose pose_, odometry_;
-  Command now_;  ///< how fast it is
+  Command speed_;  ///< how fast it is
   std::vector<double> ranges_;
   bool touching_ = false;
   int bumps_ = 0;

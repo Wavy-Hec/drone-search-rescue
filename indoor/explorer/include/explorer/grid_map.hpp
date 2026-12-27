@@ -36,5 +36,7 @@ struct GridMap {
 /// A large cell is a wall if any of its small ones is, else free if any is. That closes the gaps between the rays of
 /// the laser, which are not worth a trip.
 GridMap coarser(const GridMap& map, int times);
+/// The same, with cells of about `size` [m].
+GridMap with_cells_of(double size, const GridMap& map);
 
 }  // namespace explorer

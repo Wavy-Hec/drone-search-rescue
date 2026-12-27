@@ -11,7 +11,7 @@ namespace explorer {
 namespace {
 
 constexpr double kEndless = std::numeric_limits<double>::infinity();
-constexpr double kNarrowest = 10.0;  // in the narrowest places a metre counts as much as so many in the open
+constexpr double kNarrowest = 10.0;  // in the narrowest places a metre counts as much as ten in the open
 
 struct Step {
   int dx, dy;
@@ -50,7 +50,7 @@ std::vector<double> distance_to_walls(const GridMap& map, double most) {
   return distance;
 }
 
-bool Ways::reach(int cell) const { return cell >= 0 && length[static_cast<std::size_t>(cell)] < kEndless; }
+bool Ways::reach(int cell) const { return cell >= 0 && cost[static_cast<std::size_t>(cell)] < kEndless; }
 
 std::vector<int> Ways::to(int cell) const {
   if (!reach(cell)) return {};
@@ -73,16 +73,16 @@ Ways ways_from(const GridMap& map, int start, double narrow, double room) {
     counts[i] = 1.0 + (kNarrowest - 1.0) * close * close * close;
   }
 
-  using Entry = std::pair<double, int>;  // length of the way, cell
+  using Entry = std::pair<double, int>;  // cost of the way, cell
   std::priority_queue<Entry, std::vector<Entry>, std::greater<>> next;
   if (counts[static_cast<std::size_t>(start)] > 0.0) {
-    ways.length[static_cast<std::size_t>(start)] = 0.0;
+    ways.cost[static_cast<std::size_t>(start)] = 0.0;
     next.push({0.0, start});
   }
   while (!next.empty()) {
-    const auto [length, cell] = next.top();
+    const auto [cost, cell] = next.top();
     next.pop();
-    if (length > ways.length[static_cast<std::size_t>(cell)]) continue;  // an old entry, there was a better way since
+    if (cost > ways.cost[static_cast<std::size_t>(cell)]) continue;  // an old entry, there was a better way since
     for (const Step& step : {Step{1, 0, 1.0}, Step{-1, 0, 1.0}, Step{0, 1, 1.0}, Step{0, -1, 1.0}, Step{1, 1, M_SQRT2},
                              Step{1, -1, M_SQRT2}, Step{-1, 1, M_SQRT2}, Step{-1, -1, M_SQRT2}}) {
       const auto to = static_cast<std::size_t>(cell + step.dy * map.width + step.dx);
@@ -91,9 +91,9 @@ Ways ways_from(const GridMap& map, int start, double narrow, double room) {
       const auto other = static_cast<std::size_t>(cell + step.dy * map.width);
       if (counts[to] == 0.0 || counts[beside] == 0.0 || counts[other] == 0.0) continue;
       const double count = 0.5 * (counts[static_cast<std::size_t>(cell)] + counts[to]);
-      const double by_here = length + step.length * map.resolution * count;
-      if (by_here >= ways.length[to]) continue;
-      ways.length[to] = by_here;
+      const double by_here = cost + step.length * map.resolution * count;
+      if (by_here >= ways.cost[to]) continue;
+      ways.cost[to] = by_here;
       ways.before[to] = cell;
       next.push({by_here, static_cast<int>(to)});
     }

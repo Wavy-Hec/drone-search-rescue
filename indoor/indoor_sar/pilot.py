@@ -11,6 +11,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .people import Shot, Sighting
+
 PROGRAM = Path(__file__).resolve().parents[1] / "explorer" / "build" / "pilot"
 MAP_CELL = 0.05  # of the SLAM [m]
 
@@ -20,15 +22,13 @@ class Answer(NamedTuple):
     finished: bool  # nothing is left that the robot can get to, and it is back at the start
     given_up: int  # so many places it did not get to, although its map shows a way there
     pose: np.ndarray  # where the SLAM sees the robot: x, y [m], yaw [rad]
+    people: int  # so many it has found
 
 
-class Pilot:
-    """Give it to a :class:`~indoor_sar.lidar_log.DriveLog` as ``reader``, and ask for an answer after every scan.
+class Program:
+    """A C++ program of ``explorer/`` as a process: lines go in, and lines come out."""
 
-    ``options`` are those of ``pilot``, see ``explorer/src/pilot_main.cpp``.
-    """
-
-    def __init__(self, *options: str, program: Path = PROGRAM):
+    def __init__(self, program: Path, *options: str):
         if not program.is_file():
             raise FileNotFoundError(f"{program} is missing: scripts/check.sh lidar_slam explorer builds it")
         pipe = subprocess.PIPE
@@ -38,16 +38,16 @@ class Pilot:
             stdout=pipe,
             stderr=pipe,
             text=True,
-            start_new_session=True,  # Ctrl+C is not for the pilot: it has to write its last picture
+            start_new_session=True,  # Ctrl+C is not for the program: the pilot has to write its last picture
         )
 
-    def __enter__(self) -> Pilot:
+    def __enter__(self):
         return self
 
     def __exit__(self, *_) -> None:
         self.close()
 
-    # When the program has ended, writing fails. That is not worth an error here: answer() says why it has.
+    # When the program has ended, writing fails. That is not worth an error here: numbers() says why it has.
 
     def write(self, text: str) -> None:
         with contextlib.suppress(BrokenPipeError):
@@ -57,12 +57,12 @@ class Pilot:
         with contextlib.suppress(BrokenPipeError):
             self.process.stdin.flush()
 
-    def answer(self) -> Answer:
-        words = self.process.stdout.readline().split()
-        if not words:
-            raise RuntimeError(f"the pilot has ended: {self.process.stderr.read().strip()}")
-        numbers = np.array(words, dtype=float)
-        return Answer(numbers[:3], bool(numbers[3]), int(numbers[4]), numbers[5:])
+    def numbers(self) -> np.ndarray:
+        """The next line of its answer."""
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError(f"{self.process.args[0].name} has ended: {self.process.stderr.read().strip()}")
+        return np.array(line.split(), dtype=float)
 
     def close(self) -> None:
         with contextlib.suppress(BrokenPipeError):
@@ -70,6 +70,35 @@ class Pilot:
         self.process.stdout.close()
         self.process.stderr.close()
         self.process.wait(timeout=10)
+
+
+class Pilot(Program):
+    """Give it to a :class:`~indoor_sar.lidar_log.DriveLog` as ``reader``, and ask for an answer after every scan.
+
+    ``options`` are those of ``pilot``, see ``explorer/src/pilot_main.cpp``.
+    """
+
+    def __init__(self, *options: str, program: Path = PROGRAM):
+        super().__init__(program, *options)
+
+    def answer(self) -> Answer:
+        numbers = self.numbers()
+        return Answer(numbers[:3], bool(numbers[3]), int(numbers[4]), numbers[5:8], int(numbers[8]))
+
+
+class SimulatedCamera(Program):
+    """A camera on the robot, whose detector finds most of the people of a floor, see ``explorer/src``."""
+
+    def __init__(self, floor: Path, people: Path, seed: int):
+        super().__init__(PROGRAM.with_name("simulated_camera"), str(floor), str(people), "--seed", str(seed))
+
+    def look(self, pose: np.ndarray) -> Shot:
+        """A picture taken with the robot at ``x, y, yaw`` on the floor plan."""
+        self.write("{:.4f} {:.4f} {:.5f}\n".format(*pose))
+        self.flush()
+        rows = [self.numbers() for _ in range(int(self.numbers()[0]))]
+        people = [Sighting(row[0], row[1:].reshape(-1, 2)) for row in rows]
+        return Shot(people, self.numbers().reshape(-1, 2))
 
 
 def read_moment(path: Path) -> tuple[np.ndarray, dict[str, list[np.ndarray]]]:
