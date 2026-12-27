@@ -4,7 +4,8 @@
 """Velocity tracking on rubble, slopes and steps: the task of the policy that walks to the people the drone found.
 
 Observations and actions are those of the rough task, so training can start from its checkpoint. The rescue in ``sim/``
-uses this task too and only replaces the velocity command by its path follower.
+starts from this task too: the same robot, observations and actions, but with its own terrain, start, commands and
+endings, and without noise and pushes.
 """
 
 import math
