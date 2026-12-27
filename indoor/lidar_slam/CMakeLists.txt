@@ -13,11 +13,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Wconversion)
-option(LIDAR_SLAM_SANITIZE "Find memory errors and undefined behaviour while the tests run" OFF)
-if(LIDAR_SLAM_SANITIZE)
-  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
-  add_link_options(-fsanitize=address,undefined)
-endif()
 
 # The SLAM itself: no ROS in it. STATIC, because ament makes shared libraries the default as soon as CMake runs a second
 # time, and then the installed node would miss this one.

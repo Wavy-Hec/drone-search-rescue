@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The checks that also run on GitHub: ruff, the tests of the four projects, and the C++ packages. None needs a GPU.
+# The checks that also run on GitHub: the format of the code, the tests of the four projects, and the C++ packages. None
+# needs a GPU.
 #
 #   python -m pip install -r .github/requirements-ci.txt   # Python 3.12
 #   scripts/check.sh                                       # everything
@@ -14,7 +15,9 @@ STEPS=(lint sim gcs quadruped lidar_slam explorer indoor)  # the tests of `indoo
 
 run_pytest() { (cd "$1" && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
 
-run_lint() { ruff check . && ruff format --check .; }
+run_lint() {
+  ruff check . && ruff format --check . && git ls-files '*.cpp' '*.hpp' | xargs clang-format --dry-run -Werror
+}
 run_sim() { run_pytest sim; }
 run_gcs() { run_pytest gcs; }
 run_quadruped() { run_pytest quadruped; }

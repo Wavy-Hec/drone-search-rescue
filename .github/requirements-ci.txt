@@ -5,3 +5,4 @@ matplotlib==3.11.2
 opencv-python-headless==5.0.0.93
 pytest==9.2.0
 ruff==0.17.3
+clang-format==18.1.3
