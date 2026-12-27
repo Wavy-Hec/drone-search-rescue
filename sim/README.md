@@ -85,13 +85,14 @@ How it is made, and how to look at one without flying: [src/drone_lab/sar](src/d
 </p>
 
 The [walking robot](../quadruped/README.md) gets the drone's height map and the marked people and objects. It plans a
-way over the rubble and walks to a person. On ten layouts of the site, 320 of 320 walks arrived without a fall. How it
-plans, what I measured and what it cannot do: [src/drone_lab/teaming](src/drone_lab/teaming/README.md).
+way over the rubble and walks to a person. On ten layouts of the site, planned on the simulator's own map, 320 of 320
+walks arrived without a fall. On the drone's map of the demo site 160 of 160 arrived. How it plans, what I measured and
+what it cannot do: [src/drone_lab/teaming](src/drone_lab/teaming/README.md).
 
 ## Many sites
 
-One flight or one walk says little about the next site. Two scripts in the root of the repository repeat them without
-windows and put the results in one table:
+One flight or one walk says little about the next site. Two scripts in `../scripts` repeat them without windows and put
+the results in one table:
 
 ```bash
 ../scripts/run_benchmark.sh --seeds 0-9           # flights, with the ground station

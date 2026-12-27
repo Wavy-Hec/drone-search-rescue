@@ -40,7 +40,7 @@ python scripts/sar_mission.py --checkpoint ../downloads/arl-robot-1_policy.pt --
 python scripts/compose_video.py --gcs runs/live --sim ../sim/runs/live
 ```
 
-[One frame of that video](docs/images/sar_mission_demo.jpg). With `--headless` the ground station opens no window and
+[One frame of that video](../sim/docs/images/sar_mission_demo.jpg). With `--headless` the ground station opens no window and
 only records.
 
 Keys: `m` changes the map (height, photo, coverage), `e` shows the mean or the highest value of each height cell, `g`
