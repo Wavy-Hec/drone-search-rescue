@@ -83,8 +83,9 @@ LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node(
   config_.reach = std::max(config_.reach, max_range_ + 1.0);  // all that the laser sees, wherever it sits on the robot
   slam_ = std::make_unique<TurningLaserSlam>(config_);
 
-  // latched: a node that starts later still gets the last map
-  map_publisher_ = create_publisher<nav_msgs::msg::OccupancyGrid>("map", rclcpp::QoS(1).reliable().transient_local());
+  const auto latched = rclcpp::QoS(1).reliable().transient_local();  // a node that starts later still gets the last map
+  map_publisher_ = create_publisher<nav_msgs::msg::OccupancyGrid>("map", latched);
+  path_publisher_ = create_publisher<nav_msgs::msg::Path>("path", latched);
   pose_publisher_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("pose", 10);
   map_timer_ =
       rclcpp::create_timer(this, get_clock(), std::chrono::duration<double>(map_period), [this] { publish_map(); });
@@ -111,6 +112,7 @@ bool LidarSlamNode::in_order(const rclcpp::Time& stamp) {
     if (*last_scan_ - stamp < rclcpp::Duration::from_seconds(1.0)) return false;
     RCLCPP_WARN(get_logger(), "the clock jumped back: starting a new map");  // a recording that is played again
     slam_ = std::make_unique<TurningLaserSlam>(config_);
+    scan_stamps_.clear();
     published_keyframes_ = 0;
   }
   last_scan_ = stamp;
@@ -173,6 +175,7 @@ void LidarSlamNode::on_scan_with_odometry(const sensor_msgs::msg::LaserScan::Con
   const Scan scan = to_scan(*message, mount, max_range_);
   const std::size_t refused = slam_->best().refused();
   const Pose pose = slam_->process(scan, odometry, odometry_after);
+  scan_stamps_.push_back(first_ray);
   if (slam_->best().refused() > refused) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                          "going by the odometry: the scan has too few points (%zu) or does not fit the map; "
@@ -232,7 +235,20 @@ void LidarSlamNode::publish_map() {
   message->info.origin.position.y = map.origin().y();
   message->info.origin.orientation.w = 1.0;
   message->data = map.to_message();
+
+  nav_msgs::msg::Path path;
+  path.header = message->header;
+  for (const Pose& pose : slam.path()) {
+    geometry_msgs::msg::PoseStamped at_scan;
+    at_scan.header.stamp = scan_stamps_[path.poses.size()];
+    at_scan.header.frame_id = map_frame_;
+    at_scan.pose.position.x = pose.x;
+    at_scan.pose.position.y = pose.y;
+    at_scan.pose.orientation = to_quaternion(pose.yaw);
+    path.poses.push_back(at_scan);
+  }
   map_publisher_->publish(std::move(message));
+  path_publisher_->publish(path);
 }
 
 }  // namespace lidar_slam

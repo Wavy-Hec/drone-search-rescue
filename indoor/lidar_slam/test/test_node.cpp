@@ -10,11 +10,13 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <nav_msgs/msg/path.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <string>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "lidar_slam/lidar_slam_node.hpp"
 #include "world.hpp"
@@ -49,6 +51,9 @@ class Robot : public rclcpp::Node {
     maps_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
         "map", rclcpp::QoS(1).reliable().transient_local(),
         [this](nav_msgs::msg::OccupancyGrid::ConstSharedPtr m) { map = std::move(m); });
+    paths_ = create_subscription<nav_msgs::msg::Path>(
+        "path", rclcpp::QoS(1).reliable().transient_local(),
+        [this](nav_msgs::msg::Path::ConstSharedPtr p) { path = std::move(p); });
     poses_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
         "pose", 50, [this](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr p) {
           pose = std::move(p);
@@ -130,6 +135,7 @@ class Robot : public rclcpp::Node {
   Pose truth, odometry;
   bool lists_backwards = false;  ///< the last ray of the list is measured first
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr map;
+  nav_msgs::msg::Path::ConstSharedPtr path;
   geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr pose;
   int poses = 0;
 
@@ -165,6 +171,7 @@ class Robot : public rclcpp::Node {
   rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr scans_;
   rclcpp::Publisher<rosgraph_msgs::msg::Clock>::SharedPtr clock_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr maps_;
+  rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr paths_;
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr poses_;
 };
 
@@ -221,6 +228,29 @@ class LidarSlamNodeTest : public ::testing::Test {
     EXPECT_NEAR(on_map.y, p.position.y, 1e-6);
   }
 
+  /// Move and wait like drive(), and note down the way.
+  void drive_and_note(const Pose& motion, int times) {
+    for (int i = 0; i < times; ++i) {
+      ASSERT_NO_FATAL_FAILURE(drive(motion, 1));
+      way_.emplace_back(robot_->time, robot_->truth);
+    }
+  }
+
+  /// `path` has a pose for every scan that was noted down, but for the last ones: it comes only with a new map.
+  void expect_the_path(double tolerance = 0.05) {
+    ASSERT_TRUE(wait_for([&] {
+      const std::size_t poses = robot_->path ? robot_->path->poses.size() : 0;
+      return poses <= way_.size() && poses + 5 > way_.size();
+    }));
+    for (std::size_t i = 0; i < robot_->path->poses.size(); ++i) {
+      const auto& p = robot_->path->poses[i];
+      const auto& [time, truth] = way_[i];
+      ASSERT_EQ(rclcpp::Time(p.header.stamp), time) << i;
+      EXPECT_LT(std::hypot(p.pose.position.x - truth.x, p.pose.position.y - truth.y), tolerance) << i;
+      EXPECT_NEAR(wrap_angle(tf2::getYaw(p.pose.orientation) - truth.yaw), 0.0, 0.03) << i;
+    }
+  }
+
   /// How a robot moves during scan number i: it stands for a moment, then it swings to and fro.
   static Pose motion(int i) { return i < 5 ? Pose{} : Pose{0.03, 0.0, i % 40 < 20 ? 0.1 : -0.1}; }
 
@@ -248,6 +278,7 @@ class LidarSlamNodeTest : public ::testing::Test {
 
   std::shared_ptr<LidarSlamNode> slam_;
   std::shared_ptr<Robot> robot_;
+  std::vector<std::pair<rclcpp::Time, Pose>> way_;  ///< where the robot was at every scan, to compare `path` with
   rclcpp::executors::SingleThreadedExecutor executor_;
 };
 
@@ -284,8 +315,12 @@ INSTANTIATE_TEST_SUITE_P(Laser, LaserMount, ::testing::Values(false, true),
 TEST_P(TurningLaser, TheNodeStraightensItsScans) {
   start();
   robot_->lists_backwards = GetParam();
-  for (int i = 0; i < 80; ++i) turn(i);
+  for (int i = 0; i < 80; ++i) {
+    if (i > 0) way_.emplace_back(robot_->time, robot_->truth);  // at the first ray. The first scan is left out
+    turn(i);
+  }
   expect_the_pose_at_scan(79);
+  expect_the_path();
   // it comes when the turn is complete, and has to last from then until the next one
   EXPECT_TRUE(wait_for([&] { return robot_->correction_stamp() > robot_->time + rclcpp::Duration(290ms); }, 1s));
 }
@@ -349,17 +384,39 @@ TEST_P(Stamps, OfAScanMayBeThoseOfItsFirstRayOrOfItsLastOne) {
 INSTANTIATE_TEST_SUITE_P(Laser, Stamps, ::testing::Values(false, true),
                          [](const auto& stamps) { return stamps.param ? "AtTheEnd" : "AtTheStart"; });
 
+TEST_F(LidarSlamNodeTest, SaysWhereTheRobotWasAtEveryScan) {
+  start();
+  drive_and_note({0.05, 0.0, 0.01}, 30);
+  const double range = std::exchange(robot_->range, 0.1);  // the SLAM cannot use the next scans, but the robot moves on
+  drive_and_note({0.05, 0.0, 0.01}, 3);
+  robot_->range = range;
+  drive_and_note({0.05, 0.0, 0.01}, 30);
+  ASSERT_NO_FATAL_FAILURE(expect_the_path());
+
+  // it belongs to a map, and whoever comes late gets it, too
+  EXPECT_EQ(robot_->path->header.frame_id, "map");
+  EXPECT_TRUE(wait_for([&] { return robot_->path->header.stamp == robot_->map->header.stamp; }));
+  bool came = false;
+  const auto late = robot_->create_subscription<nav_msgs::msg::Path>(
+      "path", rclcpp::QoS(1).reliable().transient_local(), [&](const nav_msgs::msg::Path&) { came = true; });
+  EXPECT_TRUE(wait_for([&] { return came; }));
+}
+
 TEST_F(LidarSlamNodeTest, ClosesALoop) {
   start();
   robot_->walls = round_a_block();
   DrivingRobot way;
   way.random.seed(5);
   int scan = 0;
+  double worst = 0.0;  // of the poses it said on the way [m]
   way.once_round([&](const Scan&) {
     if (++scan % 2 == 0) return;  // every other one is enough
     const int before = robot_->poses;
     robot_->go_to(way.truth, way.odometry);
     ASSERT_TRUE(wait_for([&] { return robot_->poses > before; })) << "no pose for scan " << scan;
+    const auto& said = robot_->pose->pose.pose.position;
+    worst = std::max(worst, std::hypot(said.x - way.truth.x, said.y - way.truth.y));
+    way_.emplace_back(robot_->time, way.truth);
   });
   EXPECT_GT(std::hypot(way.odometry.x - way.truth.x, way.odometry.y - way.truth.y), 1.0);
   expect_the_right_pose(0.08, 0.02);
@@ -367,6 +424,10 @@ TEST_F(LidarSlamNodeTest, ClosesALoop) {
   // the wall at the west end is there once: the robot had come back thinking that it was a metre to the right of this
   ASSERT_TRUE(wait_for([&] { return robot_->map_at(-1.0, 0.5) == 100 && robot_->map_at(0.1, 0.5) == 0; }));
   EXPECT_EQ(robot_->map->info.width, 1200U);  // it began with 30 m x 30 m, and the building is too large for that
+
+  // Now it also knows better where it was before. But it cannot know on which of the two long sides it went wrong.
+  EXPECT_GT(worst, 1.0);
+  expect_the_path(0.7);
 }
 
 TEST_F(LidarSlamNodeTest, FindsItsWayByWallsAsFarAsMaxRange) {
@@ -410,7 +471,8 @@ TEST_F(LidarSlamNodeTest, StartsANewMapWhenTheRecordingStartsAgain) {
   robot_->time = rclcpp::Time(100, 0, RCL_ROS_TIME);
   robot_->truth = robot_->odometry = Pose{};
   ASSERT_TRUE(set_clock());
-  drive({0.0, 0.0, 0.02}, 5);
+  drive_and_note({0.0, 0.0, 0.02}, 5);
+  expect_the_path();
   EXPECT_NEAR(robot_->pose->pose.pose.position.x, 0.0, 0.05);
   EXPECT_NEAR(tf2::getYaw(robot_->pose->pose.pose.orientation), 0.1, 0.02);
 }
