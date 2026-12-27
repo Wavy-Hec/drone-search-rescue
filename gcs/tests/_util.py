@@ -49,6 +49,23 @@ def collect(rx: Receiver, n: int, timeout: float = 5.0) -> list[Message]:
     return out
 
 
+def dashboard_ui(**changes) -> dict:
+    """What ``GCSApp.ui_dict()`` hands the dashboard, with ``changes``."""
+    link = {"connected": True, "msg_rate": 50.0, "byte_rate": 1e6, "bytes": 8.1e9, "label": "unix:x.sock", "dropped": 0}
+    ui = {
+        "layer": "elevation",
+        "stat": "mean",
+        "show_gt": False,
+        "active_drone": 0,
+        "detector_on": True,
+        "link": link,
+        "detector": {"on": True, "name": "colour blobs", "kind": "blob", "ms": 3.0, "fps": 5.0},
+        "recording": False,
+        "rec_seconds": 0.0,
+    }
+    return ui | changes
+
+
 class FakeTensor:
     """Has the methods of a torch tensor that the link uses, and records how many elements leave the 'GPU'."""
 

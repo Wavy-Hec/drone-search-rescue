@@ -148,13 +148,6 @@ class TestRollover(TempDirTest):
             self.assertEqual(new.tracker.n_detections, expected)
 
 
-class Complete(dict):
-    """A dict that fails when somebody asks for a key it does not have, also when they give a default."""
-
-    def get(self, key, default=None):
-        return self[key]
-
-
 class TestWindow(TempDirTest):
     def test_the_window_gets_everything_it_asks_for(self):
         app = self.app(detector="blob", headless=True)
@@ -162,7 +155,7 @@ class TestWindow(TempDirTest):
         self.addCleanup(app.worker.close)
         app.handle_message(mission("A"))
         app.handle_message(telemetry(1.0, "A"))
-        ui = Complete({key: Complete(v) if isinstance(v, dict) else v for key, v in app.ui_dict().items()})
+        ui = app.ui_dict()
         self.assertEqual(ui["detector"]["name"], app.detector_desc)
         app.dashboard.render(app.state, ui)
 

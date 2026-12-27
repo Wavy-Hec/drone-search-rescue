@@ -17,7 +17,7 @@ from drone_gcs.sim.fake_world import FakeWorld
 from drone_gcs.sim.flight import CarrotFlight, lawnmower
 from drone_gcs.state import GCSState
 
-from ._util import rmtree, short_tmpdir
+from ._util import dashboard_ui, rmtree, short_tmpdir
 
 
 def msg(mtype, fields, arrays=None, drone_id=0):
@@ -96,18 +96,7 @@ class TestDashboardAndReport(unittest.TestCase):
     def test_dashboard_renders_all_layers(self):
         dash = Dashboard((1600, 900))
         for layer in LAYERS:
-            ui = {
-                "layer": layer,
-                "stat": "mean",
-                "active_drone": 0,
-                "detector_on": True,
-                "show_gt": True,
-                "link": {"connected": True, "msg_rate": 50, "byte_rate": 1e6, "address": "unix:/x"},
-                "detector": {"on": True, "ms": 3.0, "fps": 5.0, "name": "blob"},
-                "recording": True,
-                "rec_seconds": 3.0,
-            }
-            img = dash.render(self.state, ui)
+            img = dash.render(self.state, dashboard_ui(layer=layer, show_gt=True, recording=True, rec_seconds=3.0))
             self.assertEqual(img.shape, (900, 1600, 3))
             x, y, w, h = dash.r_map
             roi = img[y + 30 : y + h - 4, x + 4 : x + w - 180]
@@ -120,8 +109,7 @@ class TestDashboardAndReport(unittest.TestCase):
 
     def test_landed_card_replaces_the_camera_image(self):
         dash = Dashboard((1600, 900))
-        ui = {"layer": "elevation", "stat": "mean", "show_gt": False, "active_drone": 0, "detector_on": True}
-        ui["link"] = {"connected": True}
+        ui = dashboard_ui()
         x, y, w, h = dash.r_cam
         mx, my, mw, mh = dash.r_map
         d = self.state.drones[0]
@@ -144,6 +132,16 @@ class TestDashboardAndReport(unittest.TestCase):
 
         self.assertGreater(waypoint_pixels(live), 20)
         self.assertEqual(waypoint_pixels(landed), 0)
+
+    def test_a_missing_key_is_an_error(self):
+        """A default hid one once: the window said "detector off" while the detector was running."""
+        dash = Dashboard((640, 480))
+        for part in ("link", "detector"):
+            for key in dashboard_ui()[part].keys() - {"bytes"}:  # shown only after the END
+                ui = dashboard_ui()
+                del ui[part][key]
+                with self.subTest(part=part, key=key), self.assertRaises(KeyError):
+                    dash.render(self.state, ui)
 
     def test_link_cell_shows_the_data_received_once_the_mission_has_ended(self):
         link = {"connected": False, "msg_rate": 0.0, "byte_rate": 0.0, "bytes": 8.1e9, "dropped": 0}

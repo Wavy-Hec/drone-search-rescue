@@ -83,7 +83,7 @@ class Dashboard:
             self._landed_card(img, state, drone)
         else:
             self._camera(img, drone, ui["detector_on"])
-        self._objects(img, state, ui.get("detector", {}).get("name", "detector off"))
+        self._objects(img, state, ui["detector"]["name"])
         self._map(img, state, ui)
         self._hud(img, state, drone, ui)
         return img
@@ -98,10 +98,10 @@ class Dashboard:
         name = (state.mission or {}).get("name", "no mission")
         x = put(img, f"mission  {name}", max(x, 140), y, 15, PAL["fg"], "medium", anchor="lm")[2] + 18
 
-        link = ui.get("link", {})
+        link = ui["link"]
         if state.ended:
             status, color = f"MISSION END ({state.end_reason or 'end'})", PAL["blue"]
-        elif link.get("connected"):
+        elif link["connected"]:
             status, color = "LINK LIVE", PAL["green"]
         elif state.has_data:
             status, color = "LINK LOST", PAL["red"]
@@ -111,13 +111,13 @@ class Dashboard:
         cv2.rectangle(img, (x, 11), (x + w + 26, 33), color, -1)
         cv2.circle(img, (x + 11, y), 4, PAL["bg"], -1, cv2.LINE_AA)
         put(img, status, x + 20, y, 13, PAL["bg"], "bold", anchor="lm")
-        put(img, link.get("label", ""), x + w + 40, y, 12, PAL["dim"], "mono", anchor="lm")
+        put(img, link["label"], x + w + 40, y, 12, PAL["dim"], "mono", anchor="lm")
 
         x = self.W - 16
         x = put(img, time.strftime("%H:%M:%S"), x, y, 15, PAL["fg"], "mono", anchor="rm")[0] - 18
         keys = "m layer   e stat   g truth   c camera   s shot   q quit"
         x = put(img, keys, x, y, 12, PAL["dim"], anchor="rm")[0] - 18
-        if ui.get("recording"):
+        if ui["recording"]:
             minutes = fmt_time(ui["rec_seconds"])[:-2]
             x = put(img, f"REC {minutes}", x, y, 13, PAL["red"], "bold", anchor="rm")[0]
             if int(time.time() * 2) % 2 == 0:  # blinks
@@ -285,7 +285,7 @@ class Dashboard:
 
     def _hud(self, img: np.ndarray, state: GCSState, drone: DroneState | None, ui: dict) -> None:
         x, y, w, h = self.r_hud
-        link = ui.get("link", {})
+        link = ui["link"]
         scanned, photographed = state.coverage()
         confirmed = state.tracker.confirmed()
         n_people = sum(ob.cls == "person" for ob in confirmed)
@@ -294,14 +294,14 @@ class Dashboard:
             ("COVERAGE", f"{100 * scanned:5.1f} %", f"photo {100 * photographed:.1f} %"),
             ("PEOPLE FOUND", f"{n_people}", f"{len(confirmed)} objects  {state.tracker.n_detections} dets"),
             self._link_cell(link, state.ended),
-            self._detector_cell(ui.get("detector", {})),
+            self._detector_cell(ui["detector"]),
         ]
         colors = {}
         if scanned > 0.95:
             colors["COVERAGE"] = PAL["green"]
         if n_people:
             colors["PEOPLE FOUND"] = class_color("person")
-        if not link.get("connected"):
+        if not link["connected"]:
             colors["LINK"] = PAL["red"] if state.has_data and not state.ended else PAL["dim"]
         for i, (label, value, detail) in enumerate(cells):
             left = int(x + i * (w / len(cells)))
@@ -334,8 +334,8 @@ class Dashboard:
 
     @staticmethod
     def _detector_cell(detector: dict) -> tuple[str, str, str]:
-        kind = detector.get("kind", "")
-        if not detector.get("on"):
+        kind = detector["kind"]
+        if not detector["on"]:
             return "DETECTOR", "off", ""
         if kind == "gt":
             return "DETECTOR", "truth", "boxes from the sim"
@@ -344,10 +344,10 @@ class Dashboard:
     @staticmethod
     def _link_cell(link: dict, ended: bool) -> tuple[str, str, str]:
         """The message rate. After the END, when the rate only falls to 0, the amount of data received."""
-        dropped = f"drop {link.get('dropped', 0)}"
+        dropped = f"drop {link['dropped']}"
         if ended:
-            return "LINK", f"{link.get('bytes', 0) / 1e9:.1f} GB", f"received  {dropped}"
-        return "LINK", f"{link.get('msg_rate', 0):4.0f} Hz", f"{link.get('byte_rate', 0) / 1e6:.1f} MB/s  {dropped}"
+            return "LINK", f"{link['bytes'] / 1e9:.1f} GB", f"received  {dropped}"
+        return "LINK", f"{link['msg_rate']:4.0f} Hz", f"{link['byte_rate'] / 1e6:.1f} MB/s  {dropped}"
 
 
 def render_report_map(state: GCSState, layer: str, size: int = 1200, stat: str = "mean", title: str = "") -> np.ndarray:

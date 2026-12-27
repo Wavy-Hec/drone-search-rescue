@@ -20,7 +20,7 @@ from drone_gcs.report import write_report
 from drone_gcs.state import CameraFrame, GCSConfig, GCSState
 from drone_gcs.tracking import ObjectTracker
 
-from ._util import ROOT, rmtree, short_tmpdir
+from ._util import ROOT, dashboard_ui, rmtree, short_tmpdir
 
 # Looking straight down from 10 m, one metre on the ground is 10 px. Right in the image is world -y, down is world -x.
 W, H = 320, 240
@@ -382,10 +382,9 @@ class TestReportAndDashboard(unittest.TestCase):
 
     def object_list(self, dash):
         """(id, text colour) of the rows of the dashboard's object list."""
-        ui = {"layer": "elevation", "stat": "mean", "active_drone": 0, "detector_on": True, "show_gt": False}
         id_column = dash.r_obj[0] + 10
         with mock.patch.object(dash.text, "put", wraps=dash.text.put) as put:
-            dash.render(self.state, ui)
+            dash.render(self.state, dashboard_ui())
         drawn = [c.args for c in put.call_args_list]  # (image, text, x, y, size, colour, ...)
         return [(a[1], a[5]) for a in drawn if a[2] == id_column and a[1].isdigit()]
 
