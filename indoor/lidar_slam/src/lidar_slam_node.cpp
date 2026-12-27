@@ -61,25 +61,34 @@ LidarSlamNode::LidarSlamNode(const rclcpp::NodeOptions& options) : rclcpp::Node(
   const auto text = [&](const char* name, const char* value) {
     return declare_parameter<std::string>(name, value, fixed);
   };
-  const auto number = [&](const char* name, double value) { return declare_parameter<double>(name, value, fixed); };
+  const auto positive = [&](const char* name, double value) {
+    value = declare_parameter<double>(name, value, fixed);
+    if (!(value > 0.0)) throw std::invalid_argument(std::string(name) + " must be positive");
+    return value;
+  };
+  const auto not_negative = [&](const char* name, double value) {
+    value = declare_parameter<double>(name, value, fixed);
+    if (!(value >= 0.0)) throw std::invalid_argument(std::string(name) + " must not be negative");
+    return value;
+  };
 
   map_frame_ = text("map_frame", "map");
   odom_frame_ = text("odom_frame", "odom");
   base_frame_ = text("base_frame", "base_link");
-  max_range_ = number("max_range", 12.0);  // [m]
+  max_range_ = positive("max_range", 12.0);  // [m]
   // The correction is dated this far ahead [s]. That has to be longer than the time between two scans, or whoever asks
   // for the pose "now" finds none.
-  transform_tolerance_ = rclcpp::Duration::from_seconds(number("transform_tolerance", 0.3));
-  const double map_period = number("map_period", 1.0);  // [s]
-  if (!(map_period > 0.0)) throw std::invalid_argument("map_period must be positive");
+  transform_tolerance_ = rclcpp::Duration::from_seconds(not_negative("transform_tolerance", 0.3));
+  const double map_period = positive("map_period", 1.0);  // [s]
 
-  config_.resolution = number("resolution", config_.resolution);
-  config_.map_size = number("map_size", config_.map_size);
-  config_.keyframe_distance = number("keyframe_distance", config_.keyframe_distance);
-  config_.keyframe_yaw = number("keyframe_yaw", config_.keyframe_yaw);
-  config_.odometry_error = number("odometry_error", config_.odometry_error);
-  config_.odometry_error_yaw = number("odometry_error_yaw", config_.odometry_error_yaw);
-  config_.matcher.min_overlap = number("min_overlap", config_.matcher.min_overlap);
+  config_.resolution = positive("resolution", config_.resolution);
+  config_.map_size = positive("map_size", config_.map_size);
+  config_.keyframe_distance = not_negative("keyframe_distance", config_.keyframe_distance);
+  config_.keyframe_yaw = not_negative("keyframe_yaw", config_.keyframe_yaw);
+  config_.odometry_error = not_negative("odometry_error", config_.odometry_error);
+  config_.odometry_error_yaw = not_negative("odometry_error_yaw", config_.odometry_error_yaw);
+  config_.matcher.min_overlap = not_negative("min_overlap", config_.matcher.min_overlap);
+  if (config_.matcher.min_overlap > 1.0) throw std::invalid_argument("min_overlap must be at most 1");
   config_.reach = std::max(config_.reach, max_range_ + 1.0);  // all that the laser sees, wherever it sits on the robot
   slam_ = std::make_unique<TurningLaserSlam>(config_);
 

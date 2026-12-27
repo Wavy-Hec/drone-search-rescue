@@ -478,8 +478,17 @@ TEST_F(LidarSlamNodeTest, StartsANewMapWhenTheRecordingStartsAgain) {
 }
 
 TEST_F(LidarSlamNodeTest, RefusesParametersThatMakeNoSense) {
-  for (const char* name : {"resolution", "map_size", "map_period"}) {
-    EXPECT_THROW(LidarSlamNode(rclcpp::NodeOptions().append_parameter_override(name, 0.0)), std::invalid_argument)
-        << name;
+  const auto start_with = [](const char* name, double value) {
+    LidarSlamNode(rclcpp::NodeOptions().append_parameter_override(name, value));
+  };
+  for (const char* name : {"resolution", "map_size", "map_period", "max_range"}) {
+    EXPECT_THROW(start_with(name, 0.0), std::invalid_argument) << name;
   }
+  for (const char* name : {"transform_tolerance", "keyframe_distance", "keyframe_yaw", "odometry_error",
+                           "odometry_error_yaw", "min_overlap"}) {
+    EXPECT_NO_THROW(start_with(name, 0.0)) << name;
+    EXPECT_THROW(start_with(name, -0.1), std::invalid_argument) << name;
+  }
+  EXPECT_NO_THROW(start_with("min_overlap", 1.0));
+  EXPECT_THROW(start_with("min_overlap", 1.1), std::invalid_argument);
 }

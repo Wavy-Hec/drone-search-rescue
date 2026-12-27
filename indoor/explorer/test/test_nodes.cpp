@@ -224,6 +224,14 @@ TEST_F(NodesTest, TheExplorerRefusesARobotThatCannotMove) {
     EXPECT_THROW(ExplorerNode(rclcpp::NodeOptions().append_parameter_override(name, 0.0)), std::invalid_argument)
         << name;
   }
+  EXPECT_THROW(ExplorerNode(rclcpp::NodeOptions().append_parameter_override("sideways", -0.1)), std::invalid_argument);
+  // it keeps away from everything, so it does not fit where there is hardly more room than its sides need
+  const auto start_with = [](double side, double narrow) {
+    ExplorerNode(
+        rclcpp::NodeOptions().append_parameter_override("side", side).append_parameter_override("narrow", narrow));
+  };
+  EXPECT_NO_THROW(start_with(0.36, 0.42));
+  EXPECT_THROW(start_with(0.36, 0.41), std::invalid_argument);
 }
 
 TEST_F(NodesTest, ARobotWithTheSlamExploresABuilding) {

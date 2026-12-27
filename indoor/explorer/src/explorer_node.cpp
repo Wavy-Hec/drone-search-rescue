@@ -35,10 +35,14 @@ ExplorerNode::ExplorerNode(const rclcpp::NodeOptions& options) : rclcpp::Node("e
   robot.front = positive("front", robot.front);                                   // [m]
   robot.side = positive("side", robot.side);                                      // [m]
   robot.sideways = declare_parameter<double>("sideways", robot.sideways, fixed);  // [m/s], 0 for one on wheels
+  if (!(robot.sideways >= 0.0)) throw std::invalid_argument("sideways must not be negative");
   follower_ = Follower(robot);
   ExplorerConfig config;
-  config.narrow = positive("narrow", config.narrow);  // [m]
-  config.room = positive("room", config.room);        // [m]
+  config.narrow = positive("narrow", config.narrow);   // [m]
+  config.room = positive("room", config.room);         // [m]
+  if (!(config.narrow >= robot.side + 0.06 - 1e-9)) {  // see ExplorerConfig
+    throw std::invalid_argument("narrow must be at least 0.06 m more than side");
+  }
   explorer_ = std::make_unique<Explorer>(config);
 
   const auto latched = rclcpp::QoS(1).reliable().transient_local();
