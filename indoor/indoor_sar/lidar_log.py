@@ -92,9 +92,10 @@ class DriveLog:
         else:
             before, last = self._last
             dt = round(t - before, 6)
-            c, s = math.cos(last[2]), math.sin(last[2])
-            vx, vy = (pose[:2] - last[:2]) / dt
             turn = wrap_angle(pose[2] - last[2]) / dt
+            middle = last[2] + 0.5 * turn * dt  # the heading that integrate_pose() goes along
+            c, s = math.cos(middle), math.sin(middle)
+            vx, vy = (pose[:2] - last[:2]) / dt
             self.speed = np.array(self.odometer.measure(c * vx + s * vy, -s * vx + c * vy, turn))
             self.odometry = integrate_pose(self.odometry, *self.speed, dt)
         self._last = (t, pose)

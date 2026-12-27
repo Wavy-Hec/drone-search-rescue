@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import make_lidar_log as maker
+from drone_lab.teaming.localization import integrate_pose
 from evaluate_trajectory import errors, read_log, read_tum
 from indoor_sar.lidar_log import DriveLog
 from indoor_sar.people import Shot, Sighting
@@ -82,7 +83,8 @@ def test_the_log_holds_what_the_robot_measured(tmp_path):
             walls = [to_the_wall(*sensor, pose[2] + head[0] + k * head[1]) for k in range(360)]
             assert np.abs(ranges - walls).max() < 0.05
             assert np.std(ranges - walls) == pytest.approx(0.01, rel=0.2)  # the noise asked for
-    assert off["none"] < 0.03 < off["some"]
+    assert off["none"] < 1e-5  # what is left is rounding
+    assert off["some"] > 0.03
 
     tum = read_tum(tmp_path / "some.truth.tum")
     np.testing.assert_allclose(tum[:, 1:3], truth[:, :2], atol=1e-6)
@@ -135,6 +137,15 @@ def test_a_reader_gets_what_the_robot_measured_and_nothing_else(tmp_path):
     assert reader.getvalue() == (tmp_path / "drive.log").read_text()
     odometry = np.array([line.split()[1:4] for line in reader.getvalue().splitlines()[1:]], dtype=float)
     assert 0.005 < np.abs(odometry[-1] - pose).max() < 0.3  # not the true pose
+
+
+def test_a_robot_on_a_curve_measures_no_motion_to_the_side(tmp_path):
+    pose = np.zeros(3)
+    with DriveLog(tmp_path / "curve", rays=4, drift=0.0) as log:
+        for i in range(10):
+            log.add(0.1 * i, pose, np.full(4, 2.0))
+            pose = integrate_pose(pose, 0.5, 0.0, 1.0, 0.1)
+    assert log.speed == pytest.approx([0.5, 0.0, 1.0])
 
 
 def test_a_log_is_read_back_without_what_the_camera_has_seen(tmp_path):

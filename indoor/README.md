@@ -310,14 +310,14 @@ Both on the 12 walks of section 2, over ROS topics:
 
 The averages are root mean squares over a walk. I tuned `lidar_slam`, also with these floors in view, and `slam_toolbox`
 not at all. The simulated laser is a good one (1.5 cm noise). With the noise of a cheap one (1 cm plus 1 % of the
-distance) `lidar_slam` was 11 cm off, on 12 drives recorded with [`make_lidar_log.py`](scripts/make_lidar_log.py).
+distance) `lidar_slam` was 12 cm off, on 12 drives recorded with [`make_lidar_log.py`](scripts/make_lidar_log.py).
 
 The laser of these walks measures all rays at once. A real one needs about 0.1 s for a turn. On the 12 recorded drives
-with such a laser (`make_lidar_log.py --turning`), `lidar_slam` was 3.8 cm off, and 18 cm without step 1. With a laser
+with such a laser (`make_lidar_log.py --turning`), `lidar_slam` was 3.7 cm off, and 17 cm without step 1. With a laser
 that measures all rays at once it was 3.4 cm.
 
 Some drivers list the rays the wrong way round and do not say so; `rplidar_ros` does. With such a laser
-(`--turning backwards`) step 1 would do harm: 1 m instead of 18 cm. So at first two SLAMs run side by side, one for
+(`--turning backwards`) step 1 would do harm: 1.4 m instead of 18 cm. So at first two SLAMs run side by side, one for
 each order, until the robot turns and the scans of one of them do not fit its map
 ([`turning_laser_slam.cpp`](lidar_slam/src/turning_laser_slam.cpp)). That gives 4 cm here, too.
 
@@ -342,7 +342,7 @@ python indoor/scripts/draw_map.py logs/floor_200.log logs/slam.tum logs/slam.pgm
     --truth logs/floor_200.truth.tum --floor 200 --out logs/slam.png
 ```
 
-On this drive the SLAM is about 3 cm off on average. The table above is about the walks of the four-legged robot.
+On this drive the SLAM is about 4 cm off on average. The table above is about the walks of the four-legged robot.
 
 In ROS 2, after the `colcon build` of section 1,
 `ros2 launch lidar_slam demo.launch.py log:=$PWD/logs/floor_200.log rate:=3.0 rviz:=true` plays the drive. To compare
