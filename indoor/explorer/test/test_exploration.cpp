@@ -14,7 +14,7 @@ using namespace explorer;
 using explorer::testing::building;
 
 TEST(Exploration, TheRobotSeesTheWholeBuildingAndComesBack) {
-  const Pose start{1.5, 1.5, 0.0};
+  const Pose start{1.5, 1.5, 0.7};  // it does not know how it stands to the walls: its map is turned
   std::size_t plans = 0, frontiers = 0;
   std::vector<std::pair<double, Pose>> steered_by;
   const Exploration result = explore(building(), start, 3, 900.0, {}, [&](const Moment& moment) {
@@ -23,6 +23,8 @@ TEST(Exploration, TheRobotSeesTheWholeBuildingAndComesBack) {
     steered_by.push_back({moment.time, moment.robot});
     EXPECT_LT((moment.plan.way.empty() ? Point(moment.robot.x, moment.robot.y) : moment.plan.way.front()).norm(), 20.0);
     for (const Point& hit : moment.hits) EXPECT_LT((hit - Point(moment.robot.x, moment.robot.y)).norm(), 8.2);
+    ASSERT_FALSE(moment.way.empty());
+    EXPECT_LT(std::hypot(moment.way.back().x - moment.robot.x, moment.way.back().y - moment.robot.y), 0.1);
   });
   EXPECT_TRUE(result.finished);
   EXPECT_GT(result.explored, 0.99);
@@ -42,7 +44,7 @@ TEST(Exploration, TheRobotSeesTheWholeBuildingAndComesBack) {
   for (const auto& [time, robot] : steered_by) {
     const auto after = static_cast<std::size_t>(std::lround(time / 0.1)) + 1;
     if (after == result.really.size()) continue;
-    EXPECT_NEAR(lidar_slam::wrap_angle(robot.yaw - result.really[after].yaw), 0.0, 0.03) << "at " << time << " s";
+    EXPECT_NEAR(lidar_slam::wrap_angle(start.yaw + robot.yaw - result.really[after].yaw), 0.0, 0.03) << time << " s";
   }
 }
 

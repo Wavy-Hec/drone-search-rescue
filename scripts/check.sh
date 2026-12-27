@@ -3,14 +3,14 @@
 #
 #   python -m pip install -r .github/requirements-ci.txt   # Python 3.12
 #   scripts/check.sh                                       # everything
-#   scripts/check.sh lint gcs                              # or some: lint sim gcs quadruped indoor lidar_slam explorer
+#   scripts/check.sh lint gcs                              # or some: lint sim gcs quadruped lidar_slam explorer indoor
 #
 # Tests that need PyTorch, Isaac Lab or Ultralytics are skipped where these are not installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1 CUDA_VISIBLE_DEVICES=
 PYTHON=${PYTHON:-python}
-STEPS=(lint sim gcs quadruped indoor lidar_slam explorer)
+STEPS=(lint sim gcs quadruped lidar_slam explorer indoor)  # the tests of `indoor` use the programs of the two before
 
 run_pytest() { (cd "$1" && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests); }
 

@@ -75,8 +75,8 @@ Visualization Manager:
       Class: rviz_default_plugins/TopDownOrtho
       Name: Current View
       Scale: 32
-      X: 12
-      Y: 8
+      X: 10.75
+      Y: 6.75
 Window Geometry:
   Width: 1300
   Height: 800

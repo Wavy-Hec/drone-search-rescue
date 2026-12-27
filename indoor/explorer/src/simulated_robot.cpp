@@ -66,7 +66,7 @@ Floor read_floor(const std::string& path, double resolution) {
 }
 
 SimulatedRobot::SimulatedRobot(Floor floor, const Pose& start, unsigned seed, const SimulationConfig& config)
-    : floor_(std::move(floor)), config_(config), random_(seed), pose_(start), odometry_(start) {
+    : floor_(std::move(floor)), config_(config), random_(seed), pose_(start) {
   speed_scale_ = 1.0 + config_.speed_error * normal_(random_);
   turn_bias_ = config_.turn_error * normal_(random_);
 }

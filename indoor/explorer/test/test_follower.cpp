@@ -53,7 +53,8 @@ struct Drive {
       const Command command = follower.steer(way, robot, hits());
       now.forward += 0.3 * (command.forward - now.forward);
       now.turn += 0.3 * (command.turn - now.turn);
-      robot = robot * Pose{0.1 * now.forward, 0.0, 0.1 * now.turn};
+      now.left += 0.3 * (command.left - now.left);
+      robot = robot * Pose{0.1 * now.forward, 0.1 * now.left, 0.1 * now.turn};
       double nearest = 1e9;
       for (const Point& p : way) nearest = std::min(nearest, (p - Point(robot.x, robot.y)).norm());
       beside = std::max(beside, nearest);
@@ -139,14 +140,63 @@ TEST(Follower, TurnsRoundInADoorway) {
   }
 }
 
-TEST(Follower, MakesDoWithLessRoomWhenItIsWedgedIn) {
-  // Its way leads back to the left. Something is right behind it, and a corner of its body will pass 3 cm beside
-  // something else when it turns.
-  const Command command = first_command(along({{0, 0}, {-0.3, 0.8}}), {}, {{0.0, 0.531}, {-0.531, 0.0}});
-  EXPECT_EQ(command.forward, 0.0);
-  EXPECT_GT(command.turn, 0.5);
-  EXPECT_EQ(first_command(along({{0, 0}, {-0.3, 0.8}}), {}, {{0.0, 0.51}, {-0.531, 0.0}}).turn,
-            0.0);  // 1 cm is too little
+TEST(Follower, GetsOutWhenItIsTooCloseForAnything) {
+  // A walking robot sways. It has come through a door, and now a corner of the frame is a centimetre inside its
+  // outline. Its way leads back through the door.
+  Body config;
+  config.front = 0.49;
+  config.side = 0.33;
+  std::vector<Point> walls;
+  for (const double side : {-1.0, 1.0}) {
+    const std::vector<Point> frame = {{0, side * 2.5}, {0, side * 0.6}, {0.2, side * 0.6}, {0.2, side * 2.5}};
+    for (const Point& p : along(frame, 0.02)) walls.push_back(p);
+  }
+  for (const double yaw : {0.7, 0.9, 1.1, -0.9}) {
+    // so far along its own direction that the lower corner of the frame is where we want it
+    const Point corner(0.2, yaw > 0.0 ? -0.6 : 0.6), inside(-0.3, yaw > 0.0 ? -0.32 : 0.32);
+    const Point turned = Pose{0.0, 0.0, yaw} * inside;
+    Drive drive{along({{corner.x() - turned.x(), corner.y() - turned.y()}, {-0.8, 0}, {-0.8, 2}}),
+                walls,
+                {corner.x() - turned.x(), corner.y() - turned.y(), yaw},
+                0.015};
+    drive.follower = Follower(config);
+    EXPECT_LT(drive.seconds_to_the_end(), 50.0) << "yaw " << yaw;
+  }
+}
+
+TEST(Follower, GetsAwayFromAWallBesideIt) {
+  // Whatever way it turns, its front or its rear swings towards the wall. The way leads off to the other side.
+  const auto seconds = [](const Body& config, double gap) {
+    const double wall = config.side + gap;
+    Drive drive{along({{0, 0}, {0, -2}}), along({{-3, wall}, {3, wall}}, 0.02), {}, 0.015};
+    drive.follower = Follower(config);
+    const double time = drive.seconds_to_the_end();
+    EXPECT_FALSE(drive.touched) << gap;
+    return time;
+  };
+  Body legs;
+  legs.front = 0.54;
+  legs.side = 0.36;
+  legs.sideways = 0.2;
+  for (const double gap : {0.02, 0.05, 0.08, 0.12}) EXPECT_LT(seconds(legs, gap), 25.0) << gap;
+  for (const double gap : {0.08, 0.10, 0.12}) EXPECT_LT(seconds({}, gap), 45.0) << gap;  // on wheels
+}
+
+TEST(Follower, StepsAsideWhenItCanGoNeitherOnNorBack) {
+  // Its nose is at a wall, and behind it lies some rubble, a little to the right. The way leads back past the rubble.
+  Body config;
+  config.front = 0.54;
+  config.side = 0.36;
+  config.sideways = 0.2;
+  std::vector<Point> walls = along({{0.6, -3}, {0.6, 3}}, 0.02);
+  for (const Point& p : along({{-1.4, 0.0}, {-0.6, 0.0}, {-0.6, -0.8}}, 0.02)) walls.push_back(p);
+  for (const double side : {1.0, -1.0}) {
+    Drive drive{along({{0, 0}, {0, 0.6 * side}, {-2.5, 0.6 * side}}), walls, {}, 0.015};
+    for (Point& p : drive.walls) p.y() *= side;
+    drive.follower = Follower(config);
+    EXPECT_LT(drive.seconds_to_the_end(), 25.0) << side;
+    EXPECT_FALSE(drive.touched);
+  }
 }
 
 TEST(Follower, BacksOffWhenItsNoseIsAtAWallAndTheWayLeadsAside) {

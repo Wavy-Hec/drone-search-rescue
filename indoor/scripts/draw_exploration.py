@@ -4,6 +4,8 @@
     mkdir -p logs/film && indoor/explorer/build/explore_floor logs/floor_202.pgm --seed 202 --film logs/film
     python indoor/scripts/draw_exploration.py logs/floor_202.pgm logs/film --out logs/explore.mkv      # or .png
 
+``isaac_explore.py`` writes such a folder, too.
+
 White is what the robot has seen, with the walls in black. Grey is what it does not know yet, and the walls there are
 only drawn for us. Green are the places where its map ends, and the way it wants to go. Needs OpenCV, the film ffmpeg.
 """
@@ -12,13 +14,17 @@ from __future__ import annotations
 
 import argparse
 import subprocess
+import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from draw_map import CELL, read_map
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from draw_map import read_map
 from draw_movie import with_title
+from indoor_sar.pilot import MAP_CELL, read_moment, start_of, to_floor
 
 FPS = 12
 SCALE, EDGE = 40, 0.4  # [px/m], and what to show around the floor [m]
@@ -29,36 +35,31 @@ WAY, ROBOT, BEAM, PLAN = (48, 114, 244), (224, 125, 37), (250, 226, 200), (90, 1
 SHIFT = 4  # OpenCV draws on whole pixels; with the last 4 bits as fraction lines get smooth
 
 
-def read_moment(path: Path) -> dict[str, list[np.ndarray]]:
-    """The lines of a text file of ``explore_floor --film``: points ``(N, 2)`` [m], by what they are."""
-    out: dict[str, list[np.ndarray]] = {}
-    for line in path.read_text().splitlines():
-        what, *numbers = line.split()
-        out.setdefault(what, []).append(np.array(numbers, dtype=float).reshape(-1, 2))
-    return out
-
-
 def draw(floor: np.ndarray, path: Path) -> np.ndarray:
-    """One moment. ``floor`` is the image of the real floor, ``path`` the text file."""
-    moment = read_moment(path)
+    """One moment. ``floor`` is the image of the real floor, ``path`` one of the two files of the moment."""
+    known, moment = read_moment(path)
+    start = start_of(path.parent)
     top = floor.shape[0] * PIXEL + EDGE
 
+    def place(points: np.ndarray) -> np.ndarray:
+        """Where points are in the image that the robot sees from its start [px]."""
+        x, y = np.moveaxis(to_floor(start, points), -1, 0)
+        return np.stack([x + EDGE, top - y], axis=-1) * SCALE
+
     def pixels(points: np.ndarray) -> np.ndarray:
-        x, y = points[..., 0] + EDGE, top - points[..., 1]
-        return np.round(np.stack([x, y], axis=-1) * SCALE * 2**SHIFT).astype(np.int32)
+        return np.round(place(points) * 2**SHIFT).astype(np.int32)
 
     edge = round(EDGE * SCALE)
     plan = cv2.resize(floor, None, fx=PIXEL * SCALE, fy=PIXEL * SCALE, interpolation=cv2.INTER_NEAREST)
     image = np.full((plan.shape[0] + 2 * edge, plan.shape[1] + 2 * edge, 3), UNKNOWN, np.uint8)
     image[edge:-edge, edge:-edge][plan < 128] = HIDDEN_WALL
 
-    known = read_map(path.with_suffix(".pgm"))
-    known = cv2.resize(known, None, fx=CELL * SCALE, fy=CELL * SCALE, interpolation=cv2.INTER_NEAREST)
-    corner = moment["corner"][0][0]
-    x, y = round((corner[0] + EDGE) * SCALE), round((top - corner[1]) * SCALE) - known.shape[0]
-    canvas = np.full((image.shape[0] + 400, image.shape[1] + 400), 205, np.uint8)  # the map may reach beyond the image
-    canvas[y + 200 : y + 200 + known.shape[0], x + 200 : x + 200 + known.shape[1]] = known
-    known = canvas[200:-200, 200:-200]
+    # The robot does not know how it stood to the walls, so its map is turned. Three corners say how it lies here.
+    (rows, columns), corner = known.shape, moment["corner"][0][0]
+    corners = np.array([[0, 0], [columns, 0], [0, rows]])  # the first row is at the top
+    there = place(corner + MAP_CELL * (np.array([0, rows]) + corners * [1, -1]))
+    turn = cv2.getAffineTransform(np.float32(corners - 0.5), np.float32(there - 0.5))
+    known = cv2.warpAffine(known, turn, image.shape[1::-1], flags=cv2.INTER_NEAREST, borderValue=205)
     image[known > 250] = FREE
 
     here, ahead = moment["robot"][0]

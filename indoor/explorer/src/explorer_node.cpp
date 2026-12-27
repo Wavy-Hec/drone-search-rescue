@@ -29,11 +29,12 @@ ExplorerNode::ExplorerNode(const rclcpp::NodeOptions& options) : rclcpp::Node("e
   map_frame_ = text("map_frame", "map");
   base_frame_ = text("base_frame", "base_link");
   // the robot: how fast it may be, and how far it reaches from its middle
-  FollowerConfig robot;
-  robot.speed = positive("speed", robot.speed);              // [m/s]
-  robot.turn_rate = positive("turn_rate", robot.turn_rate);  // [rad/s]
-  robot.front = positive("front", robot.front);              // [m]
-  robot.side = positive("side", robot.side);                 // [m]
+  Body robot;
+  robot.speed = positive("speed", robot.speed);                                   // [m/s]
+  robot.turn_rate = positive("turn_rate", robot.turn_rate);                       // [rad/s]
+  robot.front = positive("front", robot.front);                                   // [m]
+  robot.side = positive("side", robot.side);                                      // [m]
+  robot.sideways = declare_parameter<double>("sideways", robot.sideways, fixed);  // [m/s], 0 for one on wheels
   follower_ = Follower(robot);
   ExplorerConfig config;
   config.narrow = positive("narrow", config.narrow);  // [m]
@@ -120,6 +121,7 @@ void ExplorerNode::steer(const sensor_msgs::msg::LaserScan& scan) {
   if (robot) {
     const Command command = follower_.steer(way_, *robot, hits);
     message.linear.x = command.forward;
+    message.linear.y = command.left;
     message.angular.z = command.turn;
   }
   commands_->publish(message);

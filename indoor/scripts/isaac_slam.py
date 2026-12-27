@@ -44,6 +44,7 @@ from isaaclab_tasks.utils import parse_env_cfg
 import quadruped_lab.tasks  # noqa: F401 (registers the tasks)
 from drone_lab.tasks.rescue.rescue_env_cfg import apply_rescue_task
 from indoor_sar.frontier import FrontierCfg
+from indoor_sar.isaac.film import Film, look_down
 from indoor_sar.isaac.scene import BUILDING_COLOUR, LASER_RANGE, RESOLUTION, building_terrain, laser, scan
 from indoor_sar.isaac.walking import flat_ground, mlp_policy
 from indoor_sar.lidar_log import DriveLog
@@ -78,12 +79,7 @@ def main() -> None:
     route.path_xy, route.cruise_speed, route.lookahead_m = ways[0].round(4).tolist(), SPEED, LOOKAHEAD
     cfg.seed = args.seed
     if args.record_video:
-        from isaaclab_visualizers.kit import KitVisualizerCfg
-
-        window = "kit" in (args.visualizer or [])
-        view = {"window_width": 1280, "window_height": 864, "eye": (0.0, -10.0, 21.0), "lookat": (0.0, -0.5, 0.0)}
-        cfg.sim.visualizer_cfgs = [KitVisualizerCfg(headless=not window, **view)]
-        args.enable_cameras, args.headless = True, not window
+        look_down(cfg, args)
 
     args.out.mkdir(parents=True, exist_ok=True)
     name = args.out / f"floor_{args.seed}"
@@ -151,23 +147,6 @@ def walk(env, policy, name: Path, corner: np.ndarray, ways: list[np.ndarray]) ->
                 problem = f"the robot is stuck after {walked:.1f} m"
                 break
     return problem, float(np.mean(leans))
-
-
-class Film:
-    """The Isaac Sim view as a video, in real time."""
-
-    def __init__(self, env, path: str):
-        from drone_lab.video import find_kit_visualizer, open_mp4_writer
-
-        self.sim, self.view = env.sim, find_kit_visualizer(env.sim)
-        self.writer = open_mp4_writer(path, 25)
-
-    def shoot(self) -> None:
-        from drone_lab.video import capture_frame
-
-        frame = capture_frame(self.sim, self.view) if self.view else None
-        if frame is not None and frame.any():
-            self.writer.append_data(frame)
 
 
 if __name__ == "__main__":

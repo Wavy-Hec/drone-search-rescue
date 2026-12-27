@@ -7,6 +7,7 @@ import sys
 import numpy as np
 import pytest
 
+from indoor_sar.pilot import from_start, to_floor
 from indoor_sar.standin import make_floor
 
 cv2 = pytest.importorskip("cv2")
@@ -28,20 +29,34 @@ def test_the_image_of_a_floor_shows_its_walls_with_the_top_first(tmp_path, monke
     np.testing.assert_array_equal(image[::-1] == 0, make_floor(3, (12.0, 8.0), resolution=0.1)[0])
 
 
-@pytest.fixture
-def film(tmp_path):
-    """A floor of 4 m x 3 m with a wall across at x = 3 m, and what a robot at (1, 1.5) knows: only x < 2.5 m."""
+@pytest.fixture(params=[(0.0, 0.0, 0.0), (1.0, 1.5, 0.0), (1.0, 1.5, 2.2)], ids=["corner", "start", "turned"])
+def film(request, tmp_path):
+    """A floor of 4 m x 3 m with a wall across at x = 3 m, and what a robot at (1, 1.5) knows: only x < 2.5 m.
+
+    It sees everything from its start, ``request.param``.
+    """
     floor = np.full((30, 40), 254)
     floor[[0, -1]] = floor[:, [0, -1]] = 0
     floor[:, 30] = 0
-    known = np.full((60, 50), 254)  # its cells are 5 cm
-    known[:, 0] = 0
-    lines = ["corner 0 0", "robot 1 1.5 2 1.5", "hits 0.1 0.1 2.4 0.1 2.4 2.8 0.1 2.8", "way 0.5 0.5 1 0.5 1 1.5"]
-    lines += ["plan 1 1.5 2.2 1.5", "frontier 2.45 1.2 2.45 1.5", "frontier 2.45 2.5"]
-    folder = tmp_path / "film"
+    start, folder = np.array(request.param), tmp_path / "film"
     folder.mkdir()
+    np.savetxt(folder / "start.pose", start)
+
+    corner = np.array([-5.0, -5.0])  # of its map, whose cells are 5 cm
+    y, x = np.mgrid[0:200, 0:200]
+    on_the_floor = to_floor(start, corner + 0.05 * (np.stack([x, y], axis=-1) + 0.5))
+    x, y = np.moveaxis(on_the_floor, -1, 0)
+    known = np.where((x > 0) & (x < 2.5) & (y > 0) & (y < 3), 254, 205)
+    known[(known == 254) & (x < 0.07)] = 0
+
+    things = ["robot 1 1.5 2 1.5", "hits 0.1 0.1 2.4 0.1 2.4 2.8 0.1 2.8", "way 0.5 0.5 1 0.5 1 1.5"]
+    things += ["plan 1 1.5 2.2 1.5", "frontier 2.45 1.2 2.45 1.5", "frontier 2.45 2.5"]
+    lines = ["corner -5 -5"]
+    for what, *numbers in map(str.split, things):
+        own = from_start(start, np.array(numbers, dtype=float).reshape(-1, 2))
+        lines.append(" ".join([what, *map(str, own.ravel())]))
     for second in range(0, 70, 10):
-        write_pgm(folder / f"{second:06d}.pgm", known)
+        write_pgm(folder / f"{second:06d}.pgm", known[::-1])
         (folder / f"{second:06d}.txt").write_text("\n".join(lines) + "\n")
     write_pgm(tmp_path / "floor.pgm", floor)
     return tmp_path

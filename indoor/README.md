@@ -1,24 +1,24 @@
 # Search inside a building
 
-The goal is a walking robot that searches a damaged building on its own and without a map: it draws one with a laser,
-finds its place on it, and decides where to look next. In a simple 2-D simulator all of this works together. Next comes
-the walking robot, and then people on the map.
+A walking robot searches a damaged building on its own and without a map: it draws one with a laser, finds its place on
+it, and decides where to look next. When nothing is left that it can get to, it walks back to the start. What is still
+missing are the people: the robot has to find them on its way and put them on the map.
 
 <p align="center">
-  <img src="../docs/media/explore.gif" width="900"
-       alt="A robot drives through a building from room to room. Its map grows with every door it passes, until all rooms are on it, and then it drives back to where it started">
+  <img src="../docs/media/explore_walking.gif" width="900"
+       alt="A four-legged robot walks from room to room through a building with rubble in it. Next to it its map grows with every door it passes, until all rooms are on it and it is back where it started">
 </p>
 
-A simulated robot in a building it has never seen. White is what it knows, orange the way it has driven. Green are the
-places where its map ends, and the way it wants to go next.
+The robot in a building it has never seen, simulated in Isaac Lab, 5 minutes in 25 seconds. Right: what it knows, in
+white. Orange is the way it has walked. Green are the places where its map ends, and the way it wants to go next.
 
 | Part | State |
 |---|---|
 | Where am I: [LiDAR SLAM](lidar_slam) in C++, with a ROS 2 node | works, also on [recordings of real robots](#3-the-slam-on-recordings-of-real-robots) |
-| Where to look next, and how to get there: [explorer](explorer) in C++, with ROS 2 nodes | works together with the SLAM, [in a 2-D simulator](#1-exploring-on-its-own) |
-| A building and a laser for the walking robot in Isaac Lab: [scene](indoor_sar/isaac/scene.py) | works on the physics engine of Isaac Sim; not tried in Isaac Sim itself yet |
+| Where to look next, and how to get there: [explorer](explorer) in C++, with ROS 2 nodes | works together with the SLAM |
+| Both on the walking robot in Isaac Lab: [`isaac_explore.py`](scripts/isaac_explore.py) | [works](#1-exploring-on-its-own) on the physics engine of Isaac Sim; not tried in Isaac Sim itself yet |
 | Through rooms and doors with the laser: [training task](indoor_sar/isaac/navigation.py) | ready to train |
-| All of it on the walking robot, and people on the map | next |
+| People on the map | next |
 
 ## Set-up
 
@@ -33,6 +33,51 @@ scripts/check.sh lidar_slam explorer     # builds and tests the C++ parts; they 
 
 ## 1. Exploring on its own
 
+### The walking robot
+
+```bash
+python indoor/scripts/isaac_explore.py --floors 202 --out runs/explore --video    # one robot, with a video from above
+python indoor/scripts/isaac_explore.py --floors 200-231 --out runs/explore        # 32 robots, each on a floor of its own
+```
+
+Ten times a second the C++ program [`pilot`](explorer/src/pilot_main.cpp) gets what the robot could measure itself: its
+laser and its odometry. It draws the map, finds the robot on it, plans, and says how fast to go. The walking policy of
+[`quadruped/`](../quadruped/README.md) turns that into steps. The robot starts in any direction and does not know which.
+
+I tested it once on 48 new floors of 24 m x 16 m, with the released walking policy. All 48 robots saw everything they
+could get to through passages of 1.1 m, and came back to the start. None fell, and none touched a wall with its trunk,
+hips or thighs. That took 3.2 minutes and 88 m on average, and the SLAM was 2 cm off. On 9 of the floors rubble closes
+doors, and there is hardly more than one room to see.
+
+A robot with legs does not do exactly as it is told, and that made three things harder than in the simple simulator
+below:
+
+- It ignores small speeds. Told to go back at 5 cm/s, it stands. So `SpeedControl` in [`pilot.py`](indoor_sar/pilot.py)
+  adds up how far the robot has fallen behind, and asks for more until it moves.
+- It sways, and in a doorway it can get so close to the frame that every movement seems to lead into it. Then it
+  [plans a way out](#how-it-decides-where-to-go), like somebody who parks a car.
+- Its legs reach farther than its trunk: while it walks it needs about 1.1 m x 0.7 m.
+
+Some things are simpler than on a real robot: the laser stays level although the body leans, it measures all rays at
+once, and the odometry is the true motion with [small errors](#2-the-slam-on-the-walking-robot). With the laser fixed to
+the body, and a policy that had been trained for a short time to [walk upright](../quadruped/README.md#walking-upright),
+31 of 32 robots came back and one fell, but only 21 saw everything: when the body leans, the laser hits the ground, and
+the SLAM takes that for a wall.
+
+The right half of the video above is made with the lines below. The left half is drawn from the recorded poses of the
+robot with three.js, not by Isaac Sim.
+
+```bash
+python indoor/scripts/draw_exploration.py indoor/explorer/floors/floor_202.pgm runs/explore/film_202 --out logs/walk.mkv
+```
+
+### In a simple 2-D simulator
+
+<p align="center">
+  <img src="../docs/media/explore.gif" width="900"
+       alt="A robot drives through a building from room to room. Its map grows with every door it passes, until all rooms are on it, and then it drives back to where it started">
+</p>
+
 ```bash
 mkdir -p logs/film
 indoor/explorer/build/explore_floor indoor/explorer/floors/floor_202.pgm --seed 202 --film logs/film
@@ -41,23 +86,21 @@ python indoor/scripts/draw_exploration.py indoor/explorer/floors/floor_202.pgm l
 
 The last line needs OpenCV, which the environment `vision` has.
 
-The simulated robot is about as large as the walking one, 0.9 m x 0.44 m. Its laser turns while it drives, its odometry
-drifts, and it takes 0.3 s until it drives as it is told. It knows only what laser and odometry say: it drives on the map
-of the SLAM, by the pose of the SLAM.
+The simulated robot is as long as the trunk of the walking one, 0.9 m, and 0.44 m wide. Its laser turns while it drives,
+its odometry drifts, and it takes 0.3 s until it drives as it is told. It knows only what laser and odometry say, seen
+from its start: it drives on the map of the SLAM, by the pose of the SLAM.
 
-I drew 100 new floors of 24 m x 16 m for a test. On 6 of them rubble blocks the door of the first room. On the other 94
-the robot saw everything it could get to through passages of 0.9 m, never touched a wall, and always came back to the
-start. That took 3.9 minutes and 110 m on average, and the SLAM was 3 cm off. This draws one of these floors:
+I drew 100 new floors for a test. On all of them the robot saw everything it could get to through passages of 0.9 m,
+never touched a wall, and came back to the start. That took 3.8 minutes and 107 m on average, and the SLAM was 3 cm off.
+On 16 of them rubble closes doors, and there is hardly more than one room to see. This draws one of these floors:
 
 ```bash
-python indoor/scripts/make_floor.py --seed 700 --out logs/floor_700.pgm
+python indoor/scripts/make_floor.py --seed 1100 --out logs/floor_1100.pgm
 ```
 
-What it cannot do:
-
-- Large halls. Where the laser, which sees 8 m far, reaches no wall, the map does not grow, and the SLAM has nothing to
-  hold on to. A hall of 20 m x 14 m worked, but of one of 24 m x 16 m it saw only 88 % in 15 minutes.
-- Get away from a wall that is less than 13 cm beside it: when it turns, its rear swings out. So do not start it there.
+What it cannot do are large halls. Where the laser, which sees 8 m far, reaches no wall, the map does not grow, and the
+SLAM has nothing to hold on to. A hall of 20 m x 14 m worked, but of one of 24 m x 16 m it saw only about 80 % in 15
+minutes.
 
 ROS 2 on Ubuntu 22.04 is `ros-humble-desktop` and `ros-dev-tools`
 ([how to install them](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)); Jazzy works too. In a
@@ -71,9 +114,10 @@ ros2 launch explorer demo.launch.py rviz:=true rate:=3.0
 ```
 
 There the simulated robot, the SLAM and the explorer are three nodes. `explorer.launch.py` starts only the last two, for
-another robot. It has to publish `scan`, with a laser that sees all round, and on tf its odometry and where the laser is,
-and to drive by `cmd_vel`. Its size and speed are arguments, for example `front:=0.3 side:=0.2 speed:=0.3`: a simulated
-robot like that managed 20 of 20 floors. For a wider one make `narrow` larger, too: about 0.15 m more than `side`.
+another robot. It has to publish `scan`, with a laser that sees all round, and on tf its odometry and where the laser
+is, and to drive by `cmd_vel`. Its size and speed are arguments, for example `front:=0.3 side:=0.2 speed:=0.3`: a
+simulated robot like that managed 20 of 20 floors. For a wider one make `narrow` larger, too: at least 0.06 m more than
+`side`. One with legs may also step sideways: `sideways:=0.2`.
 
 With another SLAM, start only `ros2 run explorer explorer_node`. I tried it with `slam_toolbox`.
 
@@ -208,9 +252,13 @@ With every scan it tries out about 40 commands in its head, and looks where each
 which its body would hit something are out, and of the others it takes the best: a small version of the dynamic window
 approach (Fox, Burgard and Thrun, 1997; [`follower.cpp`](explorer/src/follower.cpp)).
 
-When it has neither come nearer to its target nor seen anything new for 15 s, it gives something up: if there is a tight
-place just ahead, it closes that and looks for another way, else it leaves the target. When no frontier is left, it
-drives back to the start.
+In a tight place that is not enough: every single movement leads to a wall, or the robot goes to and fro. Then it
+searches for a whole way out, over places and directions, as one parks a car: A* with the outline of its body
+([`way_out.cpp`](explorer/src/way_out.cpp)). It follows that to its end.
+
+When it has neither come nearer to a target than before nor seen anything new for 15 s, it gives something up: if there
+is a tight place just ahead, it closes that and looks for another way, else it leaves the target. When no frontier is
+left, it goes back to the start.
 
 ## How the SLAM works
 
@@ -287,7 +335,7 @@ In any environment with Python 3.12, for example `vision`:
 sudo apt install cmake g++ libeigen3-dev libgtest-dev
 python -m pip install numpy scipy matplotlib pytest
 python indoor/scripts/make_lidar_log.py --seed 200 --out logs      # a drive in a simple 2-D simulator
-scripts/check.sh indoor lidar_slam                                 # the tests; also builds the SLAM
+scripts/check.sh lidar_slam explorer indoor                        # builds the C++ parts and runs the tests
 indoor/lidar_slam/build/run_log logs/floor_200.log --trajectory logs/slam.tum --map logs/slam.pgm
 python indoor/scripts/evaluate_trajectory.py logs/floor_200.truth.tum logs/slam.tum
 python indoor/scripts/draw_map.py logs/floor_200.log logs/slam.tum logs/slam.pgm \

@@ -26,11 +26,11 @@ GridMap corridor(double begin, double end, bool closed = false) {
 }
 
 /// Two rooms side by side, 4 m x 8 m each, with a door at y = 1.5 m and with `two` another one at y = 6.5 m. The right
-/// room is `open` to the right.
-GridMap rooms_with_doors(bool two, bool open) {
+/// room is `open` to the right. The doors are so many cells wide.
+GridMap rooms_with_doors(bool two, bool open, std::size_t width = 10) {
   std::vector<std::string> rows(82, std::string(82, '.') + '?');
   for (std::size_t y = 0; y < rows.size(); ++y) {  // from the top down
-    const bool door = (y > 60 && y <= 70) || (two && y > 10 && y <= 20);
+    const bool door = (y > 65 - width / 2 && y <= 65 + width / 2) || (two && y > 15 - width / 2 && y <= 15 + width / 2);
     rows[y].front() = '#';
     if (!door) rows[y][40] = '#';
     if (!open) rows[y][81] = '#';
@@ -40,6 +40,17 @@ GridMap rooms_with_doors(bool two, bool open) {
 }
 
 const Point kLowerDoor(4.05, 1.5), kUpperDoor(4.05, 6.5);
+
+/// Two rooms of 3 m x 17 m and 3 m x 3 m, one behind the other, with a gap of so many cells between them. Both are open
+/// at their outer ends.
+GridMap rooms_with_a_gap(std::size_t gap) {
+  std::vector<std::string> rows(32, '?' + std::string(200, '.') + '?');
+  for (std::size_t y = 0; y < rows.size(); ++y) {
+    if (y < 16 - gap / 2 || y >= 16 + gap / 2) rows[y][170] = '#';
+  }
+  rows.front() = rows.back() = std::string(202, '#');
+  return map_of(rows, 0.1);
+}
 
 bool leads_through(const std::vector<Point>& way, const Point& place) {
   return std::any_of(way.begin(), way.end(), [&](const Point& p) { return (p - place).norm() < 0.4; });
@@ -71,6 +82,15 @@ TEST(Explorer, KeepsItsTargetWhenAnotherOneIsOnlyALittleNearer) {
   EXPECT_LT(explorer.plan(corridor(4.2, 20), {12.4, 1.5, 0.0}, 1.0).way.back().x(), 5.0);
   Explorer another(config());
   EXPECT_GT(another.plan(corridor(4.2, 20), {12.4, 1.5, 0.0}, 1.0).way.back().x(), 19.0);
+}
+
+TEST(Explorer, KeepsItsTargetWhenTheGapToItLooksNarrowerFromCloseUp) {
+  Explorer explorer(config());
+  const Pose near{16.4, 1.6, 0.0};
+  EXPECT_GT(explorer.plan(rooms_with_a_gap(8), {15.6, 1.6, 0.0}, 0.0).way.back().x(), 19.0);
+  EXPECT_GT(explorer.plan(rooms_with_a_gap(6), near, 1.0).way.back().x(), 19.0);  // it may still get through
+  EXPECT_LT(explorer.plan(rooms_with_a_gap(4), near, 2.0).way.back().x(), 1.0);   // so narrow a gap is none
+  EXPECT_LT(explorer.plan(rooms_with_a_gap(6), near, 3.0).way.back().x(), 1.0);   // it has a new target now
 }
 
 TEST(Explorer, LeavesItForOneThatIsMuchNearer) {
@@ -124,6 +144,19 @@ TEST(Explorer, TakesAnotherWayWhenItDoesNotGetThroughADoor) {
   EXPECT_LT((plan.given_up.front() - kLowerDoor).norm(), 0.3);
 }
 
+TEST(Explorer, TakesAnotherWayForAWideRobotAlso) {
+  // Through this door a robot that is 0.7 m wide should fit. But for some reason it does not get on.
+  ExplorerConfig wide = config();
+  wide.narrow = 0.5;
+  Explorer explorer(wide);
+  const GridMap map = rooms_with_doors(true, true, 14);
+  const Pose robot{3.4, 1.5, 0.0};
+  EXPECT_TRUE(leads_through(explorer.plan(map, robot, 0.0).way, kLowerDoor));
+  const Explorer::Plan plan = explorer.plan(map, robot, 16.0);
+  EXPECT_FALSE(leads_through(plan.way, kLowerDoor));
+  EXPECT_TRUE(leads_through(plan.way, kUpperDoor));
+}
+
 TEST(Explorer, TakesAnotherWayHomeToo) {
   Explorer explorer(config());
   const GridMap map = rooms_with_doors(true, false);
@@ -145,6 +178,24 @@ TEST(Explorer, TriesAgainWhenThereIsNoOtherWayHome) {
     ASSERT_FALSE(plan.way.empty()) << time;
     EXPECT_LT((plan.way.back() - Point(1.0, 1.5)).norm(), 0.1);
   }
+}
+
+TEST(Explorer, GivesSomethingUpWhenItGoesToAndFroBetweenTwoTargets) {
+  Explorer explorer(config());
+  const GridMap map = corridor(5, 20);
+  std::vector<double> targets;
+  std::size_t given_up = 0;
+  int seconds = 0;
+  for (; seconds < 60 && given_up == 0; ++seconds) {  // now the one is much nearer, now the other
+    const Explorer::Plan plan = explorer.plan(map, {seconds / 5 % 2 == 0 ? 10.5 : 14.5, 1.5, 0.0}, seconds);
+    targets.push_back(plan.way.back().x());
+    given_up = plan.given_up.size();
+  }
+  EXPECT_LT(targets[0], 6.0);
+  EXPECT_GT(targets[5], 19.0);
+  EXPECT_LT(targets[10], 6.0);
+  EXPECT_EQ(given_up, 1U);
+  EXPECT_LT(seconds, 30);
 }
 
 TEST(Explorer, IsPatientWhileItGetsNearerOrSeesSomethingNew) {
@@ -182,7 +233,7 @@ TEST(Explorer, DrivesBackToTheStartWhenNothingIsLeft) {
 }
 
 TEST(Explorer, FindsItsWayBackThroughAGapThatLooksNarrowerNow) {
-  // two closed rooms with a gap between them, 0.8 m wide on the first map and 0.6 m on the second
+  // two closed rooms with a gap between them, 0.8 m wide on the first map and less on the second
   const auto rooms = [](int gap) {
     std::vector<std::string> rows(32, std::string(80, '.'));
     rows.front() = rows.back() = std::string(80, '#');
@@ -192,12 +243,14 @@ TEST(Explorer, FindsItsWayBackThroughAGapThatLooksNarrowerNow) {
     }
     return map_of(rows, 0.1);
   };
-  Explorer explorer(config());
-  EXPECT_TRUE(explorer.plan(rooms(8), {1.5, 1.5, 0.0}, 0.0).way.empty());  // it is at the start, and nothing is left
-  const Explorer::Plan plan = explorer.plan(rooms(6), {6.5, 1.5, 0.0}, 60.0);
-  EXPECT_TRUE(plan.explored);
-  ASSERT_FALSE(plan.way.empty());
-  EXPECT_LT((plan.way.back() - Point(1.5, 1.5)).norm(), 0.1);
+  for (const int gap : {6, 4, 2}) {
+    Explorer explorer(config());
+    EXPECT_TRUE(explorer.plan(rooms(8), {1.5, 1.5, 0.0}, 0.0).way.empty());  // at the start, and nothing is left
+    const Explorer::Plan plan = explorer.plan(rooms(gap), {6.5, 1.5, 0.0}, 60.0);
+    EXPECT_TRUE(plan.explored) << gap;
+    ASSERT_FALSE(plan.way.empty()) << gap;
+    EXPECT_LT((plan.way.back() - Point(1.5, 1.5)).norm(), 0.1);
+  }
 }
 
 TEST(Explorer, ComesBackAsNearToItsStartAsItFits) {

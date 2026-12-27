@@ -54,7 +54,7 @@ class SimulatedRobot {
   Scan drive(const Command& command);
 
   const Pose& pose() const { return pose_; }                     ///< where it really is
-  const Pose& odometry() const { return odometry_; }             ///< where it thinks it is. Both begin at the start
+  const Pose& odometry() const { return odometry_; }             ///< where it thinks it is, seen from its start
   const std::vector<double>& ranges() const { return ranges_; }  ///< of the last step, endless where nothing was seen
   int bumps() const { return bumps_; }       ///< how often it has run into a wall. Then it stands still
   double driven() const { return driven_; }  ///< [m]

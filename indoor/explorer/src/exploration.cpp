@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "explorer/ways.hpp"
-#include "lidar_slam/turning_laser_slam.hpp"
 
 namespace explorer {
 namespace {
@@ -21,7 +20,7 @@ double share_explored(const Floor& floor, const Pose& start, const GridMap& map)
   int places = 0, seen = 0;
   for (int cell = 0; cell < plan.width * plan.height; ++cell) {
     if (!ways.reach(cell)) continue;
-    const int there = map.cell_at(plan.centre_of(cell));
+    const int there = map.cell_at(start.inverse() * plan.centre_of(cell));
     ++places;
     seen += there >= 0 && map.free(there);
   }
@@ -30,44 +29,34 @@ double share_explored(const Floor& floor, const Pose& start, const GridMap& map)
 
 }  // namespace
 
-GridMap grid_map(const lidar_slam::OccupancyGrid& map) {
-  return {map.resolution(), map.width(), map.height(), map.origin(), map.to_message()};
-}
-
 Exploration explore(const Floor& floor, const Pose& start, unsigned seed, double most, const ExplorerConfig& config,
                     const std::function<void(const Moment&)>& watch) {
-  constexpr int kPlanEvery = 10;  // steps, that is once a second
   const SimulationConfig simulation;
   SimulatedRobot robot(floor, start, seed, simulation);
-  lidar_slam::TurningLaserSlam slam;
-  Explorer explorer(config);
-  Follower follower;
+  Pilot pilot(config);
 
-  bool finished = false;
-  std::vector<Pose> really, thought;
-  Explorer::Plan plan;
+  std::vector<Pose> really, way;
   Command command;
   double time = 0.0;
-  for (int step = 0; !finished && time < most; ++step) {
+  for (int step = 0; !pilot.finished() && time < most; ++step) {
     really.push_back(robot.pose());
     const Pose before = robot.odometry();
     const Scan scan = robot.drive(command);
-    thought.push_back(slam.process(scan, before, robot.odometry()));
-    // that is where it was at the first ray; it has moved on since
-    const Pose now = thought.back() * (before.inverse() * robot.odometry());
-    if (step % kPlanEvery == 0 && slam.best().map()) {
-      plan = explorer.plan(grid_map(*slam.best().map()), now, time);
-      if (watch) watch({time, *slam.best().map(), now, now * scan.hits, thought, plan});
-      finished = plan.explored && plan.way.empty();
+    command = pilot.steer(scan, before, robot.odometry(), time);
+    way.push_back(pilot.slam().pose());
+    if (watch && pilot.has_new_plan()) {
+      watch({time, *pilot.slam().map(), pilot.robot(), pilot.robot() * scan.hits, way, pilot.plan()});
     }
-    command = follower.steer(plan.way, now, scan.hits);
     time = (step + 1) * simulation.step;
   }
 
-  if (!slam.best().map()) throw std::runtime_error("no map: the laser never saw a wall");
-  lidar_slam::OccupancyGrid map = *slam.best().map();
+  if (!pilot.slam().map()) throw std::runtime_error("no map: the laser never saw a wall");
+  lidar_slam::OccupancyGrid map = *pilot.slam().map();
   const double explored = share_explored(floor, start, coarser(grid_map(map), config.coarser));
-  return {finished,          explored,           time,          robot.driven(), robot.bumps(), plan.given_up.size(),
+  std::vector<Pose> thought;
+  for (const Pose& pose : way) thought.push_back(start * pose);
+  return {pilot.finished(),  explored,           time,
+          robot.driven(),    robot.bumps(),      pilot.plan().given_up.size(),
           std::move(really), std::move(thought), std::move(map)};
 }
 

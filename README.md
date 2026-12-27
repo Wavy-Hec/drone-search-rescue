@@ -1,9 +1,9 @@
 # Drone Search & Rescue
 
 Two robots for the search after a disaster, in NVIDIA Isaac Sim. A drone maps the site and finds the people, and a
-custom four-legged robot walks over the rubble to one of them. The next step is a search inside damaged buildings, where
-there is no GPS. For that there are a LiDAR SLAM and an explorer in C++ with ROS 2 nodes. They use no SLAM or navigation
-library, only Eigen.
+custom four-legged robot walks over the rubble to one of them. Inside damaged buildings, where there is no GPS, that
+robot explores on its own, with a LiDAR SLAM and an explorer in C++ that also run as ROS 2 nodes. They use no SLAM or
+navigation library, only Eigen.
 
 [![tests](https://github.com/Wavy-Hec/drone-search-rescue/actions/workflows/tests.yml/badge.svg)](https://github.com/Wavy-Hec/drone-search-rescue/actions/workflows/tests.yml)
 ![Isaac Sim 6.2](https://img.shields.io/badge/Isaac%20Sim-6.2-76B900?logo=nvidia&logoColor=white)
@@ -50,16 +50,16 @@ seconds.
 Inside there is no GPS and no map. The robot carries a laser, and the SLAM draws a map from it and finds the robot's
 place on that map. When the robot comes back to a place it knows, the SLAM
 [closes the loop](indoor/README.md#closing-loops) and corrects the whole map. The explorer looks where the map still
-ends, plans the way and drives there, until nothing is left that it can get to. In a simple 2-D simulator the robot
-searches a building like this on its own. The walking robot comes next, and finding people on the way.
+ends, plans the way and goes there, until nothing is left that it can get to. In simulation the four-legged robot
+searches a building like this on its own. Finding people on the way comes next.
 
 <p align="center">
-  <img src="docs/media/explore.gif" width="900"
-       alt="A robot drives through a building from room to room. Its map grows with every door it passes, until all rooms are on it, and then it drives back to where it started">
+  <img src="docs/media/explore_walking.gif" width="900"
+       alt="A four-legged robot walks from room to room through a building with rubble in it. Next to it its map grows with every door it passes, until all rooms are on it and it is back where it started">
 </p>
 
-A simulated robot in a building it has never seen. White is what it knows, orange the way it has driven. Green are the
-places where its map ends, and the way it wants to go next.
+The robot in a building it has never seen, simulated in Isaac Lab, 5 minutes in 25 seconds. Right: what it knows, in
+white. Orange is the way it has walked. Green are the places where its map ends, and the way it wants to go next.
 [How it decides](indoor/README.md#how-it-decides-where-to-go)
 
 <p align="center">
@@ -78,7 +78,8 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 | Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107 |
 | Walking to a person, 32 robots at a time | on the drone's map 160 of 160 arrived, on routes to five people; on ten layouts of the site, with the simulator's own map, 320 of 320 |
 | LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.8 cm off on average, with a laser that stays level and measures all rays at once; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
-| Exploring with the SLAM, 94 new floors in a 2-D simulator | on all of them it saw everything it could get to, touched no wall and came back to the start; 3.9 minutes and 110 m on average |
+| Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall; 3.2 minutes and 88 m on average |
+| The same with a simple robot in a 2-D simulator, 100 new floors | on all of them it saw everything it could get to, touched no wall and came back; 3.8 minutes and 107 m on average |
 | LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 1 cm apart (median), 5 cm at most |
 
 Everything else is simulation. None of it has run on a real robot yet.
@@ -114,7 +115,7 @@ Every run gets its own folder in `gcs/runs/` and `sim/runs/`; the script prints 
 
 The search inside, with the training and the SLAM: [indoor/README.md](indoor/README.md).
 
-**Without a GPU** a robot explores a building in a simple 2-D simulator, and the ground station runs with a simulated
+**Without a GPU** a simple robot explores a building in a 2-D simulator, and the ground station runs with a simulated
 drone. That needs Ubuntu with Python 3.12 and about 150 MB of packages, but no conda. First the robot:
 
 ```bash
@@ -127,8 +128,8 @@ indoor/explorer/build/explore_floor indoor/explorer/floors/floor_202.pgm --seed 
 python indoor/scripts/draw_exploration.py indoor/explorer/floors/floor_202.pgm logs/film --out logs/explore.png
 ```
 
-`logs/explore.png` shows six moments of the drive [above](#inside-search-a-building).
-[More about it, and ROS 2](indoor/README.md#1-exploring-on-its-own). Then the ground station:
+`logs/explore.png` shows six moments of the drive.
+[More about it, and ROS 2](indoor/README.md#in-a-simple-2-d-simulator). Then the ground station:
 
 ```bash
 python gcs/scripts/gcs.py --detector blob --name first_look &
@@ -153,7 +154,7 @@ scripts/check.sh
 | [`sim/`](sim/README.md) | the disaster site, the drone's mission, and [the walk to a person](sim/src/drone_lab/teaming/README.md) |
 | [`gcs/`](gcs/README.md) | the ground station: mapping, detection, dashboard, report, recording and replay |
 | [`quadruped/`](quadruped/README.md) | the walking robot and its training |
-| [`indoor/`](indoor/README.md) | the search inside: the SLAM and the explorer in C++, a training task |
+| [`indoor/`](indoor/README.md) | the search inside: the SLAM and the explorer in C++, the walking robot with both, a training task |
 | `scripts/` | the demo, [benchmarks over many sites](sim/README.md), downloads, tests, the GIFs above |
 
 ## Licensing

@@ -51,16 +51,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: scripts/check.sh quadruped
 
-      - name: Indoor tests (indoor/)
-        if: ${{ !cancelled() }}
-        run: scripts/check.sh indoor
-
       - name: C++ tests (indoor/lidar_slam and indoor/explorer)
         if: ${{ !cancelled() }}
         run: |
           sudo apt-get update
           sudo apt-get install -y libeigen3-dev libgtest-dev
           scripts/check.sh lidar_slam explorer
+
+      - name: Indoor tests (indoor/)
+        if: ${{ !cancelled() }}
+        run: scripts/check.sh indoor
 
   # The SLAM and the explorer with their ROS 2 nodes, tested over real topics.
   ros:

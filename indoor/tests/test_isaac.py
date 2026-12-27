@@ -1,4 +1,4 @@
-"""The building, the laser and the training task in Isaac Lab. The two walks need Isaac Sim and a few minutes."""
+"""The building, the laser and the training task in Isaac Lab. The three walks need Isaac Sim and a few minutes."""
 
 from __future__ import annotations
 
@@ -34,11 +34,13 @@ from indoor_sar.isaac.scene import (
     scan,
 )
 from indoor_sar.isaac.walking import exported_policy, mlp_policy
+from indoor_sar.pilot import PROGRAM, area_seen
 from indoor_sar.standin import cast, make_floor
 
 ROOT = Path(__file__).resolve().parents[2]
 needs_policy = pytest.mark.skipif(not CHECKPOINT.is_file(), reason="run scripts/download_assets.sh")
 needs_isaac_sim = pytest.mark.skipif(not importlib.util.find_spec("isaacsim"), reason="needs Isaac Sim")
+needs_pilot = pytest.mark.skipif(not PROGRAM.is_file(), reason="scripts/check.sh lidar_slam explorer builds the pilot")
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
 
 
@@ -147,6 +149,48 @@ def test_the_walk_is_recorded_as_the_robot_saw_it(tmp_path):
         both = np.isfinite(ranges) & np.isfinite(exact)
         assert both.mean() > 0.95
         assert np.median(np.abs(ranges[both] - exact[both])) < 0.01
+
+
+def explore(out: Path, floors: str, minutes: str) -> list[list[str]]:
+    """Run ``isaac_explore.py``, and return the words of the table it prints. The last line is not one of a robot."""
+    script = ROOT / "indoor" / "scripts" / "isaac_explore.py"
+    options = ["--floors", floors, "--minutes", minutes, "--device", DEVICE, "--out", out]
+    done = subprocess.run([sys.executable, script, *options], capture_output=True, text=True, timeout=900)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    lines = done.stdout.splitlines()
+    begin = next(i for i, line in enumerate(lines) if line.startswith("floor  end"))
+    return [line.split() for line in lines[begin + 1 :]]
+
+
+@needs_policy
+@needs_isaac_sim
+@needs_pilot
+def test_two_robots_explore_their_floors_and_come_back(tmp_path):
+    *table, last = explore(tmp_path, "203-204", "5")
+    assert " ".join(last[:4]) == "2 of 2 robots" and " ".join(last[-2:]) == "0 fell"
+    for seed, line in zip((203, 204), table, strict=True):
+        assert line[:2] == [str(seed), "back"]
+        seen, whole = area_seen(tmp_path / f"film_{seed}", make_floor(seed)[0], RESOLUTION, 0.55)
+        assert seen > 0.99 * whole > 30.0
+        assert line[4:8] == [f"{seen:.0f}", "of", f"{whole:.0f}", "m2"]
+        # nobody tells the robot where in the building it is and in which direction it looks
+        way = np.loadtxt(tmp_path / f"floor_{seed}.truth.tum")
+        assert way[0, 1:] == pytest.approx([0, 0, 0, 0, 0, 0, 1], abs=1e-6)
+        distances = np.hypot(way[:, 1], way[:, 2])
+        assert distances.max() > 4.0
+        assert distances[-1] < 0.6
+        odometry = np.loadtxt(tmp_path / f"floor_{seed}.log", skiprows=1, usecols=(1, 2))
+        assert np.hypot(*(odometry - way[:, 1:3]).T).max() > 0.1  # and this drifts away from where it is
+
+
+@needs_policy
+@needs_isaac_sim
+@needs_pilot
+def test_every_robot_does_as_it_is_told(tmp_path):
+    """In the training task one robot in ten stands, whatever it is told."""
+    explore(tmp_path, "200-223", "0.1")
+    ways = {seed: np.loadtxt(tmp_path / f"floor_{seed}.truth.tum")[:, 1:3] for seed in range(200, 224)}
+    assert [seed for seed, way in ways.items() if np.hypot(*way.T).max() < 0.4] == []
 
 
 @needs_policy

@@ -12,8 +12,8 @@ namespace explorer {
 
 struct ExplorerConfig {
   int coarser = 2;  ///< so many cells of the map make one to plan on, see coarser()
-  /// The robot fits where the walls are farther than this from its middle [m]. That should be about 0.15 m more than to
-  /// its sides. Closer beside a wall it may not get away from it.
+  /// The robot fits where the walls are farther than this from its middle [m]. That should be at least 0.06 m more than
+  /// to its sides, because it keeps 0.05 m away from everything.
   double narrow = 0.35;
   double room = 1.2;            ///< but it keeps this far from them where it can
   double least_frontier = 0.5;  ///< shorter ones are not worth a trip [m]
@@ -28,8 +28,9 @@ struct ExplorerConfig {
 /// closes a loop. But it keeps its target. A frontier recedes while the robot looks at it, so its way gets longer, and
 /// without `nearer_by` the robot would turn round again and again for another one that is nearer by a hair.
 ///
-/// When the robot does not get on, neither nearer nor to see anything new, it gives something up. If there is a tight
-/// place just ahead of it, that is closed from now on, and it looks for another way. Else it leaves the target.
+/// When the robot does not get on, neither nearer to a target nor to see anything new, it gives something up. If there
+/// is a tight place just ahead of it, that is closed from now on, and it looks for another way. Else it leaves the
+/// target.
 class Explorer {
  public:
   struct Plan {
@@ -55,9 +56,14 @@ class Explorer {
   std::optional<Point> start_;
   std::optional<Point> target_;
   std::vector<Point> given_up_, closed_;
-  double got_on_at_ = 0.0;  ///< the last time the robot came nearer to its target or saw something new [s]
-  double nearest_ = 0.0;    ///< the way to the target was so long then,
-  std::size_t known_ = 0;   ///< and so many cells were known
+  /// A place the robot was driving to since it last saw something new.
+  struct Target {
+    Point place;
+    double nearest;  ///< so long the way there was when it was shortest [m]
+  };
+  std::vector<Target> targets_;
+  double got_on_at_ = 0.0;  ///< the last time the robot came nearer to a target than before, or saw something new [s]
+  std::size_t known_ = 0;   ///< so many cells were known then
 };
 
 }  // namespace explorer

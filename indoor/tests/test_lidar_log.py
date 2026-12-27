@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import math
 import sys
 
@@ -120,6 +121,19 @@ def test_the_option_turning_only_changes_the_later_rays(tmp_path, monkeypatch):
     np.testing.assert_array_equal(a[:, [0, 1, 2, 3, -1]], c[:, [0, 1, 2, 3, -1]])  # and the last one
     for turned in (b, c):
         assert not np.array_equal(a[:, 5:-1], turned[:, 5:-1])
+
+
+def test_a_reader_gets_what_the_robot_measured_and_nothing_else(tmp_path):
+    reader, angles = io.StringIO(), np.linspace(-math.pi, math.pi, 90, endpoint=False)
+    with DriveLog(tmp_path / "drive", rays=90, seed=2, reader=reader) as log:
+        assert log.speed.tolist() == [0.0, 0.0, 0.0]
+        for i in range(20):
+            pose = np.array([1.0 + 0.05 * i, 2.0, 0.0])
+            log.add(0.1 * i, pose, cast(room(), 0.1, pose[:2], angles, 8.0))
+            assert not i or 0.0 < abs(log.speed[0] - 0.5) < 0.25  # it measures 0.5 m/s, but not exactly
+    assert reader.getvalue() == (tmp_path / "drive.log").read_text()
+    odometry = np.array([line.split()[1:4] for line in reader.getvalue().splitlines()[1:]], dtype=float)
+    assert 0.005 < np.abs(odometry[-1] - pose).max() < 0.3  # not the true pose
 
 
 def test_a_log_can_be_read_while_it_is_written(tmp_path):

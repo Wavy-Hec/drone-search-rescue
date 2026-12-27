@@ -79,19 +79,15 @@ class Surroundings : public rclcpp::Node {
 
   /// The laser sees something at `ahead` [m] in front of it, over 1.2 m, or nothing at all.
   void publish_scan(double ahead = std::numeric_limits<double>::infinity()) {
-    sensor_msgs::msg::LaserScan scan;
-    scan.header.stamp = now();
-    scan.header.frame_id = "laser";
-    scan.angle_min = static_cast<float>(-M_PI);
-    scan.angle_increment = static_cast<float>(M_PI / 180.0);
-    scan.range_min = 0.05F;
-    scan.range_max = 8.0F;
-    for (int i = 0; i < 360; ++i) {
-      const double angle = (i - 180) * M_PI / 180.0, range = ahead / std::cos(angle);
-      const bool hits = std::cos(angle) > 0.0 && std::abs(range * std::sin(angle)) < 0.6;
-      scan.ranges.push_back(hits ? static_cast<float>(range) : std::numeric_limits<float>::infinity());
-    }
-    scans_->publish(scan);
+    publish_ranges([&](double angle) {
+      const double range = ahead / std::cos(angle);
+      return std::cos(angle) > 0.0 && std::abs(range * std::sin(angle)) < 0.6 ? range : kNothing;
+    });
+  }
+
+  /// The laser sees a wall along its left side.
+  void publish_wall(double beside) {
+    publish_ranges([&](double angle) { return std::sin(angle) > 0.1 ? beside / std::sin(angle) : kNothing; });
   }
 
   geometry_msgs::msg::Twist command;
@@ -99,6 +95,20 @@ class Surroundings : public rclcpp::Node {
   int explored = -1;
 
  private:
+  static constexpr double kNothing = std::numeric_limits<double>::infinity();
+
+  void publish_ranges(const std::function<double(double angle)>& range) {
+    sensor_msgs::msg::LaserScan scan;
+    scan.header.stamp = now();
+    scan.header.frame_id = "laser";
+    scan.angle_min = static_cast<float>(-M_PI);
+    scan.angle_increment = static_cast<float>(M_PI / 180.0);
+    scan.range_min = 0.05F;
+    scan.range_max = 8.0F;
+    for (int i = 0; i < 360; ++i) scan.ranges.push_back(static_cast<float>(range((i - 180) * M_PI / 180.0)));
+    scans_->publish(scan);
+  }
+
   tf2_ros::TransformBroadcaster broadcaster_;
   tf2_ros::StaticTransformBroadcaster static_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr maps_;
@@ -172,6 +182,20 @@ TEST_F(NodesTest, TheExplorerSteersAndStops) {
   around->publish_corridor(true);
   EXPECT_TRUE(wait_for([&] { return around->explored == 1; }, 5s, drive));
   EXPECT_TRUE(wait_for([&] { return around->command.linear.x == 0.0 && around->command.angular.z == 0.0; }, 1s, drive));
+}
+
+TEST_F(NodesTest, ARobotWithLegsStepsAwayFromAWall) {
+  const auto explorer =
+      std::make_shared<ExplorerNode>(rclcpp::NodeOptions().append_parameter_override("sideways", 0.2));
+  const auto around = std::make_shared<Surroundings>();
+  executor_.add_node(explorer);
+  executor_.add_node(around);
+  around->publish_corridor(false);
+  EXPECT_TRUE(wait_for([&] { return around->command.linear.y < -0.1; }, 5s,
+                       [&] {
+                         around->publish_robot(2.0, 1.5);
+                         around->publish_wall(0.23);  // 1 cm beside its outline
+                       }));
 }
 
 TEST_F(NodesTest, TheRobotStopsWhenTheExplorerIsStopped) {

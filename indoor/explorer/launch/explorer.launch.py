@@ -24,9 +24,10 @@ def generate_launch_description() -> LaunchDescription:
     robot = {
         "front": ("0.45", "from the middle of the robot to its front, and to its rear [m]"),
         "side": ("0.22", "and to either side [m]"),
-        "narrow": ("0.35", "it fits where the walls are farther than this from its middle: about side + 0.15 [m]"),
+        "narrow": ("0.35", "it fits where the walls are farther than this from its middle: at least side + 0.06 [m]"),
         "speed": ("0.5", "[m/s]"),
         "turn_rate": ("1.0", "[rad/s]"),
+        "sideways": ("0.0", "a robot with legs may step sideways, so fast [m/s]"),
     }
     chosen = {name: LaunchConfiguration(name) for name in both}
     return LaunchDescription(

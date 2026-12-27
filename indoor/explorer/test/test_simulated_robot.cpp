@@ -66,7 +66,7 @@ TEST(SimulatedRobot, DrivesAsItIsTold) {
   EXPECT_NEAR(robot.driven(), 1.0, 1e-9);
   for (int i = 0; i < 10; ++i) robot.drive({0.0, 0.5});
   EXPECT_NEAR(robot.pose().yaw, 0.5, 1e-9);
-  EXPECT_NEAR(robot.odometry().x, 3.0, 1e-9);  // this odometry is perfect
+  EXPECT_NEAR(robot.odometry().x, 1.0, 1e-9);  // from the start on, and this odometry is perfect
   EXPECT_NEAR(robot.odometry().yaw, 0.5, 1e-9);
 }
 
@@ -127,9 +127,11 @@ TEST(SimulatedRobot, DoesNotGetThroughAWall) {
 TEST(SimulatedRobot, HasAnOdometryThatDrifts) {
   double worst = 0.0, best = 1e9;
   for (unsigned seed = 0; seed < 10; ++seed) {
-    SimulatedRobot robot(hall(), {5.0, 1.0, 0.0}, seed);
+    const Pose start{5.0, 1.0, 0.0};
+    SimulatedRobot robot(hall(), start, seed);
     for (int i = 0; i < 1200; ++i) robot.drive({0.5, 0.25});  // round and round for two minutes
-    const double off = std::hypot(robot.odometry().x - robot.pose().x, robot.odometry().y - robot.pose().y);
+    const Pose really = start.inverse() * robot.pose();
+    const double off = std::hypot(robot.odometry().x - really.x, robot.odometry().y - really.y);
     worst = std::max(worst, off);
     best = std::min(best, off);
     EXPECT_EQ(robot.bumps(), 0);

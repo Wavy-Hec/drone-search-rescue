@@ -23,8 +23,8 @@ else()
 endif()
 
 # the explorer itself: no ROS in it
-add_library(${PROJECT_NAME}_core STATIC src/explorer.cpp src/follower.cpp src/frontiers.cpp src/grid_map.cpp
-  src/ways.cpp)
+add_library(${PROJECT_NAME}_core STATIC src/body.cpp src/explorer.cpp src/follower.cpp src/frontiers.cpp src/grid_map.cpp
+  src/pilot.cpp src/way_out.cpp src/ways.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(${PROJECT_NAME}_core PUBLIC lidar_slam::lidar_slam_core)
 
@@ -33,8 +33,13 @@ add_library(${PROJECT_NAME}_simulation STATIC src/exploration.cpp src/simulated_
 target_include_directories(${PROJECT_NAME}_simulation PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(${PROJECT_NAME}_simulation PUBLIC ${PROJECT_NAME}_core)
 set_target_properties(${PROJECT_NAME}_core ${PROJECT_NAME}_simulation PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_executable(explore_floor src/explore_floor.cpp)
+add_executable(explore_floor src/explore_floor.cpp src/film.cpp)
 target_link_libraries(explore_floor ${PROJECT_NAME}_simulation)
+
+# the same for a robot in another simulator: scans in, commands out
+add_executable(pilot src/pilot_main.cpp src/film.cpp)
+target_include_directories(pilot PRIVATE ../lidar_slam/src)  # it reads the logs of that package
+target_link_libraries(pilot ${PROJECT_NAME}_core)
 
 # the ROS 2 nodes
 if(ament_cmake_FOUND)
@@ -51,14 +56,14 @@ if(ament_cmake_FOUND)
   rclcpp_components_register_node(${PROJECT_NAME}_components PLUGIN "explorer::SimulatedRobotNode" EXECUTABLE
                                   simulated_robot)
   install(TARGETS ${PROJECT_NAME}_components LIBRARY DESTINATION lib)
-  install(TARGETS explore_floor DESTINATION lib/${PROJECT_NAME})
+  install(TARGETS explore_floor pilot DESTINATION lib/${PROJECT_NAME})
   install(DIRECTORY floors launch rviz DESTINATION share/${PROJECT_NAME})
 endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  set(core_tests test_exploration test_explorer test_follower test_frontiers test_grid_map test_simulated_robot
-    test_ways)
+  set(core_tests test_exploration test_explorer test_follower test_frontiers test_grid_map test_pilot
+    test_simulated_robot test_way_out test_ways)
   if(ament_cmake_FOUND)
     find_package(ament_cmake_gtest REQUIRED)
     find_package(ament_cmake_ros REQUIRED)

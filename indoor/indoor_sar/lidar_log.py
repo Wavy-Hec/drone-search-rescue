@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import TextIO
 
 import numpy as np
 
@@ -24,7 +25,8 @@ RANGE_MIN = 0.1  # [m]
 class DriveLog:
     """Writes the two files of one drive, and adds the errors of the laser and the odometry.
 
-    Every scan is written at once: ``name.log`` may be a named pipe with ``play_log`` at the other end.
+    Every scan is written at once: ``name.log`` may be a named pipe with ``play_log`` at the other end. ``reader`` gets
+    the same lines as ``name.log``, for example a :class:`~indoor_sar.pilot.Pilot`.
     """
 
     def __init__(
@@ -39,6 +41,7 @@ class DriveLog:
         range_noise_share: float = 0.0,
         drift: float = 1.0,
         seed: int = 0,
+        reader: TextIO | None = None,
     ):
         self.angles = -math.pi + 2.0 * math.pi * np.arange(rays) / rays  # of the rays, in the robot's frame [rad]
         self.range_max = range_max
@@ -47,12 +50,19 @@ class DriveLog:
         self.rng = np.random.default_rng(seed)
         self.odometer = DriftingOdometry(OdometryDriftCfg().scaled(drift), self.rng)
         self.odometry: np.ndarray | None = None  # where the odometry puts the robot now: x, y, yaw
+        self.speed = np.zeros(3)  # what it measured since the scan before: forwards, to the left [m/s], turning [rad/s]
         self._last: tuple[float, np.ndarray] | None = None  # time and true pose of the last scan
         self._log = open(f"{name}.log", "w")  # noqa: SIM115 (closed by __exit__)
         self._truth = open(f"{name}.truth.tum", "w")  # noqa: SIM115
+        self._reader = reader
         step = self.angles[1] - self.angles[0]
         head = f"{self.angles[0]:.9f} {step:.9f} {RANGE_MIN} {range_max} {sensor[0]} {sensor[1]} {time_step:.9f}"
-        self._log.write(head + "\n")
+        self._write(head)
+
+    def _write(self, line: str) -> None:
+        for file in (self._log, self._reader) if self._reader else (self._log,):
+            file.write(line + "\n")
+            file.flush()
 
     def __enter__(self) -> DriveLog:
         return self
@@ -63,7 +73,7 @@ class DriveLog:
 
     def add(self, t: float, pose: np.ndarray, ranges: np.ndarray) -> None:
         """Write one scan, given the true pose ``x, y, yaw`` at time ``t`` and the true ranges."""
-        pose = np.asarray(pose, dtype=float)
+        pose = np.array(pose, dtype=float)  # a copy: whoever moves the robot may go on with the same array
         if self._last is None:
             self.odometry = pose.copy()
         else:
@@ -72,13 +82,12 @@ class DriveLog:
             c, s = math.cos(last[2]), math.sin(last[2])
             vx, vy = (pose[:2] - last[:2]) / dt
             turn = wrap_angle(pose[2] - last[2]) / dt
-            measured = self.odometer.measure(c * vx + s * vy, -s * vx + c * vy, turn)
-            self.odometry = integrate_pose(self.odometry, *measured, dt)
+            self.speed = np.array(self.odometer.measure(c * vx + s * vy, -s * vx + c * vy, turn))
+            self.odometry = integrate_pose(self.odometry, *self.speed, dt)
         self._last = (t, pose)
         spread = self.range_noise + self.range_noise_share * np.minimum(ranges, self.range_max)
         ranges = ranges + self.rng.normal(0.0, spread)
-        self._log.write(f"{t:.3f} {self.odometry[0]:.6f} {self.odometry[1]:.6f} {self.odometry[2]:.6f} ")
-        self._log.write(" ".join(f"{r:.4f}" for r in ranges) + "\n")
-        self._log.flush()
+        odometry = f"{self.odometry[0]:.6f} {self.odometry[1]:.6f} {self.odometry[2]:.6f}"
+        self._write(f"{t:.3f} {odometry} " + " ".join(f"{r:.4f}" for r in ranges))
         half = pose[2] / 2
         self._truth.write(f"{t:.3f} {pose[0]:.6f} {pose[1]:.6f} 0 0 0 {math.sin(half):.9f} {math.cos(half):.9f}\n")
