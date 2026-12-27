@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from draw_map import read_map
 from draw_movie import with_title
 from indoor_sar.people import Body, read_people
-from indoor_sar.pilot import MAP_CELL, from_start, read_moment, start_of, to_floor
+from indoor_sar.pilot import MAP_CELL, UNSEEN, from_start, read_moment, start_of, to_floor
 
 FPS = 12
 SCALE, EDGE = 40, 0.4  # [px/m], and what to show around the floor [m]
@@ -43,7 +43,6 @@ WAY, ROBOT, BEAM, PLAN = (48, 114, 244), (224, 125, 37), (250, 226, 200), (90, 1
 NOT_SEARCHED, VIEW = (196, 238, 255), (170, 214, 255)
 PERSON, HIDDEN_PERSON, FOUND = (120, 120, 120), (185, 185, 185), (40, 40, 214)
 MARK = 9  # the radius of a disc [px]
-UNSEEN = 205  # a pixel of the robot's map
 EYE, WIDE, FAR = 0.4, 1.52, 6.0  # the camera: how far ahead of the middle of the robot [m], its angle, how far it sees
 SHIFT = 4  # OpenCV draws on whole pixels; with the last 4 bits as fraction lines get smooth
 

@@ -15,6 +15,7 @@ from .people import Shot, Sighting
 
 PROGRAM = Path(__file__).resolve().parents[1] / "explorer" / "build" / "pilot"
 MAP_CELL = 0.05  # of the SLAM [m]
+UNSEEN = 205  # a pixel of the map in a film. Walls are darker, free floor is brighter
 
 
 class Answer(NamedTuple):
@@ -137,7 +138,7 @@ def area_seen(film: Path, occupied: np.ndarray, resolution: float, narrow: float
     """How much of a floor is on the last map in the folder ``film``, and how much there is to see [m^2].
 
     That is what a robot can get to from its start, keeping ``narrow`` [m] away from walls. A cell of the floor plan has
-    been seen when a part of it is free on the map, whose cells are smaller.
+    been seen when a part of it is free on the map, whose cells are smaller. The camera need not have searched it yet.
     """
     from scipy.ndimage import distance_transform_edt  # here, because draw_exploration.py can do without SciPy
 
@@ -145,10 +146,10 @@ def area_seen(film: Path, occupied: np.ndarray, resolution: float, narrow: float
 
     start = start_of(film)
     passable = distance_transform_edt(~occupied, sampling=resolution) > narrow
-    begin = tuple(int(v / resolution) for v in start[:2])
+    begin = tuple(int(v / resolution) for v in start[1::-1])  # a cell is (iy, ix)
     there = np.argwhere(np.isfinite(distance_field(passable, begin, resolution)))[:, ::-1]
     image, points = read_moment(max(film.glob("*.txt")))
-    known = np.pad(image[::-1] > 250, 1)  # an image begins at the top; the padding is for places beside the map
+    known = np.pad(image[::-1] > UNSEEN, 1)  # an image begins at the top; the padding is for places beside the map
     seen = np.zeros(len(there), dtype=bool)
     for part in itertools.product((0.25, 0.75), repeat=2):
         xy = from_start(start, (there + part) * resolution)

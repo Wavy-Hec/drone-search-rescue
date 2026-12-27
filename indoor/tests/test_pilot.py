@@ -184,19 +184,20 @@ def test_of_a_film_only_some_pictures_and_the_last_one_are_written(tmp_path):
 
 @pytest.mark.parametrize("yaw", [0.0, 0.8, -2.5])
 def test_the_area_seen_is_right_for_a_robot_that_started_turned(tmp_path, yaw):
-    """A hall of 10 m x 6 m. The robot started at (2, 1.5), and has seen everything up to x = 5 m."""
+    """A hall of 10 m x 6 m with a closed wall at x = 3 m. The robot started at (4, 1.5), and has seen everything up to
+    x = 7 m, but its camera has only searched the floor up to x = 5 m."""
     occupied = np.zeros((60, 100), dtype=bool)
-    occupied[[0, -1]] = occupied[:, [0, -1]] = True
+    occupied[[0, -1]] = occupied[:, [0, 30, -1]] = True
     c, s = math.cos(yaw), math.sin(yaw)
     x, y = np.meshgrid(-12.0 + 0.05 * np.arange(480) + 0.025, -11.0 + 0.05 * np.arange(440) + 0.025)
-    known = 2.0 + c * x - s * y < 5.0  # on its own map
-    pixels = np.where(known, 254, 205).astype(np.uint8)[::-1]
+    x = 4.0 + c * x - s * y  # where the cells of its own map are in the hall
+    pixels = np.select([x < 5.0, x < 7.0], [254, 230], 205).astype(np.uint8)[::-1]
     (tmp_path / "000007.pgm").write_bytes(b"P5\n480 440\n255\n" + pixels.tobytes())
     (tmp_path / "000007.txt").write_text("corner -12 -11\n")
-    np.savetxt(tmp_path / "start.pose", [2.0, 1.5, yaw])
+    np.savetxt(tmp_path / "start.pose", [4.0, 1.5, yaw])
     seen, whole = area_seen(tmp_path, occupied, CELL, 0.35)
-    assert whole == pytest.approx(9.2 * 5.2)  # without the outer 40 cm
-    assert seen == pytest.approx(4.6 * 5.2, rel=0.01)
+    assert whole == pytest.approx(6.2 * 5.2)  # the room it is in, without the outer 40 cm
+    assert seen == pytest.approx(3.6 * 5.2, rel=0.01)
 
 
 @needs_pilot
