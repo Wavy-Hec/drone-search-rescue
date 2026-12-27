@@ -147,6 +147,7 @@ def test_robot_preset_per_backend(task_id: str, resolve: Callable[..., tuple]) -
     """Newton gets its own robot file, with joints and bodies in the order of PhysX."""
     from quadruped_lab.assets.custom_quad import (
         CUSTOM_QUAD_CFG,
+        CUSTOM_QUAD_FEET_USD_PATH,
         CUSTOM_QUAD_NEWTON_USD_PATH,
         CUSTOM_QUAD_PHYSX_BODY_ORDER,
         CUSTOM_QUAD_PHYSX_JOINT_ORDER,
@@ -165,9 +166,9 @@ def test_robot_preset_per_backend(task_id: str, resolve: Callable[..., tuple]) -
         assert robot.prim_path == "{ENV_REGEX_NS}/Robot"
         assert robot.actuators == CUSTOM_QUAD_CFG.actuators and robot.init_state == CUSTOM_QUAD_CFG.init_state
     # another file on the command line wins
-    feb23 = str(CUSTOM_QUAD_USD_PATH.with_name("robot_feb23.usd"))
-    robot = resolve(task_id, ["physics=newton_mjwarp", f"env.scene.robot.spawn.usd_path={feb23}"])[0].scene.robot
-    assert robot.spawn.usd_path == feb23
+    other = str(CUSTOM_QUAD_FEET_USD_PATH)
+    robot = resolve(task_id, ["physics=newton_mjwarp", f"env.scene.robot.spawn.usd_path={other}"])[0].scene.robot
+    assert robot.spawn.usd_path == other
 
 
 def test_depth_task_layout(resolve: Callable[..., tuple]) -> None:
