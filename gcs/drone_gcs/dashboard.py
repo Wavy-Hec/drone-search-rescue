@@ -138,8 +138,7 @@ class Dashboard:
         title = f"CAMERA   drone {frame.drone_id}  {frame.name}  {width}x{height}  {drone.cam_fps:4.1f} fps"
         self._header(img, self.r_cam, f"{title}   nadir {frame.cam.nadir_angle_deg():4.1f}°")
 
-        # The room for the picture comes from the frame's size, not from the panel's: it fits for 640 x 480 only.
-        room_w, room_h = width - 1, height - HEADER_H - 1
+        room_w, room_h = w, h
         scale = min(room_w / width, room_h / height)
         w, h = round(width * scale), round(height * scale)
         left, top = x + (room_w - w) // 2, y + (room_h - h) // 2
@@ -226,15 +225,17 @@ class Dashboard:
         title_end = self._header(img, self.r_obj, title)
         detector_name = self._fit(detector_name, x + w - 30 - title_end, 12)
         put(img, detector_name, x + w - 10, y + 13, 12, PAL["dim"], anchor="rm")
-        for name, offset in OBJECT_COLUMNS.items():
+        row_h, row_y = 17, y + 53
+        n_rows = (h - 57) // row_h
+        if n_rows < 1:  # a low window has room for the title only
+            return
+        columns = {name: offset for name, offset in OBJECT_COLUMNS.items() if offset + 60 <= w}  # those that fit
+        for name, offset in columns.items():
             put(img, name, x + offset, y + 36, 11, PAL["dim"], "medium")
         if not tracker.objects:
             put(img, "no objects yet", x + w // 2, y + (h + 40) // 2, 14, PAL["dim"], anchor="mm")
             return
 
-        row_h = 17
-        row_y = y + 53
-        n_rows = max(0, (h - 57) // row_h)
         objects = sorted(tracker.objects, key=lambda o: (not tracker.is_confirmed(o), o.cls != "person", o.id))
         n_shown = len(objects) if len(objects) <= n_rows else n_rows - 1  # the last row says how many are missing
         for i, ob in enumerate(objects[:n_shown]):
@@ -245,7 +246,7 @@ class Dashboard:
             values = [f"{ob.id}", ob.cls, f"{ob.conf:.2f}", f"{ob.hits}"]
             values += [f"{ob.pos[0]:+7.2f}", f"{ob.pos[1]:+7.2f}", f"{ob.pos[2]:+6.2f}"]
             values += [f"{ob.first_seen:6.1f}", f"{ob.spread:4.2f}"]
-            for (name, offset), value in zip(OBJECT_COLUMNS.items(), values, strict=True):
+            for (name, offset), value in zip(columns.items(), values, strict=False):
                 font = "mono"
                 if name == "CLASS":
                     offset, font = offset + 14, "sans"

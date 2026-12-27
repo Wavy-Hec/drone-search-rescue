@@ -1,12 +1,14 @@
 import itertools
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 from drone_gcs import protocol as P
-from drone_gcs.dashboard import LAYERS, Dashboard, render_report_map
+from drone_gcs.dashboard import HEADER_H, LAYERS, TOP_BAR_H, Dashboard, render_report_map
 from drone_gcs.detector import ColorBlobDetector
 from drone_gcs.drawing import PAL, overlap_area, pick_spot
 from drone_gcs.geometry import C_BODY_TO_NADIR_CAM, PinholeCamera, intrinsics_from_fov
@@ -106,6 +108,37 @@ class TestDashboardAndReport(unittest.TestCase):
         # camera panel shows the image (not the NO VIDEO placeholder)
         x, y, w, h = dash.r_cam
         self.assertGreater(img[y + 30 : y + h - 2, x + 2 : x + w - 2].std(), 10)
+
+    def test_the_picture_fills_its_panel_whatever_its_size(self):
+        drone = self.state.drones[0]
+        pink = (255, 0, 255)  # nothing else in the window has this colour
+        windows, cameras = ((1600, 900), (1280, 720), (800, 450)), ((640, 480), (1920, 1080), (320, 240), (480, 640))
+        for window, (width, height) in itertools.product(windows, cameras):
+            dash = Dashboard(window)
+            frame = replace(drone.det_frame, rgb=np.full((height, width, 3), pink, np.uint8), detections=[])
+            with (
+                self.subTest(window=window, camera=(width, height)),
+                mock.patch.multiple(drone, camera=frame, det_frame=frame),
+            ):
+                img = dash.render(self.state, dashboard_ui())
+                rows, columns = np.nonzero((img == pink).all(axis=-1))
+                x, y, w, h = dash.r_cam
+                self.assertTrue(x < columns.min() and columns.max() < x + w)
+                self.assertTrue(y + HEADER_H < rows.min() and rows.max() < y + h)
+                scale = min(w / width, (h - HEADER_H) / height)
+                np.testing.assert_allclose((np.ptp(columns), np.ptp(rows)), (width * scale, height * scale), atol=3)
+
+    def test_no_panel_draws_into_the_next(self):
+        """The object table has more columns and rows than fit into a small window."""
+        for window in ((1600, 900), (1366, 768), (1280, 720), (1600, 720)):
+            dash = Dashboard(window)
+            img = dash.render(self.state, dashboard_ui())
+            between = np.ones(img.shape[:2], bool)
+            between[: TOP_BAR_H + 1] = False
+            for x, y, w, h in (dash.r_cam, dash.r_obj, dash.r_map, dash.r_hud):
+                between[y : y + h + 1, x : x + w + 1] = False
+            with self.subTest(window=window):
+                self.assertTrue((img[between] == PAL["bg"]).all())
 
     def test_landed_card_replaces_the_camera_image(self):
         dash = Dashboard((1600, 900))
