@@ -13,7 +13,9 @@ from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import quat_apply
 
-from indoor_sar.building import block_of_floors, boxes
+from indoor_sar.building import block_of_floors, boxes, floor_corners
+from indoor_sar.people import SIZES, Body, place_people
+from indoor_sar.standin import make_floor
 
 RESOLUTION = 0.1  # cell of the floor plans [m]
 WALL_HEIGHT = 1.2  # of walls and rubble: above the laser, and low enough to look into the rooms from above [m]
@@ -22,10 +24,16 @@ LASER_HEIGHT = 0.15  # above the middle of the trunk [m]
 LASER_RANGE = 8.0  # [m]
 
 
+def people_on_floor(seed: int, floor_size: tuple[float, float]) -> list[Body]:
+    """Whom ``--people`` puts on a floor."""
+    return place_people(seed, *make_floor(seed, floor_size, RESOLUTION), resolution=RESOLUTION)
+
+
 def building_mesh(difficulty: float, cfg: BuildingCfg) -> tuple[list[trimesh.Trimesh], np.ndarray]:
     """The ground, the walls and the rubble of the floors ``cfg.seeds``, and the middle of the tile. Its corner is 0, 0.
 
-    Isaac Lab passes a ``difficulty``, which has no meaning here.
+    With ``cfg.people`` also a box for everybody who lies or sits there. Isaac Lab passes a ``difficulty``, which has no
+    meaning here.
     """
     grid = block_of_floors(list(cfg.seeds), cfg.columns, cfg.floor_size, RESOLUTION)
     ground = trimesh.creation.box((*cfg.size, 0.2), trimesh.transformations.translation_matrix((0, 0, -0.1)))
@@ -34,6 +42,14 @@ def building_mesh(difficulty: float, cfg: BuildingCfg) -> tuple[list[trimesh.Tri
     for x0, y0, x1, y1 in boxes(grid) * RESOLUTION:
         box = trimesh.creation.box((x1 - x0, y1 - y0, WALL_HEIGHT))
         meshes.append(box.apply_translation(((x0 + x1) / 2, (y0 + y1) / 2, WALL_HEIGHT / 2)))
+    if cfg.people:
+        corners = floor_corners(len(cfg.seeds), cfg.columns, cfg.floor_size)
+        for seed, (x, y) in zip(cfg.seeds, corners, strict=True):
+            for body in people_on_floor(seed, cfg.floor_size):
+                box = trimesh.creation.box(
+                    SIZES[body.pose], trimesh.transformations.rotation_matrix(body.yaw, (0, 0, 1))
+                )
+                meshes.append(box.apply_translation((x + body.x, y + body.y, SIZES[body.pose][2] / 2)))
     return meshes, np.array([cfg.size[0] / 2, cfg.size[1] / 2, 0.0])
 
 
@@ -45,13 +61,14 @@ class BuildingCfg(SubTerrainBaseCfg):
     seeds: tuple[int, ...] = (0,)
     columns: int = 1
     floor_size: tuple[float, float] = (24.0, 16.0)
+    people: bool = False
 
 
 def building_terrain(
-    seeds: tuple[int, ...], columns: int = 1, floor_size: tuple[float, float] = (24.0, 16.0)
+    seeds: tuple[int, ...], columns: int = 1, floor_size: tuple[float, float] = (24.0, 16.0), people: bool = False
 ) -> TerrainGeneratorCfg:
     size = (columns * floor_size[0], math.ceil(len(seeds) / columns) * floor_size[1])
-    building = BuildingCfg(seeds=tuple(seeds), columns=columns, floor_size=floor_size)
+    building = BuildingCfg(seeds=tuple(seeds), columns=columns, floor_size=floor_size, people=people)
     return TerrainGeneratorCfg(
         size=size, num_rows=1, num_cols=1, border_width=0.0, use_cache=False, sub_terrains={"building": building}
     )

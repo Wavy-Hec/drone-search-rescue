@@ -31,9 +31,11 @@ from indoor_sar.isaac.scene import (
     building_mesh,
     building_terrain,
     laser,
+    people_on_floor,
     scan,
 )
 from indoor_sar.isaac.walking import exported_policy, mlp_policy
+from indoor_sar.people import SIZES
 from indoor_sar.pilot import PROGRAM, area_seen
 from indoor_sar.standin import cast, make_floor
 
@@ -63,6 +65,21 @@ def test_the_mesh_has_a_wall_where_the_floor_plan_has_one():
         height[a:b, c:d] = z1
     np.testing.assert_array_equal(height > 0, grid)
     assert meshes[0].bounds[1][2] == pytest.approx(0.0)
+
+
+def test_the_people_of_a_floor_lie_on_it():
+    empty = building_terrain((5, 6), columns=2, floor_size=(12.0, 12.0)).sub_terrains["building"]
+    cfg = building_terrain((5, 6), columns=2, floor_size=(12.0, 12.0), people=True).sub_terrains["building"]
+    cfg.size = empty.size = (24.0, 12.0)
+    building = len(building_mesh(0.0, empty)[0])
+    bodies = building_mesh(0.0, cfg)[0][building:]
+    people = [(corner, body) for seed, corner in ((5, 0.0), (6, 12.0)) for body in people_on_floor(seed, (12.0, 12.0))]
+    assert len(bodies) == len(people) > 4
+    for mesh, (corner, body) in zip(bodies, people, strict=True):
+        length, width, height = SIZES[body.pose]
+        assert mesh.volume == pytest.approx(length * width * height)
+        assert mesh.bounds[:, 2] == pytest.approx([0.0, height])
+        assert body.away(mesh.vertices[:, :2] - (corner, 0.0)) == pytest.approx(0.0, abs=1e-6)  # its corners
 
 
 @pytest.mark.parametrize("fixed", [False, True])
@@ -151,10 +168,10 @@ def test_the_walk_is_recorded_as_the_robot_saw_it(tmp_path):
         assert np.median(np.abs(ranges[both] - exact[both])) < 0.01
 
 
-def explore(out: Path, floors: str, minutes: str) -> list[list[str]]:
+def explore(out: Path, floors: str, minutes: str, *more: str) -> list[list[str]]:
     """Run ``isaac_explore.py``, and return the words of the table it prints. The last line is not one of a robot."""
     script = ROOT / "indoor" / "scripts" / "isaac_explore.py"
-    options = ["--floors", floors, "--minutes", minutes, "--device", DEVICE, "--out", out]
+    options = ["--floors", floors, "--minutes", minutes, "--device", DEVICE, "--out", out, *more]
     done = subprocess.run([sys.executable, script, *options], capture_output=True, text=True, timeout=900)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
     lines = done.stdout.splitlines()
@@ -181,6 +198,16 @@ def test_two_robots_explore_their_floors_and_come_back(tmp_path):
         assert distances[-1] < 0.6
         odometry = np.loadtxt(tmp_path / f"floor_{seed}.log", skiprows=1, usecols=(1, 2))
         assert np.hypot(*(odometry - way[:, 1:3]).T).max() > 0.1  # and this drifts away from where it is
+
+
+@needs_policy
+@needs_isaac_sim
+@needs_pilot
+def test_a_robot_finds_somebody_and_walks_round_them(tmp_path):
+    """Rubble closes the door of the first room. There is one person in it, and five are elsewhere."""
+    line, last = explore(tmp_path, "306", "4", "--people")
+    assert line[:2] == ["306", "back"] and " ".join(last[:4]) == "1 of 1 robots"
+    assert " ".join(line[-6:]) == "1 of 6 0 0.0 s"  # found, others taken for people, and how long it was over somebody
 
 
 @needs_policy
