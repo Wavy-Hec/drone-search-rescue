@@ -98,50 +98,32 @@ def pins_from_data(data: dict | list, *, confirmed_only: bool = True, source: st
     """Pins from a list of records or a dict that holds one: the ground station's ``detections.json``, the objects of
     a site's ground truth, or a hand-written ``{"pins": [{"class": "person", "x": 1.0, "y": 2.0}]}``.
 
-    Records without a class or a position are skipped. ``source`` names the data in error messages.
+    Every record needs a class, ``x`` and ``y``. ``source`` names the data in error messages.
     """
-    items = data
-    if isinstance(data, dict):
-        lists = (data.get(key) for key in ("objects", "pins", "detections", "finds", "items"))
-        items = next((v for v in lists if isinstance(v, list)), None)
-        if items is None:
-            raise ValueError(f"{source}: no list of pins found (expected 'objects', 'pins' or 'detections')")
-    if not isinstance(items, list):
-        raise ValueError(f"{source}: pins must be a list")
-    pins = [_pin_from_record(d, i) for i, d in enumerate(items) if isinstance(d, dict)]
-    return [p for p in pins if p is not None and (p.confirmed or not confirmed_only)]
+    records = data.get("objects", data.get("pins")) if isinstance(data, dict) else data
+    if not isinstance(records, list) or not all(isinstance(d, dict) for d in records):
+        raise ValueError(f"{source}: no list of pins found (expected 'objects' or 'pins', with a record for each)")
+    pins = [_pin_from_record(d, i, source) for i, d in enumerate(records)]
+    return [p for p in pins if p.confirmed or not confirmed_only]
 
 
-def _first(record: dict, *keys: str):
-    """The first of the record's ``keys`` that has a value, else None."""
-    return next((record[k] for k in keys if record.get(k) is not None), None)
-
-
-def _pin_from_record(d: dict, index: int) -> Pin | None:
-    # A ground-truth record has its class in "category" (a tree's "class" is null) and a unique "name" (person_03).
-    label = _first(d, "class", "label", "cls", "category", "name")
-    # The centre of the object comes first: the origin of a lying person is at the feet.
-    position = _first(d, "center", "centre")
-    if position is None and "x" in d and "y" in d:
-        position = (d["x"], d["y"], d.get("z", math.nan))
-    if position is None:
-        position = _first(d, "position", "pos", "xy", "xyz", "world")
-    if label is None or position is None:
-        return None
+def _pin_from_record(d: dict, index: int, source: str) -> Pin:
+    label = d.get("class") or d.get("category")  # the "class" of a tree is null
+    if label is None or "x" not in d or "y" not in d:
+        raise ValueError(f"{source}: pin {index} needs a 'class', 'x' and 'y', but it is {d}")
     label = str(label).strip().lower().replace(" ", "_")
-    radius = d.get("radius", d.get("footprint_radius"))
-    confidence = d.get("confidence", d.get("conf"))
-    is_ground_truth = "name" in d and "id" in d and d.get("category") is not None
+    radius = d.get("radius")
+    is_ground_truth = "name" in d and "id" in d and d.get("category") is not None  # its name, person_03, is unique
     return Pin(
         id=str(d["name"] if is_ground_truth else d.get("id", index)),
         label=label,
-        x=float(position[0]),
-        y=float(position[1]),
-        z=float(position[2]) if len(position) > 2 else math.nan,
-        confidence=math.nan if confidence is None else float(confidence),
+        x=float(d["x"]),
+        y=float(d["y"]),
+        z=float(d.get("z", math.nan)),
+        confidence=float(d.get("confidence", math.nan)),
         confirmed=bool(d.get("confirmed", True)),
         radius=None if radius is None else float(radius),
-        polygon=_outline(d.get("footprint_xy", d.get("footprint"))),
+        polygon=_outline(d.get("footprint_xy")),
         pose=str(d.get("pose") or ""),
         face_xy=_face_xy(d, label),
     )

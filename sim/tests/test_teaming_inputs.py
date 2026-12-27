@@ -40,8 +40,7 @@ def test_load_pins_drone_gcs_and_plain_formats(tmp_path):
         person,
         {"id": 2, "class": "car", "x": 7.5, "y": -14.8, "confirmed": True},
         {"id": 3, "class": "person", "x": 1.0, "y": 1.0, "confirmed": False},
-        {"id": 4, "label": "Traffic Cone", "position": [3.0, 4.0, 0.1]},
-        {"id": 5, "x": 1.0},  # malformed: skipped
+        {"id": 4, "class": "Traffic Cone", "x": 3.0, "y": 4.0},
     ]
     gcs = _write(tmp_path / "detections.json", {"frame": "world (local ENU) [m]", "objects": objects})
     pins = load_pins(gcs)
@@ -49,12 +48,22 @@ def test_load_pins_drone_gcs_and_plain_formats(tmp_path):
     assert pins[0].label == "person" and abs(pins[0].confidence - 0.92) < 1e-12 and pins[0].z == 3.5
     assert pins[2].label == "traffic_cone" and (pins[2].x, pins[2].y) == (3.0, 4.0)
     assert len(load_pins(gcs, confirmed_only=False)) == 4
-    (p,) = load_pins(_write(tmp_path / "pins.json", [{"class": "crate", "xy": [1, 2], "radius": 1.5}]))
+    (p,) = load_pins(_write(tmp_path / "pins.json", [{"class": "crate", "x": 1, "y": 2, "radius": 1.5}]))
     assert p.label == "crate" and p.radius == 1.5 and p.id == "0"
-    wrapped = _write(tmp_path / "wrapped.json", {"pins": [{"cls": "barrel", "pos": [0, 0]}]})
+    wrapped = _write(tmp_path / "wrapped.json", {"pins": [{"class": "barrel", "x": 0, "y": 0}]})
     assert load_pins(wrapped)[0].label == "barrel"
-    with pytest.raises(ValueError):
-        load_pins(_write(tmp_path / "bad.json", {"nothing": 1}))
+    for bad in ({"nothing": 1}, {"pins": ["person"]}):
+        with pytest.raises(ValueError, match="bad.json: no list of pins"):
+            load_pins(_write(tmp_path / "bad.json", bad))
+
+
+@pytest.mark.parametrize(
+    "record", [{"class": "person", "x": 1.0}, {"x": 1.0, "y": 2.0}, {"cls": "person", "pos": [1.0, 2.0]}]
+)
+def test_a_pin_without_a_class_or_a_place_is_refused(record):
+    pins = [{"class": "person", "x": 0.0, "y": 0.0}, record]
+    with pytest.raises(ValueError, match="mine.json: pin 1 "):
+        pins_from_data(pins, source="mine.json")
 
 
 def test_ground_truth_records_become_pins_with_exact_footprints():
@@ -65,10 +74,10 @@ def test_ground_truth_records_become_pins_with_exact_footprints():
             "class": "person",
             "category": "person",
             "pose": "lying_face_down",
-            "x": -4.2,
-            "y": -11.0,
-            "position": [-4.2, -11.0, 0.0],
-            "center": [-5.09, -10.97, 0.22],
+            "x": -5.09,
+            "y": -10.97,
+            "z": 0.22,
+            "position": [-4.2, -11.0, 0.0],  # the feet
             "footprint_xy": [[-6.0, -11.3], [-4.2, -11.3], [-4.2, -10.6], [-6.0, -10.6]],
         },
         {
@@ -78,7 +87,6 @@ def test_ground_truth_records_become_pins_with_exact_footprints():
             "category": "tree",
             "x": 3.0,
             "y": 4.0,
-            "center": [3.0, 4.0, 2.0],
             "footprint_xy": [[2.5, 3.5], [3.5, 3.5], [3.5, 4.5], [2.5, 4.5]],
         },
         {"id": 0, "name": "landing_pad_00", "class": "landing_pad", "category": "landing_pad", "x": -23, "y": -18},
