@@ -20,7 +20,6 @@ Needs OpenCV, the film ffmpeg.
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -30,22 +29,18 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from draw_map import read_map
-from draw_movie import with_title
+from draw_movie import BEAM, FREE, ROBOT, SHIFT, UNKNOWN, WALL, WAY, with_title, write_video
 from indoor_sar.people import Body, read_people
-from indoor_sar.pilot import MAP_CELL, UNSEEN, from_start, read_moment, start_of, to_floor
+from indoor_sar.pilot import MAP_CELL, UNSEEN, from_start, read_map, read_moment, start_of, to_floor
 
-FPS = 12
 SCALE, EDGE = 40, 0.4  # [px/m], and what to show around the floor [m]
 PIXEL = 0.1  # of the floor plan [m]
 FRONT, SIDE = 0.45, 0.22  # the robot, from its middle [m]
-UNKNOWN, HIDDEN_WALL, FREE, WALL = (222, 222, 222), (196, 196, 196), (255, 255, 255), (25, 25, 25)  # blue, green, red
-WAY, ROBOT, BEAM, PLAN = (48, 114, 244), (224, 125, 37), (250, 226, 200), (90, 160, 30)
+HIDDEN_WALL, PLAN = (196, 196, 196), (90, 160, 30)  # blue, green, red, as OpenCV has them
 NOT_SEARCHED, VIEW = (196, 238, 255), (170, 214, 255)
 PERSON, HIDDEN_PERSON, FOUND = (120, 120, 120), (185, 185, 185), (40, 40, 214)
 MARK = 9  # the radius of a disc [px]
 EYE, WIDE, FAR = 0.4, 1.52, 6.0  # the camera: how far ahead of the middle of the robot [m], its angle, how far it sees
-SHIFT = 4  # OpenCV draws on whole pixels; with the last 4 bits as fraction lines get smooth
 
 
 def view(here: np.ndarray, ahead: np.ndarray, hits: np.ndarray) -> np.ndarray:
@@ -141,12 +136,7 @@ def main() -> None:
     shown = moments[:: args.every]
     if shown[-1] != moments[-1]:
         shown.append(moments[-1])
-    height, width = picture(floor, shown[0], args.title).shape[:2]
-    command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}"]
-    command += ["-r", str(FPS), "-i", "-", "-c:v", "libx264rgb", "-qp", "0", str(args.out)]
-    with subprocess.Popen(command, stdin=subprocess.PIPE) as ffmpeg:
-        for path in shown:
-            ffmpeg.stdin.write(picture(floor, path, args.title, people).tobytes())
+    write_video(args.out, (picture(floor, path, args.title, people) for path in shown))
     print(f"{args.out}: {len(shown)} pictures")
 
 

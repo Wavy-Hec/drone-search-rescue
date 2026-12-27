@@ -20,22 +20,15 @@ import numpy as np
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from evaluate_trajectory import errors, read_tum
+from evaluate_trajectory import errors, read_log, read_tum
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "indoor"), str(ROOT / "sim" / "src")]
 
-CELL = 0.05  # of the map run_log writes; its middle is the start of the drive [m]
+from indoor_sar.pilot import MAP_CELL, read_map
+
 INK, SOFT, FRAME, POINTS = "#191919", "#666666", "#d0d0d0", "#8a8a8a"
 TRUE, THOUGHT = "#257de0", "#f47230"
-
-
-def read_map(path: Path) -> np.ndarray:
-    with open(path, "rb") as file:
-        file.readline()
-        width, height = map(int, file.readline().split())
-        file.readline()
-        return np.frombuffer(file.read(), np.uint8).reshape(height, width)
 
 
 def walls(ranges: np.ndarray, head: list[float], poses: np.ndarray) -> np.ndarray:
@@ -56,7 +49,7 @@ def draw_maps(
     points = walls(rows[::every, 4:], head, rows[::every, 1:4])
     axes[0].plot(points[:, 0], points[:, 1], ",", color=POINTS, alpha=0.35, rasterized=True)
 
-    (x, y), half = rows[0, 1:3], CELL * np.array(grid.shape[::-1]) / 2
+    (x, y), half = rows[0, 1:3], MAP_CELL * np.array(grid.shape[::-1]) / 2  # the drive starts in the middle of the map
     extent = (x - half[0], x + half[0], y - half[1], y + half[1])
     axes[1].imshow(grid, cmap="gray", vmin=0, vmax=254, extent=extent, interpolation="nearest")
 
@@ -65,7 +58,7 @@ def draw_maps(
             axis.plot(truth[:, 1], truth[:, 2], color=TRUE, lw=3.2, label="where the robot really was")
         axis.plot(path[:, 0], path[:, 1], color=THOUGHT, lw=1.4, label="where it thought it was")
 
-    black = np.argwhere(np.flipud(grid) == 0)[:, ::-1] * CELL + [extent[0], extent[2]]
+    black = np.argwhere(np.flipud(grid) == 0)[:, ::-1] * MAP_CELL + [extent[0], extent[2]]
     low, high = np.percentile(black, [0.1, 99.9], axis=0)  # without the few cells drawn far outside
     return low - 1.7, high + 1.7
 
@@ -91,9 +84,7 @@ def main() -> None:
     args = parser.parse_args()
     args.out.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(args.log) as file:
-        head = [float(v) for v in file.readline().split()]
-        rows = np.loadtxt(file)
+    head, rows = read_log(args.log)
     slam, grid = read_tum(args.trajectory), read_map(args.map)
     truth = read_tum(args.truth) if args.truth else None
     titles = ["By its odometry alone", "With the SLAM"]

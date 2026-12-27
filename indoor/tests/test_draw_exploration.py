@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import sys
 
 import numpy as np
@@ -115,15 +114,12 @@ def test_six_moments_fit_into_one_picture(film, monkeypatch):
     assert cv2.imread(str(out)).shape == (2 * height, 3 * (width + 16), 3)
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 @pytest.mark.parametrize("film", [(0.0, 0.0, 0.0)], indirect=True)
-@pytest.mark.parametrize(("every", "pictures"), [(1, 7), (3, 3), (4, 3)])
-def test_a_film_ends_with_the_last_moment_and_shows_none_twice(film, monkeypatch, every, pictures):
-    out = film / "new" / "explore.mkv"
-    run(film, monkeypatch, out, "--title", "", "--every", str(every))
-    video, shown = cv2.VideoCapture(str(out)), []
-    while (image := video.read()[1]) is not None:
-        shown.append(image)
-    assert len(shown) == pictures
+@pytest.mark.parametrize(("every", "seconds"), [(1, range(0, 70, 10)), (3, [0, 30, 60]), (4, [0, 40, 60])])
+def test_a_film_ends_with_the_last_moment_and_shows_none_twice(film, monkeypatch, every, seconds):
+    shown = []
+    monkeypatch.setattr(drawing, "write_video", lambda out, pictures: shown.extend(pictures))
+    run(film, monkeypatch, film / "explore.mkv", "--title", "", "--every", str(every))
     floor = cv2.imread(str(film / "floor.pgm"), cv2.IMREAD_GRAYSCALE)
-    np.testing.assert_array_equal(shown[-1], drawing.picture(floor, film / "film" / "000060.txt", ""))
+    moments = [drawing.picture(floor, film / "film" / f"{second:06d}.txt", "") for second in seconds]
+    np.testing.assert_array_equal(shown, moments)

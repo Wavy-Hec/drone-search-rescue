@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from evaluate_trajectory import read_tum
+from evaluate_trajectory import read_log, read_tum
 
 NEAR, TURNED = 1.0, 0.6  # two scans are from the same place when the robot stood this close [m] and turned [rad]
 FITS = 0.08  # a point lies on the other scan when it is this close to it [m]
@@ -133,9 +133,7 @@ def main() -> None:
     parser.add_argument("trajectory", type=Path, help="what run_log --corrected wrote")
     parser.add_argument("--pairs", type=int, default=300, help="returns to try")
     args = parser.parse_args()
-    with open(args.log) as file:
-        first, step, *_, time_step = map(float, file.readline().split())
-        rows = np.loadtxt(file)
+    (first, step, *_, time_step), rows = read_log(args.log)
     if time_step > 0:
         rows = rows[:-1]  # run_log leaves out the last scan of a laser that turns
     trajectory = read_tum(args.trajectory)

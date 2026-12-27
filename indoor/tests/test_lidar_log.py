@@ -10,8 +10,9 @@ import numpy as np
 import pytest
 
 import make_lidar_log as maker
-from evaluate_trajectory import errors, read_tum
+from evaluate_trajectory import errors, read_log, read_tum
 from indoor_sar.lidar_log import DriveLog
+from indoor_sar.people import Shot, Sighting
 from indoor_sar.standin import cast, exploration_path, legs, make_floor
 
 
@@ -134,6 +135,16 @@ def test_a_reader_gets_what_the_robot_measured_and_nothing_else(tmp_path):
     assert reader.getvalue() == (tmp_path / "drive.log").read_text()
     odometry = np.array([line.split()[1:4] for line in reader.getvalue().splitlines()[1:]], dtype=float)
     assert 0.005 < np.abs(odometry[-1] - pose).max() < 0.3  # not the true pose
+
+
+def test_a_log_is_read_back_without_what_the_camera_has_seen(tmp_path):
+    with DriveLog(tmp_path / "drive", rays=4, range_noise=0.0, drift=0.0) as log:
+        log.add(0.0, np.zeros(3), np.array([1.0, 2.0, 3.0, math.inf]))
+        log.picture(Shot([Sighting(0.8, np.array([[1.0, 0.5]]))], np.array([[1.0, 0.5], [2.0, 0.1]])))
+        log.add(0.1, np.array([0.05, 0.0, 0.0]), np.full(4, 2.5))
+    head, rows = read_log(tmp_path / "drive.log")
+    assert head == pytest.approx([-math.pi, math.pi / 2, 0.1, 8.0, 0.12, 0.0, 0.0])
+    assert rows.tolist() == [[0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, math.inf], [0.1, 0.05, 0.0, 0.0, 2.5, 2.5, 2.5, 2.5]]
 
 
 def test_a_log_can_be_read_while_it_is_written(tmp_path):

@@ -24,6 +24,16 @@ def read_tum(path: Path) -> np.ndarray:
     return np.column_stack([rows[:, 0], rows[:, 1], rows[:, 2], 2.0 * np.arctan2(rows[:, 6], rows[:, 7])])
 
 
+def read_log(path: Path) -> tuple[list[float], np.ndarray]:
+    """The first line of a recorded drive, and a row ``t, x, y, yaw, ranges ...`` for every scan.
+
+    What a camera has seen is left out. The format is in ``indoor_sar/lidar_log.py``.
+    """
+    with open(path) as file:
+        head = [float(word) for word in file.readline().split()]
+        return head, np.loadtxt((line for line in file if not line[0].isalpha()), ndmin=2)
+
+
 def align(estimate: np.ndarray, truth: np.ndarray) -> tuple[np.ndarray, float]:
     """The points ``estimate`` ``(N, 2)`` moved and turned to fit ``truth`` best, and the turn."""
     a, b = estimate - estimate.mean(axis=0), truth - truth.mean(axis=0)

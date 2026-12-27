@@ -121,9 +121,7 @@ def test_the_picture_shows_the_walls_where_they_are(tmp_path):
     truth = maker.drive(np.array([[1.0 + 0.1 * i, 2.0] for i in range(30)]))
     with DriveLog(tmp_path / "room", sensor=maker.SENSOR, range_noise=0.0) as log:
         maker.record(log, room(42, 52), truth)
-    with open(tmp_path / "room.log") as file:
-        head = [float(v) for v in file.readline().split()]
-        rows = np.loadtxt(file)
+    head, rows = draw.read_log(tmp_path / "room.log")
     ends = draw.walls(rows[:, 4:], head, draw.read_tum(tmp_path / "room.truth.tum")[:, 1:4])
     np.testing.assert_allclose([ends.min(axis=0), ends.max(axis=0)], [[0.1, 0.1], [5.1, 4.1]], atol=0.02)
 

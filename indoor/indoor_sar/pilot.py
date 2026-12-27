@@ -15,7 +15,7 @@ from .people import Shot, Sighting
 
 PROGRAM = Path(__file__).resolve().parents[1] / "explorer" / "build" / "pilot"
 MAP_CELL = 0.05  # of the SLAM [m]
-UNSEEN = 205  # a pixel of the map in a film. Walls are darker, free floor is brighter
+UNSEEN = 205  # a pixel of a map where nothing has been seen. Walls are darker, free floor is brighter
 
 
 class Answer(NamedTuple):
@@ -102,18 +102,25 @@ class SimulatedCamera(Program):
         return Shot(people, self.numbers().reshape(-1, 2))
 
 
+def read_map(path: Path) -> np.ndarray:
+    """The pixels of a floor plan or of a map, a grey image in the format PGM. Its first row is at the top."""
+    with open(path, "rb") as file:
+        file.readline()
+        width, height = map(int, file.readline().split())
+        file.readline()
+        return np.frombuffer(file.read(), np.uint8).reshape(height, width)
+
+
 def read_moment(path: Path) -> tuple[np.ndarray, dict[str, list[np.ndarray]]]:
     """What the pilot wrote for a film at one moment, ``path`` with .pgm and with .txt, see ``explorer/src/film.hpp``.
 
     Returns the image of the map, and the points ``(N, 2)`` of every line of the text [m] by what they are.
     """
-    width, height = map(int, path.with_suffix(".pgm").read_bytes().split(b"\n", 2)[1].split())
-    pixels = np.frombuffer(path.with_suffix(".pgm").read_bytes()[-width * height :], np.uint8)
     points: dict[str, list[np.ndarray]] = {}
     for line in path.with_suffix(".txt").read_text().splitlines():
         what, *numbers = line.split()
         points.setdefault(what, []).append(np.array(numbers, dtype=float).reshape(-1, 2))
-    return pixels.reshape(height, width), points
+    return read_map(path.with_suffix(".pgm")), points
 
 
 def to_floor(start: np.ndarray, points: np.ndarray) -> np.ndarray:
