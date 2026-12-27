@@ -16,11 +16,10 @@ import pytest
 
 from _planning import grid_of, reference_costs
 from drone_lab.mapping import GridSpec
-from drone_lab.paths import Area
+from drone_lab.paths import Area, polyline_length
 from drone_lab.teaming.inputs import Pin, pins_from_data
 from drone_lab.teaming.planner import direction_costs
 from drone_lab.teaming.plots import plot_tour
-from drone_lab.teaming.polyline import polyline_length
 from drone_lab.teaming.robots import ROBOTS
 from drone_lab.teaming.tour import (
     HELD_KARP_MAX_GOALS,

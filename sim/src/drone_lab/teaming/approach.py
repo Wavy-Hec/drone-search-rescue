@@ -13,12 +13,13 @@ from itertools import count
 import numpy as np
 from numpy.typing import ArrayLike
 
-from drone_lab.paths import cumulative_length
+from drone_lab.paths import cumulative_length, polyline_length
 
 from .localization import wrap_angle
+from .outcome import outline_distance
 from .planner import PlanResult, astar, cost_to_come, direction_costs, json_xy, no_climb_masks, plan_path
-from .polyline import SPACING_M, path_cost, polyline_length, resample_polyline, smooth_path
-from .traversability import Footprint, TraversabilityMap, cell_window, points_in_polygon
+from .polyline import SPACING_M, evenly_spaced, path_cost, smooth_path
+from .traversability import Footprint, TraversabilityMap, cell_window
 
 # flaws of a leg that is taken for want of a better one
 STEEP_START = "steep_start"  # it starts on ground too steep to turn on
@@ -83,17 +84,9 @@ class Approach:
 
 def footprint_distance(goal: Footprint, xy: ArrayLike) -> np.ndarray:
     """Distance of points ``(N, 2)`` to a footprint [m], 0 inside."""
-    points = np.asarray(xy, dtype=float)
     if goal.polygon is None:
-        return np.maximum(np.linalg.norm(points - [goal.x, goal.y], axis=1) - goal.radius, 0.0)
-    corners = np.asarray(goal.polygon, dtype=float)
-    edges = np.roll(corners, -1, axis=0) - corners
-    from_corner = points[:, None, :] - corners[None]
-    squared_length = np.maximum(np.einsum("kj,kj->k", edges, edges), 1e-18)  # a corner may be there twice
-    along = np.einsum("nkj,kj->nk", from_corner, edges) / squared_length
-    nearest = corners[None] + np.clip(along, 0.0, 1.0)[..., None] * edges[None]
-    distance = np.min(np.linalg.norm(points[:, None, :] - nearest, axis=2), axis=1)
-    return np.where(points_in_polygon(points[:, 0], points[:, 1], corners), 0.0, distance)
+        return np.maximum(np.linalg.norm(np.asarray(xy) - [goal.x, goal.y], axis=1) - goal.radius, 0.0)
+    return outline_distance(xy, goal.polygon)
 
 
 def stand_off_point(goal: Footprint, bearing_rad: float, distance_m: float) -> np.ndarray:
@@ -285,7 +278,7 @@ def _plan_route(
     )
     raw = np.vstack([np.column_stack(tmap.cell_to_world(*cells.T)), a.leg_start_xy])
     shortcut, to_leg = smooth_path(tmap, raw)
-    path = np.vstack([to_leg, resample_polyline(np.vstack([a.leg_start_xy, a.stop_xy]), SPACING_M)[1:]])
+    path = np.vstack([to_leg, evenly_spaced(np.vstack([a.leg_start_xy, a.stop_xy]), SPACING_M)[1:]])
     cost = path_cost(tmap, path)
     max_turn_deg = min(cfg.max_steep_turn_deg, cfg.max_junction_deg) if leg.steep_start else cfg.max_junction_deg
     if math.isinf(cost) or _turn_onto(to_leg, candidate.direction, cfg.lookahead_m) > max_turn_deg:

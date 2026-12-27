@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from _planning import grid_of, reference_costs
+from drone_lab.paths import polyline_length
 from drone_lab.teaming.planner import (
     astar,
     cost_to_come,
@@ -18,7 +19,7 @@ from drone_lab.teaming.planner import (
     reachable_cells,
     reachable_mask,
 )
-from drone_lab.teaming.polyline import path_cost, polyline_length, resample_polyline, shortcut_path
+from drone_lab.teaming.polyline import evenly_spaced, path_cost, shortcut_path
 from drone_lab.teaming.traversability import Footprint, TraversabilityCfg, compute_traversability
 
 SQRT2 = math.sqrt(2.0)
@@ -249,8 +250,8 @@ def test_shortcuts_do_not_raise_the_cost():
     assert math.isfinite(path_cost(t, short)) and path_cost(t, short) <= 1.02 * path_cost(t, raw) + 1e-9
 
 
-def test_resample_polyline():
-    line = resample_polyline(np.array([[0.0, 0.0], [3.0, 0.0], [3.0, 4.0], [3.0, 4.0]]), 0.25)
+def test_evenly_spaced():
+    line = evenly_spaced(np.array([[0.0, 0.0], [3.0, 0.0], [3.0, 4.0], [3.0, 4.0]]), 0.25)
     assert np.allclose(line[0], [0, 0]) and np.allclose(line[-1], [3, 4])
     assert abs(polyline_length(line) - 7.0) < 1e-6
     spacing = np.linalg.norm(np.diff(line, axis=0), axis=1)

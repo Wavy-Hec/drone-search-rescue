@@ -14,7 +14,9 @@ from scipy import ndimage
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, dijkstra
 
-from .polyline import SPACING_M, path_cost, polyline_length, resample_polyline, smooth_path
+from drone_lab.paths import polyline_length
+
+from .polyline import SPACING_M, evenly_spaced, path_cost, smooth_path
 from .traversability import TraversabilityMap
 
 if TYPE_CHECKING:
@@ -340,7 +342,7 @@ def plan_path(
     if smooth:
         res.shortcut_xy, res.path_xy = smooth_path(tmap, res.raw_xy, spacing)
     else:
-        res.shortcut_xy, res.path_xy = res.raw_xy, resample_polyline(res.raw_xy, spacing)
+        res.shortcut_xy, res.path_xy = res.raw_xy, evenly_spaced(res.raw_xy, spacing)
     res.path_cost = path_cost(tmap, res.path_xy)
     res.path_z = tmap.height_at(res.path_xy)
     res.success = True

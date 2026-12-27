@@ -1,4 +1,4 @@
-"""Routes as lines of points ``(N, 2)`` [m]: their length, their cost on the map, shortcuts and rounded corners."""
+"""Routes as lines of points ``(N, 2)`` [m]: their cost on the map, shortcuts, rounded corners and even spacing."""
 
 from __future__ import annotations
 
@@ -14,11 +14,7 @@ SPACING_M = 0.1  # between the points of a finished route
 MAX_SHORTCUT_M = 8.0  # keeps the search for shortcuts short and the route near the planned one
 
 
-def polyline_length(xy: np.ndarray) -> float:
-    return float(np.sum(np.linalg.norm(np.diff(xy, axis=0), axis=1)))
-
-
-def resample_polyline(xy: np.ndarray, spacing: float) -> np.ndarray:
+def evenly_spaced(xy: np.ndarray, spacing: float) -> np.ndarray:
     """Evenly spaced points along the line, at most ``spacing`` apart, both ends included."""
     distinct = np.linalg.norm(np.diff(xy, axis=0), axis=1) > 1e-9
     xy = xy[np.concatenate([[True], distinct])]
@@ -40,7 +36,10 @@ def steps(xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _densify(xy: np.ndarray, spacing: float) -> np.ndarray:
-    """Points on the line at most ``spacing`` apart, every corner included."""
+    """Points on the line at most ``spacing`` apart, every corner included.
+
+    ``paths.resample_polyline`` rounds the number of points differently, which would change the plans.
+    """
     pieces = [xy[:1]]
     for a, b in zip(xy[:-1], xy[1:], strict=True):
         n = max(1, math.ceil(np.linalg.norm(b - a) / spacing))
@@ -111,7 +110,7 @@ def smooth_path(tmap: TraversabilityMap, xy: np.ndarray, spacing: float = SPACIN
 
     short = shortcut_path(tmap, xy)
     if len(short) < 3:
-        return short, resample_polyline(short, spacing)
+        return short, evenly_spaced(short, spacing)
     smooth = _round_corners(short)
     if not walkable(smooth):  # then each corner on its own, between the middles of its two sides
         pieces = [short[:1]]
@@ -122,4 +121,4 @@ def smooth_path(tmap: TraversabilityMap, xy: np.ndarray, spacing: float = SPACIN
         smooth = np.vstack([*pieces, short[-1:]])
         if not walkable(smooth):
             smooth = short
-    return short, resample_polyline(smooth, spacing)
+    return short, evenly_spaced(smooth, spacing)

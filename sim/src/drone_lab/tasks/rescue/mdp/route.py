@@ -7,6 +7,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from drone_lab.paths import cumulative_length
+
 
 @dataclass
 class Route:
@@ -20,8 +22,7 @@ class Route:
     @classmethod
     def from_points(cls, xy: np.ndarray, z: np.ndarray, final_leg_m: float = 0.0) -> Route:
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
-        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))])
-        return cls(xy, s, np.asarray(z, dtype=float).ravel(), float(final_leg_m))
+        return cls(xy, cumulative_length(xy), np.asarray(z, dtype=float).ravel(), float(final_leg_m))
 
     @property
     def length(self) -> float:
