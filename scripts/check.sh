@@ -17,15 +17,8 @@ run_pytest() { (cd "$1" && "$PYTHON" -m pytest -q -rs -p no:cacheprovider tests)
 run_lint() { ruff check . && ruff format --check .; }
 run_sim() { run_pytest sim; }
 run_gcs() { run_pytest gcs; }
+run_quadruped() { run_pytest quadruped; }
 run_indoor() { run_pytest indoor; }
-
-run_quadruped() {
-  local rc=0
-  run_pytest quadruped || rc=$?
-  ((rc == 5)) || return "$rc"
-  # pytest exits with 5 when it runs no test at all
-  echo "quadruped: every test was skipped (they need Isaac Lab)"
-}
 
 # Needs CMake, a C++17 compiler, libeigen3-dev and libgtest-dev. The ROS 2 nodes are left out: colcon builds those.
 run_cpp() {
