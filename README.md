@@ -2,8 +2,8 @@
 
 Two robots for the search after a disaster, in NVIDIA Isaac Sim. A drone maps the site and finds the people, and a
 custom four-legged robot walks over the rubble to one of them. Inside damaged buildings, where there is no GPS, that
-robot explores on its own, with a LiDAR SLAM and an explorer in C++ that also run as ROS 2 nodes. They use no SLAM or
-navigation library, only Eigen.
+robot explores on its own and looks for people, with a LiDAR SLAM and an explorer in C++ that also run as ROS 2 nodes.
+They use no SLAM or navigation library, only Eigen.
 
 [![tests](https://github.com/Wavy-Hec/drone-search-rescue/actions/workflows/tests.yml/badge.svg)](https://github.com/Wavy-Hec/drone-search-rescue/actions/workflows/tests.yml)
 ![Isaac Sim 6.2](https://img.shields.io/badge/Isaac%20Sim-6.2-76B900?logo=nvidia&logoColor=white)
@@ -51,16 +51,29 @@ Inside there is no GPS and no map. The robot carries a laser, and the SLAM draws
 place on that map. When the robot comes back to a place it knows, the SLAM
 [closes the loop](indoor/README.md#closing-loops) and corrects the whole map. The explorer looks where the map still
 ends, plans the way and goes there, until nothing is left that it can get to. In simulation the four-legged robot
-searches a building like this on its own. Finding people on the way comes next.
+searches a building like this on its own.
 
 <p align="center">
   <img src="docs/media/explore_walking.gif" width="900"
        alt="A four-legged robot walks from room to room through a building with rubble in it. Next to it its map grows with every door it passes, until all rooms are on it and it is back where it started">
 </p>
 
-The robot in a building it has never seen, simulated in Isaac Lab, 5 minutes in 25 seconds. Right: what it knows, in
-white. Orange is the way it has walked. Green are the places where its map ends, and the way it wants to go next.
-[How it decides](indoor/README.md#how-it-decides-where-to-go)
+The robot in a building it has never seen, simulated in Isaac Lab, 5 minutes in 25 seconds. Left: drawn from the recorded
+walk, not by Isaac Sim. Right: what it knows, in white. Orange is the way it has walked. Green are the places where its
+map ends, and the way it wants to go next. [How it decides](indoor/README.md#how-it-decides-where-to-go)
+
+With a camera it also looks for people. It goes on until the camera has looked into every corner, puts everybody it finds
+on the map, and walks round them. A detector makes the same mistake again and again, so the robot looks from several sides
+before it is sure. [How it finds people](indoor/README.md#how-it-finds-people)
+
+<p align="center">
+  <img src="docs/media/find_people.gif" width="780"
+       alt="Left, the camera of the robot: somebody lies on the floor of a damaged room, and a detector draws a box around them. Right, the map: a red disc appears where they lie, and the robot walks round them">
+</p>
+
+A simple simulated robot in rendered rooms, 30 seconds in 10. Left: what its camera sees, with the boxes of a real
+detector, YOLO26n. Right: what the robot knows. White is floor the camera has searched, yellow only the laser has seen. A ring is somebody who may be
+there, a red disc somebody it is sure about. The grey bars are all the people in the building.
 
 <p align="center">
   <img src="indoor/docs/real-robot.png" width="900"
@@ -75,11 +88,13 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 | | |
 |---|---|
 | People found by the drone, one flight | all 10 in the survey area, no false alarm, placed 6 cm off on average |
-| Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107 |
+| Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107. On [real drone photos](gcs/README.md#on-real-photos) it finds fewer people than the stock model |
 | Walking to a person, 32 robots at a time | on the drone's map 160 of 160 arrived, on routes to five people; on ten layouts of the site, with the simulator's own map, 320 of 320 |
 | LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.8 cm off on average, with a laser that stays level and measures all rays at once; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
-| Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall; 3.2 minutes and 88 m on average |
+| Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall with its trunk, hips or thighs; 3.2 minutes and 88 m on average |
 | The same with a simple robot in a 2-D simulator, 100 new floors | on all of them it saw everything it could get to, touched no wall and came back; 3.8 minutes and 107 m on average |
+| Looking for people with a [real detector on rendered pictures](indoor/README.md#looking-for-people), 10 new floors | found 21 of the 22 people it could get near, touched nobody, and took one heap of rubble for a person |
+| The same with a simulated camera that makes the same mistakes, 100 new floors | found 230 of the 260 people it could get near; 5.6 minutes and 140 m on average |
 | LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 1 cm apart (median), 5 cm at most |
 
 Everything else is simulation. None of it has run on a real robot yet.
@@ -102,7 +117,7 @@ There are two conda environments:
 
 | Environment | Set-up |
 |---|---|
-| `env_isaaclab` | Isaac Sim 6.2 and Isaac Lab 3.0 ([guide](https://isaac-sim.github.io/IsaacLab/)), then `python -m pip install --no-deps -e quadruped -e indoor` |
+| `env_isaaclab` | Isaac Sim 6.2 and Isaac Lab 3.0 ([guide](https://isaac-sim.github.io/IsaacLab/v3.0.0/source/isaaclab/installation.html)), then `python -m pip install --no-deps -e quadruped -e indoor` |
 | `vision` | `conda create -n vision python=3.12 && conda activate vision`, [PyTorch](https://pytorch.org/get-started/locally/), then `python -m pip install -e "gcs[gcs]"` |
 
 ```bash
@@ -121,7 +136,7 @@ drone. That needs Ubuntu with Python 3.12 and about 150 MB of packages, but no c
 ```bash
 sudo apt install cmake g++ libeigen3-dev libgtest-dev python3-venv
 python3 -m venv .venv && source .venv/bin/activate
-python -m pip install -e gcs opencv-python pillow scipy matplotlib
+python -m pip install -e gcs opencv-python pillow
 scripts/check.sh lidar_slam explorer                             # builds and tests the SLAM and the explorer
 mkdir -p logs/film
 indoor/explorer/build/explore_floor indoor/explorer/floors/floor_202.pgm --seed 202 --film logs/film
@@ -185,6 +200,7 @@ redistributed here.
 - [RSL-RL](https://github.com/leggedrobotics/rsl_rl) (BSD-3-Clause): the PPO implementation used for training.
 - [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (AGPL-3.0): the YOLO26n detector and its training
   code.
-- The Unitree Go2 and its rough-terrain task from Isaac Lab: the fallback robot of the rescue finale.
+- The Unitree Go2 and its rough-terrain task from Isaac Lab: another robot for the walk to a person (`--robot go2`).
+- The recording of the Intel Research Lab in Seattle: Dieter Fox, *intel_lab*, Radish data sets, public domain (CC0).
 
 Made by Hector Lugo ([@Wavy-Hec](https://github.com/Wavy-Hec)).
