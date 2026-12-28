@@ -1,7 +1,7 @@
 // Steer a robot without ROS: read what it measures, and say at once what it has to do.
 //
-//   pilot [--front M] [--side M] [--narrow M] [--speed M/S] [--turn-rate RAD/S] [--sideways M/S] [--camera]
-//         [--film FOLDER [--every S]] < LOG
+//   pilot [--front M] [--side M] [--narrow M] [--speed M/S] [--turn-rate RAD/S] [--sideways M/S]
+//         [--camera [--camera-ahead M]] [--film FOLDER [--every S]] < LOG
 //
 // LOG is a laser log as indoor/indoor_sar/lidar_log.py writes it, line by line while the robot moves. The answer to
 // every scan is a line of nine numbers: how fast the robot has to go forwards and to the left [m/s] and to turn
@@ -15,7 +15,8 @@
 // --camera: the robot looks for people, and goes only where its camera has looked. Before the scan that goes with a
 // picture the log has a line `picture`. Then comes `person score x y x y ...` for everybody the detector has found: how
 // sure it is, from 0 to 1, and points of them on the floor, as the robot sees them [m]. And `obstacles x y x y ...` are
-// points of everything that lies on the floor, whether the detector knows it or not.
+// points of everything that lies on the floor, whether the detector knows it or not. --camera-ahead is how far ahead of
+// the middle of the robot the camera sits, 0.4 m if nothing is said.
 
 #include <algorithm>
 #include <cstddef>
@@ -98,32 +99,38 @@ void run(const NavigatorConfig& config, const std::string& film, double every) {
 int main(int argc, char** argv) {
   NavigatorConfig config;
   Body& body = config.body;
+  Camera camera;
   std::string film;
   double every = 1.0;
-  const std::map<std::string, double*> numbers = {
-      {"--front", &body.front}, {"--side", &body.side},           {"--narrow", &config.explorer.narrow},
-      {"--speed", &body.speed}, {"--turn-rate", &body.turn_rate}, {"--sideways", &body.sideways},
-      {"--every", &every}};
-  bool understood = true;
+  const std::map<std::string, double*> numbers = {{"--front", &body.front},
+                                                  {"--side", &body.side},
+                                                  {"--narrow", &config.explorer.narrow},
+                                                  {"--speed", &body.speed},
+                                                  {"--turn-rate", &body.turn_rate},
+                                                  {"--sideways", &body.sideways},
+                                                  {"--every", &every},
+                                                  {"--camera-ahead", &camera.mount.x}};
+  bool understood = true, with_camera = false;
   for (int i = 1; understood && i < argc; ++i) {
     const std::string arg = argv[i];
     const auto option = numbers.find(arg);
     if (arg == "--camera") {
-      config.camera = Camera();
+      with_camera = true;
     } else if (i + 1 == argc) {
       understood = false;  // all others have a value
     } else if (option != numbers.end()) {
       const std::optional<double> value = number(argv[++i]);
-      understood = value && (*value > 0.0 || (*value == 0.0 && arg == "--sideways"));
+      understood = value && (*value > 0.0 || arg == "--camera-ahead" || (*value == 0.0 && arg == "--sideways"));
       if (understood) *option->second = *value;
     } else {
       understood = arg == "--film";
       film = argv[++i];
     }
   }
+  if (with_camera) config.camera = camera;  // only now: --camera-ahead may come after --camera
   if (!understood) {
     std::cerr << "usage: pilot [--front M] [--side M] [--narrow M] [--speed M/S] [--turn-rate RAD/S] "
-                 "[--sideways M/S] [--camera] [--film FOLDER [--every S]] < LOG\n";
+                 "[--sideways M/S] [--camera [--camera-ahead M]] [--film FOLDER [--every S]] < LOG\n";
     return kWrongUsage;
   }
   try {

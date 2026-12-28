@@ -8,13 +8,23 @@ import numpy as np
 import pytest
 
 from indoor_sar.lidar_log import DriveLog
-from indoor_sar.people import Body, write_people
-from indoor_sar.pilot import PROGRAM, Pilot, SimulatedCamera, area_seen, from_start, to_floor
+from indoor_sar.people import Body, Shot, write_people
+from indoor_sar.pilot import (
+    MAP_CELL,
+    PROGRAM,
+    Pilot,
+    SimulatedCamera,
+    area_seen,
+    from_start,
+    read_moment,
+    to_floor,
+)
 from indoor_sar.standin import cast
 
 needs_pilot = pytest.mark.skipif(not PROGRAM.is_file(), reason="scripts/check.sh lidar_slam explorer builds the pilot")
 
 CELL = 0.1  # [m]
+NOT_SEARCHED = 230  # a pixel of a map: free, but the camera has not looked there well enough
 
 
 def two_rooms() -> np.ndarray:
@@ -151,6 +161,35 @@ def test_the_pilot_knows_how_large_its_robot_is(tmp_path):
     # a long and slim one goes on, a short and broad one is at the wall
     assert told(tmp_path, before_the_door, "--front", "0.7", "--side", "0.3")[0][0] > 0.3
     assert told(tmp_path, before_the_door, "--front", "0.47", "--side", "0.7")[0][0] < 0.1
+
+
+def not_searched(tmp_path, *options: str) -> float:
+    """The robot walks 1.5 m into the first room. How much of a line 1.6 m to its left has it not searched [m]?"""
+    with (
+        Pilot(*options, "--film", str(tmp_path)) as pilot,
+        DriveLog(tmp_path / "drive", rays=180, sensor=(0.0, 0.0), reader=pilot) as log,
+    ):
+        for i in range(31):
+            ahead = np.array([0.05 * i, 0.0, 0.0])
+            log.picture(Shot([], np.zeros((0, 2))))
+            log.add(0.1 * i, ahead, cast(two_rooms(), CELL, ahead[:2] + (1.0, 2.0), log.angles, 8.0))
+            pilot.answer()
+    image, moment = read_moment(max(tmp_path.glob("*.txt")))
+    bottom = moment["corner"][0][0][1]
+    return MAP_CELL * np.sum(image[::-1][int((1.6 - bottom) / MAP_CELL)] == NOT_SEARCHED)
+
+
+@needs_pilot
+@pytest.mark.parametrize(
+    "options, farther",
+    [
+        (("--camera", "--camera-ahead", "0.9"), 0.5),
+        (("--camera-ahead", "0.9", "--camera"), 0.5),
+        (("--camera", "--camera-ahead", "-0.1"), -0.5),
+    ],
+)
+def test_the_pilot_knows_how_far_ahead_the_camera_of_its_robot_is(tmp_path, options, farther):
+    assert not_searched(tmp_path, *options) - not_searched(tmp_path, "--camera") == pytest.approx(farther, abs=0.11)
 
 
 @needs_pilot
