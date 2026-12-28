@@ -83,10 +83,14 @@ jobs:
 
   # The SLAM and the explorer with their ROS 2 nodes, tested over real topics.
   ros:
-    name: ROS 2 nodes (Jazzy)
+    name: ROS 2 nodes (${{ matrix.distro }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    container: ros:jazzy
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
+    container: ros:${{ matrix.distro }}
     defaults:
       run:
         shell: bash
@@ -101,7 +105,7 @@ jobs:
 
       - name: Build and test
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/${{ matrix.distro }}/setup.bash
           colcon build --base-paths indoor/lidar_slam indoor/explorer
           colcon test --base-paths indoor/lidar_slam indoor/explorer
           colcon test-result --verbose
