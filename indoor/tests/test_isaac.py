@@ -227,7 +227,8 @@ def test_a_robot_finds_somebody_and_walks_round_them(tmp_path):
     """Rubble closes the door of the first room. There is one person in it, and five are elsewhere."""
     line, last = explore(tmp_path, "306", "4", "--people")
     assert line[:2] == ["306", "back"] and " ".join(last[:4]) == "1 of 1 robots"
-    assert " ".join(line[-6:]) == "1 of 6 0 0.0 s"  # found, others taken for people, and how long it was over somebody
+    assert line[-7:-4] == ["1", "of", "6"]  # found
+    assert line[-3:] == ["0", "0.0", "s"]  # others taken for people, and how long it was over somebody
 
 
 @needs_policy

@@ -53,7 +53,7 @@ struct Person {
 };
 
 /// Put the sightings of all looks together: which ones show the same person? Those who are more likely a person than
-/// not, in the order in which they were seen.
+/// not, in the order in which they were seen. And those of whom no picture shows enough to tell: their evidence is 0.
 ///
 /// The detector misses people, and sometimes takes a heap of boards for one. So every look at a place is evidence: for
 /// a person if the detector finds one there and is sure of it, against it if it does not, although it could. But many

@@ -147,6 +147,19 @@ TEST(Search, WhereSomebodyMayBeTheRobotHasToLookFromAnotherSide) {
   }
 }
 
+TEST(Search, WhereNothingSpeaksForAPersonYetTheRobotOnlyLooksAgain) {
+  // Somebody's feet are at the edge of the only picture, and the detector is not sure.
+  const std::vector<Pose> path = {{4.9, 2.2, 0.0}};
+  Picture picture{0, {}, {}};
+  picture.shot.people = {{0.2, {}}};
+  for (double y = 3.2; y < 3.45; y += 0.05) {
+    for (const double x : {5.75, 6.0, 6.25}) picture.shot.people[0].points.push_back(path[0].inverse() * Point(x, y));
+  }
+  const Searched result = search(room(10, 8), path, {picture}, Camera());
+  EXPECT_FALSE(result.look_from.empty());
+  EXPECT_TRUE(result.people.empty());  // nobody has to go there because of that
+}
+
 TEST(Search, AMistakeOfTheDetectorIsNotInTheWay) {
   // It takes something in a doorway for a person, in one picture of ten. If that were a wall for the robot, it could
   // not get into the next room.

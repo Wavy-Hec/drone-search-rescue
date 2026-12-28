@@ -157,6 +157,9 @@ Searched search(const GridMap& map, const std::vector<Pose>& path, const std::ve
     all.insert(all.end(), places.begin(), places.end());
   }
   for (const Point& p : result.obstacles) result.map.cells[static_cast<std::size_t>(map.cell_at(p))] = 100;
+  // Where no picture shows enough to tell, the robot looks again. But that is no "maybe" for the map.
+  const auto no_evidence = [](const Person& person) { return person.evidence <= 0.0; };
+  result.people.erase(std::remove_if(result.people.begin(), result.people.end(), no_evidence), result.people.end());
   return result;
 }
 

@@ -255,7 +255,7 @@ def set_down(env, robots: list[Robot], corners: np.ndarray) -> None:
 
 def report(robots: list[Robot]) -> None:
     print("\nfloor  end       minutes  metres  has seen         given up  touched  SLAM off (average, most)", end="")
-    print("  people  others  over somebody" if args.people else "")
+    print("  people  maybe  others  over somebody" if args.people else "")
     done = 0
     for robot in robots:
         if not robot.poses:
@@ -276,11 +276,11 @@ def report(robots: list[Robot]) -> None:
             end="",
         )
         if args.people:
-            places = read_moment(max(robot.film.glob("*.txt")))[1].get("person", [])
+            marks = read_moment(max(robot.film.glob("*.txt")))[1]
+            places, maybe = marks.get("person", []), len(marks.get("maybe", []))
             found = count_found(to_floor(robot.start, np.concatenate(places or [np.zeros((0, 2))])), robot.people)
-            print(
-                f"        {found} of {len(robot.people)}  {len(places) - found:6d}  {robot.on_people:11.1f} s", end=""
-            )
+            others = len(places) - found
+            print(f"  {found:6d} of {len(robot.people)}  {maybe:5d}  {others:6d}  {robot.on_people:11.1f} s", end="")
         print()
     print(f"{done} of {len(robots)} robots saw everything they could get to and came back", end=", ")
     print(f"{sum(robot.fell for robot in robots)} fell", flush=True)

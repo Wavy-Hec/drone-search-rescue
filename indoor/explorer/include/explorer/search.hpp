@@ -19,10 +19,11 @@ struct Picture {
 
 struct Searched {
   GridMap map;                 ///< for the explorer, see search()
-  std::vector<Person> people;  ///< and what may be some, see Person::sure()
+  std::vector<Person> people;  ///< those it is sure about, and those who may be there, see Person::sure()
   /// What the robot must not run into although its laser may not see it: people, and whatever else lies on the floor.
   std::vector<Point> obstacles;
-  /// The robot is not sure about some of them. From these places it has not looked at them yet.
+  /// Where the robot can stand to look again: at people it is not sure about, and at places where no picture shows
+  /// enough to tell. Those places are not in `people`, not even when there is nowhere to look from.
   std::vector<Point> look_from;
 };
 
