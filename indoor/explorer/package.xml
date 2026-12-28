@@ -3,8 +3,9 @@
 <package format="3">
   <name>explorer</name>
   <version>0.1.0</version>
-  <description>A robot explores a building on its own, in C++17: frontiers, ways that keep away from walls, a small dynamic
-    window controller, a ROS 2 node for any SLAM, and a simulated robot to try it with.</description>
+  <description>A robot explores a building on its own and looks for people with a camera, in C++17: frontiers, ways that
+    keep away from walls, a trajectory rollout controller, a ROS 2 node for any SLAM, and a simulated robot to try it
+    with.</description>
   <maintainer email="89119842+Wavy-Hec@users.noreply.github.com">Wavy-Hec</maintainer>
   <license>MIT</license>
 
@@ -21,6 +22,7 @@
   <depend>tf2</depend>
   <depend>tf2_geometry_msgs</depend>
   <depend>tf2_ros</depend>
+  <depend>vision_msgs</depend>
   <depend>visualization_msgs</depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
