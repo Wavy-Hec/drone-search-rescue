@@ -63,8 +63,9 @@ walk, not by Isaac Sim. Right: what it knows, in white. Orange is the way it has
 map ends, and the way it wants to go next. [How it decides](indoor/README.md#how-it-decides-where-to-go)
 
 With a camera it also looks for people. It goes on until the camera has looked into every corner, puts everybody it finds
-on the map, and walks round them. A detector makes the same mistake again and again, so the robot looks from several sides
-before it is sure. [How it finds people](indoor/README.md#how-it-finds-people)
+on the map, and walks round them. That last part [does not always work yet](indoor/README.md#looking-for-people). A
+detector makes the same mistake again and again, so the robot looks from several sides before it is sure. [How it finds
+people](indoor/README.md#how-it-finds-people)
 
 <p align="center">
   <img src="docs/media/find_people_walking.gif" width="900"
@@ -96,7 +97,7 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 | Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall with its trunk, hips or thighs; 3.2 minutes and 88 m on average |
 | The same with a simple robot in a 2-D simulator, 100 new floors | on all of them it saw everything it could get to, touched no wall and came back; 3.8 minutes and 107 m on average |
 | Looking for people with a [real detector on rendered pictures](indoor/README.md#looking-for-people), the simple robot, 10 new floors | found 21 of the 22 people it could get near, touched nobody, and took one heap of rubble for a person |
-| The walking robot with the same detector and pictures, 4 new floors | found 14 of the 15 people it could get near and 2 of the 5 others, and took nothing else for a person; came back every time; 9 minutes and 211 m on average |
+| The walking robot with the same detector and pictures, 8 new floors | found 26 of the 32 people it could get near, took nothing else for a person, and came back every time; but once it walked onto somebody who lay beside a door; 8.6 minutes and 196 m on average |
 | The simple robot with a simulated camera that makes the same mistakes, 100 new floors | found 230 of the 260 people it could get near; 5.6 minutes and 140 m on average |
 | LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 1 cm apart (median), 5 cm at most |
 

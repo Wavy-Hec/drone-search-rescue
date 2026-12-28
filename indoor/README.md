@@ -17,7 +17,7 @@ where its map ends, and the way it wants to go next.
 |---|---|
 | Where am I: [LiDAR SLAM](#how-the-slam-works) in C++, with a ROS 2 node | works, also on [recordings of real robots](#3-the-slam-on-recordings-of-real-robots) |
 | Where to look next, and how to get there: [explorer](#how-it-decides-where-to-go) in C++, with a ROS 2 node | works together with the SLAM |
-| Who is there: [people on the map](#how-it-finds-people), in C++, in the same node | works with a [real detector on rendered pictures](#looking-for-people) |
+| Who is there: [people on the map](#how-it-finds-people), in C++, in the same node | works with a [real detector on rendered pictures](#looking-for-people); does not always keep away from people yet |
 | All of it on the walking robot in Isaac Lab: [`isaac_explore.py`](scripts/isaac_explore.py) | works on the physics engine of Isaac Sim; not tried in Isaac Sim itself yet |
 | Through rooms and doors with the laser: [training task](indoor_sar/isaac/navigation.py) | ready to train |
 
@@ -123,10 +123,14 @@ rooms with people in them. The film shows 30 seconds of it in 10. On 10 new floo
 it could get near, all 12 who lay on the floor among them. The last one is on its map as "maybe". It touched nobody, and
 once it took a heap of rubble for a person that looks like somebody with a hood.
 
-Then the walking robot did the same, on 4 more new floors: the film on the [front page](../README.md). It found 14 of
-the 15 people it could get near. The last one sat beside somebody else, and it took both for one. It also found 2 of the
-5 others, whom it saw through doors. It took nothing else for a person, never fell, and came back every time, after 9
-minutes and 211 m on average. But twice its outline was over somebody, by 1 and 3 cm.
+Then the walking robot did the same, on 8 more new floors. One of them is in the film on the [front page](../README.md).
+It found 26 of the 32 people it could get near, and 2 of the 6 others, whom it saw through doors. Of the 6 it missed, 4
+are on its maps as "maybe", and 2 are close beside somebody else, so that it took both for one. It took nothing else for
+a person, but marked one person twice. It never fell, and came back every time, after 8.6 minutes and 196 m on average.
+
+Once it walked onto somebody who lay beside a door: for 6 s its outline, legs included, was up to 21 cm over their head.
+It had seen them a moment before. But it forgets after a second what fewer than three looks have shown, and its camera
+had turned away. It never touched anybody else, although once only 1 cm was missing.
 
 [`depth_camera.py`](indoor_sar/depth_camera.py) turns the depth and the boxes of the detector into points on the floor.
 YOLO runs in a program of its own, [`find_people.py`](../gcs/scripts/find_people.py). What is missing is the camera of
@@ -296,7 +300,8 @@ loop closes, the people move along with the map. It also gets slower: after 8 mi
 hour 0.3 s.
 
 The robot does not rely on the detector to keep from walking onto somebody. The laser looks over people who lie on the
-floor, but the depth image shows that something is there, whatever the detector says, and the robot walks round it.
+floor, but the depth image shows that something is there, whatever the detector says, and the robot walks round it. But
+it forgets [too fast](#looking-for-people) what it has seen only for a moment.
 
 ## How the SLAM works
 
