@@ -524,17 +524,28 @@ TEST_F(ExplorerStepTest, PutsPeopleOnTheMapAndMovesThemWithIt) {
   EXPECT_TRUE(step_until([&] { return (place(0) - Point(5.5, 1.5)).norm() < 0.15; }, 2.0)) << place(0).x();
 }
 
-class ExplorerSeesSomething : public ExplorerWithCameraTest, public ::testing::WithParamInterface<bool> {};
-
-TEST_P(ExplorerSeesSomething, AndStopsAtOnce) {
-  // the path does not reach this picture yet, so no plan can know about it, and tf does not either
-  const bool detected = GetParam();  // or something is there, and the detector does not say what
-  if (detected) around_->publish_people(time_ + 0.05, robot_, {{2.9, 1.5, 0.5 * M_PI}});
-  if (!detected) around_->publish_obstacles(time_ + 0.05, robot_, thing_);
+TEST_F(ExplorerWithCameraTest, StopsAtOnceForWhatLiesOnTheFloor) {
+  // tf does not reach this picture yet
+  around_->publish_obstacles(time_ + 0.05, robot_, thing_);
   EXPECT_TRUE(stops_at_once());
 }
 
-INSTANTIATE_TEST_SUITE_P(DetectedOrNot, ExplorerSeesSomething, ::testing::Bool());
+TEST_F(ExplorerWithCameraTest, IsNotStoppedByWhatOnlyLooksLikeAPerson) {
+  // The detector takes something for a person, but the camera shows nothing on the floor there.
+  around_->publish_people(time_ + 0.05, robot_, {{2.9, 1.5, 0.5 * M_PI}});
+  EXPECT_FALSE(step_until([&] { return around_->command.linear.x < 0.3; }, 2.0));
+}
+
+TEST_F(ExplorerWithCameraTest, KnowsPicturesThatThePathHasNotReachedYet) {
+  // The path ends at 94 s, and only tf says where the robot was later.
+  for (int i = 0; i < 3; ++i) {
+    robot_.x += 0.3;
+    for (int k = 0; k < 3; ++k) step();
+    around_->publish_obstacles(time_, robot_, {{4.75, 1.5}});
+    around_->publish_people(time_, robot_, {});
+  }
+  EXPECT_TRUE(step_until([&] { return around_->searched_at(4.75, 1.5) == 100; }, 1.5));
+}
 
 TEST_F(ExplorerWithCameraTest, KnowsWhereItWasInAPictureThatComesLate) {
   const Pose now = std::exchange(robot_, {1.5, 1.5, 0.0});
@@ -548,12 +559,8 @@ TEST_F(ExplorerWithCameraTest, KnowsWhereItWasInAPictureThatComesLate) {
 }
 
 TEST_F(ExplorerWithCameraTest, KeepsAwayFromWhatOnlyTheCameraSees) {
-  // three pictures are enough for the plan, whether the detector has looked at them before or after
-  around_->publish_obstacles(92.0, path_[2], thing_);
-  around_->publish_obstacles(92.5, {1.625, 1.5, 0.0}, thing_);
-  around_->publish_obstacles(94.0, path_[4], thing_);
-  step();
-  around_->publish_people(92.5, {1.625, 1.5, 0.0}, {});
+  // pictures from three places are enough for the plan
+  for (const std::size_t i : {2U, 3U, 4U}) around_->publish_obstacles(90.0 + static_cast<double>(i), path_[i], thing_);
   EXPECT_TRUE(step_until([&] { return around_->searched_at(2.75, 1.5) == 100; }, 3.0));
   for (int i = 0; i < 12; ++i) step();  // until it has forgotten the pictures themselves
   for (int i = 0; i < 12; ++i) {
@@ -644,8 +651,9 @@ TEST_F(SimulatedRobotTest, TakesAPictureWithEverySecondScan) {
         std::find_if(clouds_.begin(), clouds_.end(), [&](const auto& c) { return c.header == pictures_[i].header; });
     ASSERT_NE(cloud, clouds_.end()) << i;
     const std::vector<Point> points = obstacles_in(*cloud, tf2::Transform::getIdentity());
-    EXPECT_GT(points.size(), 20U) << i;
-    for (const Point& p : points) EXPECT_LT((p - Point(2.1, 0.1)).norm(), 1.0) << i;
+    const auto near_them = [](const Point& p) { return (p - Point(2.1, 0.1)).norm() < 1.0; };
+    EXPECT_GT(std::count_if(points.begin(), points.end(), near_them), 20) << i;
+    EXPECT_FALSE(std::all_of(points.begin(), points.end(), near_them)) << i;  // the walls are in the depth image, too
   }
 }
 

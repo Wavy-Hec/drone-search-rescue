@@ -21,8 +21,8 @@ void Navigator::make_plan(const GridMap& map, const Pose& robot, double time, co
   plan_ = explorer_.plan(camera_ ? searched_.map : map, robot, time, searched_.look_from);
 }
 
-void Navigator::notice(const Shot& shot, const Pose& robot, double time) {
-  noticed_.push_back({time, robot * shot.obstacles});
+void Navigator::notice(const std::vector<Point>& obstacles, const Pose& robot, double time) {
+  noticed_.push_back({time, robot * obstacles});
 }
 
 Command Navigator::steer(const Pose& robot, std::vector<Point> hits, double time) {

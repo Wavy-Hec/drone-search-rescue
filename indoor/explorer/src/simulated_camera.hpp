@@ -45,15 +45,17 @@ struct DetectorConfig {
   double nearest = 0.3;       ///< the lower edge of the picture: of a body that is nearer it shows nothing [m]
   std::vector<Scores> lying;  ///< of somebody who lies on the floor,
   std::vector<Scores> sitting;
-  std::vector<Scores> things;    ///< and of what is no person, but rubble or a part of a wall
-  double things_often = 0.035;   ///< in this share of the pictures the detector mentions such a thing,
-  double floor_per_thing = 6.0;  ///< and for each of them there is so much floor [m^2]
+  // And of what is no person, but rubble or a part of a wall:
+  double floor_per_thing = 6.0;  ///< there is one thing for so much floor [m^2] that the detector mentions sometimes,
+  double things_often = 0.035;   ///< in this share of the pictures
+  double things_score = 0.13;    ///< so much above the least score on average. High scores are rare: exponential
+  double things_most = 0.85;     ///< and never more than this
   double twice = 0.07;           ///< this often it draws a second box on somebody, around a part of them
   double least_score = 0.15;     ///< the detector does not mention anything below
-  // Its luck with somebody has three parts, which make 1 together. The third one is new in every picture.
+  // Its luck has three parts, which make 1 together. Most of it depends on where the camera is.
   double always = 0.5;      ///< the same from everywhere, but only with people: some it hardly ever knows
-  double nearby = 0.38;     ///< the same in pictures from the same place,
-  double nearby_for = 1.0;  ///< and less and less so with this distance between two places [m]
+  double fresh = 0.12;      ///< new in every picture
+  double nearby_for = 1.0;  ///< the rest is alike in pictures from near by, less and less with this distance [m]
   // Errors of a measured distance [m], and how much more for every metre: of the whole patch that is a person, and of a
   // single point of a wall
   double noise = 0.05, noise_share = 0.03;
@@ -77,6 +79,9 @@ class SimulatedCamera {
     double at(const Point& place) const;
   };
   Luck new_luck();
+  /// How sure the detector is of somebody, or of a thing, from a place, if they look as if they were `away` metres
+  /// away.
+  double sure_of(std::size_t who, const Point& from, double away);
   /// The walls in the depth image, on the floor plan.
   std::vector<Point> walls(const Pose& eye);
   /// Points of the part of somebody that is in the picture and not hidden, and how large a share of them that is.

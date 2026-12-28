@@ -121,7 +121,7 @@ Exploration explore(const Task& task, const std::function<void(const Moment&)>& 
   for (Person person : pilot.navigator().searched().people) {
     if (!person.sure()) continue;
     person.place = task.start * person.place;
-    person.keep_out = task.start * person.keep_out;
+    person.covers = task.start * person.covers;
     result.found.push_back(person);
   }
   return result;

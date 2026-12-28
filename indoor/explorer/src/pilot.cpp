@@ -19,7 +19,7 @@ Command Pilot::steer(const lidar_slam::Scan& scan, const Pose& odometry, const P
   hits_ = since.inverse() * slam_.scan().hits;
   if (shot != nullptr) {
     pictures_.push_back({slam().scans() - 1, since, *shot});
-    navigator_.notice(*shot, robot_, time);
+    navigator_.notice(shot->obstacles, robot_, time);
   }
 
   has_new_plan_ = slam().map() && (!planned_at_ || time - *planned_at_ > kPlanEvery - 1e-6);

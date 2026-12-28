@@ -63,8 +63,6 @@ DetectorConfig::DetectorConfig() {
              {5.0, {0.00, 0.40, 0.49, 0.65, 0.69, 0.75, 0.79, 0.82, 0.85, 0.87, 0.91}},
              {6.0, {0.00, 0.22, 0.39, 0.50, 0.61, 0.70, 0.74, 0.76, 0.80, 0.82, 0.87}},
              {7.0, {0.00, 0.00, 0.30, 0.39, 0.48, 0.56, 0.67, 0.73, 0.76, 0.80, 0.85}}};
-  // 476 boxes around rubble and walls, in 6,187 pictures from the way of a robot that explored seven floors
-  things = {{1.0, {0.15, 0.16, 0.17, 0.18, 0.20, 0.22, 0.25, 0.29, 0.35, 0.42, 0.81}}};
 }
 
 SimulatedCamera::SimulatedCamera(Floor floor, std::vector<Somebody> people, unsigned seed, const DetectorConfig& config)
@@ -140,6 +138,18 @@ std::pair<std::vector<Point>, double> SimulatedCamera::visible(const Somebody& b
   return {points, static_cast<double>(points.size()) / all};
 }
 
+double SimulatedCamera::sure_of(std::size_t who, const Point& from, double away) {
+  std::normal_distribution<double> normal;
+  const bool person = who < people_;
+  const double always = person ? config_.always : 0.0;
+  const double luck = std::sqrt(always) * luck_[who].always + std::sqrt(config_.fresh) * normal(random_) +
+                      std::sqrt(1.0 - always - config_.fresh) * luck_[who].at(from);
+  const double unlucky = 0.5 * std::erfc(luck / M_SQRT2);  // from 0 to 1, and all of it equally likely
+  if (person) return score(everybody_[who].lies() ? config_.lying : config_.sitting, away, 1.0 - unlucky);
+  return std::min(config_.things_most,
+                  config_.least_score - config_.things_score * std::log(unlucky / config_.things_often));
+}
+
 Shot SimulatedCamera::look(const Pose& robot) {
   std::normal_distribution<double> normal;
   const Pose eye = robot * config_.camera.mount;
@@ -159,17 +169,11 @@ Shot SimulatedCamera::look(const Pose& robot) {
     // what only looks like a person is a part of a wall
     if (who < people_) shot.obstacles.insert(shot.obstacles.end(), points.begin(), points.end());
 
-    // who is half hidden is as hard to find as somebody twice as far away
-    const double always = who < people_ ? config_.always : 0.0;  // things look like somebody only from some places
-    const double luck = std::sqrt(always) * luck_[who].always + std::sqrt(config_.nearby) * luck_[who].at(from) +
-                        std::sqrt(1.0 - always - config_.nearby) * normal(random_);
-    double lucky = 0.5 * std::erfc(-luck / M_SQRT2);  // from 0 to 1, and all of it equally likely
-    if (who >= people_) lucky = 1.0 - (1.0 - lucky) / config_.things_often;
-    const std::vector<Scores>& table = who >= people_ ? config_.things : body.lies() ? config_.lying : config_.sitting;
-    const double sure = lucky < 0.0 ? 0.0 : score(table, away / share, lucky);
+    const double sure =
+        sure_of(who, from, away / share);  // half of somebody is as hard to see as all from twice as far
     if (sure < config_.least_score) continue;
     shot.people.push_back({sure, points});
-    if (std::uniform_real_distribution<double>()(random_) < config_.twice) {
+    if (std::uniform_real_distribution<double>()(random_) < config_.twice && 0.5 * sure > config_.least_score) {
       points.resize((points.size() + 1) / 2);
       shot.people.push_back({0.5 * sure, points});
     }

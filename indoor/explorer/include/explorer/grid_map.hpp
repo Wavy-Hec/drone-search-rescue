@@ -30,6 +30,9 @@ struct GridMap {
   int cell_at(const Point& p) const;
 };
 
+/// The middles of these cells.
+std::vector<Point> centres_of(const GridMap& map, const std::vector<int>& cells);
+
 /// The map to plan on: its cells are `times` as large, and it ends where the known part ends, with one row of unknown
 /// cells all round. So a free cell has eight neighbours, always, and nobody has to check for the edge.
 ///

@@ -77,27 +77,10 @@ TEST(Navigator, StopsAtOnceForWhatTheCameraHasJustSeenAndForgetsItSoon) {
   const Pose robot{4.0, 4.0, 0.0};
   navigator.make_plan(map, robot, 0.0);
   ASSERT_GT(navigator.steer(robot, {}, 0.0).forward, 0.3);
-  Shot shot;
-  shot.obstacles = across(robot, {4.8, 4.0});
-  navigator.notice(shot, robot, 0.1);
+  navigator.notice(across(robot, {4.8, 4.0}), robot, 0.1);
   EXPECT_LE(navigator.steer(robot, {}, 0.1).forward, 0.0);
   EXPECT_LE(navigator.steer(robot, {}, 1.0).forward, 0.0);
   EXPECT_GT(navigator.steer(robot, {}, 1.3).forward, 0.3);
-}
-
-TEST(Navigator, IsNotStoppedByWhatOnlyLooksLikeAPerson) {
-  // The detector takes something on the wall for a person, with a low score, and the depth image shows nothing there.
-  Navigator navigator;
-  GridMap map = room(10, 8);
-  for (int cell = 0; cell < map.width * map.height; ++cell) {
-    if (map.free(cell) && map.centre_of(cell).x() > 7.0) map.cells[static_cast<std::size_t>(cell)] = -1;
-  }
-  const Pose robot{4.0, 4.0, 0.0};
-  navigator.make_plan(map, robot, 0.0);
-  Shot shot;
-  shot.people = {{0.2, across(robot, {4.8, 4.0})}};
-  navigator.notice(shot, robot, 0.1);
-  EXPECT_GT(navigator.steer(robot, {}, 0.1).forward, 0.3);
 }
 
 TEST(Navigator, WalksRoundWhatItKnowsAlsoWhenItDoesNotSeeItAnyMore) {

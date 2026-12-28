@@ -73,7 +73,7 @@ TEST(People, ManyLooksAtOnePersonShowOnePerson) {
   EXPECT_LT((found[0].place - kPerson.middle()).norm(), 0.15);
   for (double y = 3.3; y < 4.7; y += 0.1) {  // from the feet to the head
     double nearest = 1e9;
-    for (const Point& p : found[0].keep_out) nearest = std::min(nearest, (p - Point(6.0, y)).norm());
+    for (const Point& p : found[0].covers) nearest = std::min(nearest, (p - Point(6.0, y)).norm());
     EXPECT_LT(nearest, 0.3) << y;
   }
 }
@@ -295,12 +295,12 @@ TEST(People, WhoCannotBeSeenIsNotMissed) {
 
 TEST(People, WhoIsHalfHiddenIsNotMissedEither) {
   GridMap map = room(10, 8);
-  wall(map, {5.0, 3.7}, {5.2, 8.0});  // from the left only the legs can be seen, and the middle
-  const std::vector<Look> looks =
-      walk({6.0, 0.5}, {6.0, 2.0}, {kPerson}, 0.05) + walk({1, 3.0}, {3.5, 3.0}, {}) + walk({1, 2.0}, {3.5, 2.3}, {});
-  const std::vector<Person> found = find_people(map, looks, Camera());
+  wall(map, {5.0, 3.4}, {5.2, 8.0});  // from the left only one half can be seen
+  const std::vector<Look> seen = walk({6.0, 0.5}, {6.0, 2.0}, {kPerson}, 0.05);
+  const std::vector<Look> from_the_left = walk({1, 3.0}, {3.5, 3.0}, {}) + walk({1, 2.0}, {3.5, 2.0}, {});
+  const std::vector<Person> found = find_people(map, seen + from_the_left, Camera());
   ASSERT_EQ(found.size(), 1U);
-  EXPECT_TRUE(found[0].sure());
+  EXPECT_DOUBLE_EQ(found[0].evidence, find_people(map, seen, Camera())[0].evidence);
 }
 
 TEST(People, StandWhereTheNearestLooksHaveSeenThem) {
@@ -325,8 +325,8 @@ TEST(People, AreNotForgottenInPartWhenTheRobotIsTooNearToSeeAllOfThem) {
   ASSERT_EQ(found.size(), 1U);
   EXPECT_LT((found[0].place - along.middle()).norm(), 0.15);
   double feet = 1e9;
-  for (const Point& p : found[0].keep_out) feet = std::min(feet, p.x());
-  EXPECT_LT(feet, 4.0);
+  for (const Point& p : found[0].covers) feet = std::min(feet, p.x());
+  EXPECT_LT(feet, 4.1);
 }
 
 TEST(People, LieSomewhereAlsoWhenEveryPictureShowsAnotherPart) {
@@ -337,28 +337,11 @@ TEST(People, LieSomewhereAlsoWhenEveryPictureShowsAnotherPart) {
   }
   const std::vector<Person> found = find_people(room(10, 8), looks, Camera());
   ASSERT_EQ(found.size(), 1U);
-  for (double y = 3.3; y < 4.8; y += 0.2) {  // the robot has to keep away from all of them
+  for (double y = 3.3; y < 4.8; y += 0.2) {  // nearly everywhere from the feet to the head
     double nearest = 1e9;
-    for (const Point& p : found[0].keep_out) nearest = std::min(nearest, (p - Point(6.0, y)).norm());
-    EXPECT_LT(nearest, 0.2) << y;
+    for (const Point& p : found[0].covers) nearest = std::min(nearest, (p - Point(6.0, y)).norm());
+    EXPECT_LT(nearest, 0.4) << y;
   }
-}
-
-TEST(People, WantTheRobotToKeepAway) {
-  const auto nearest_to_robot = [](const Person& person) {
-    double nearest = 1e9;
-    for (const Point& p : person.keep_out) nearest = std::min(nearest, p.x());
-    return nearest;
-  };
-  const std::vector<Person> maybe = find_people(room(10, 8), walk({3, 4}, {3, 4}, {kPerson}), Camera());
-  ASSERT_EQ(maybe.size(), 1U);
-  EXPECT_FALSE(maybe[0].sure());
-  EXPECT_NEAR(nearest_to_robot(maybe[0]), 5.75, 0.06);  // or it could not get round them, to look from the other side
-  const std::vector<Person> found = find_people(room(10, 8), walk({1, 4}, {4.5, 4}, {kPerson}), Camera());
-  ASSERT_EQ(found.size(), 1U);
-  EXPECT_TRUE(found[0].sure());
-  const double nearest = nearest_to_robot(found[0]);
-  EXPECT_NEAR(nearest, 5.75 - 0.15, 0.06);
 }
 
 TEST(People, AreListedInTheOrderInWhichTheyWereSeen) {

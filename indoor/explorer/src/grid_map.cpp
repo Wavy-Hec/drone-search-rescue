@@ -45,4 +45,11 @@ GridMap with_cells_of(double size, const GridMap& map) {
   return coarser(map, std::max(1, static_cast<int>(std::lround(size / map.resolution))));
 }
 
+std::vector<Point> centres_of(const GridMap& map, const std::vector<int>& cells) {
+  std::vector<Point> points;
+  points.reserve(cells.size());
+  for (const int cell : cells) points.push_back(map.centre_of(cell));
+  return points;
+}
+
 }  // namespace explorer

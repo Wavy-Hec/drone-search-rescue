@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 #include "explorer/pilot.hpp"
@@ -109,27 +110,35 @@ TEST_P(PilotSeesSomebodyTheLaserDoesNot, AndKeepsAwayFromThem) {
 
 INSTANTIATE_TEST_SUITE_P(DetectedOrNot, PilotSeesSomebodyTheLaserDoesNot, ::testing::Bool());
 
-TEST(Pilot, StopsForSomebodyItHasJustSeen) {
+/// How fast it drives through a room when a picture suddenly shows this, 0.25 m in front of it.
+double speed_after(const std::function<void(Shot&, const std::vector<Point>&)>& show) {
   Pilot pilot(with_a_camera());
   Shot shot;
   Pose odometry;
   double forward = 0.0;
   for (int i = 0; i < 16; ++i) {
-    if (i == 14) {  // between two plans somebody appears, right in front of it
-      for (double y = -0.8; y < 0.81; y += 0.05) {
-        shot.obstacles.emplace_back(0.7, y);
-      }
+    if (i == 14) {  // between two plans
+      EXPECT_GT(forward, 0.2);
+      std::vector<Point> points;
+      for (double y = -0.8; y < 0.81; y += 0.05) points.emplace_back(0.7, y);
+      show(shot, points);
     }
     Scan scan;
     scan.hits = odometry.inverse() * corridor().hits;
     scan.when.assign(scan.hits.size(), 0.0);
     forward = pilot.steer(scan, odometry, odometry, 0.1 * i, &shot).forward;
-    if (i == 13) {
-      EXPECT_GT(forward, 0.2);
-    }
     odometry = odometry * Pose{0.1 * forward, 0.0, 0.0};
   }
-  EXPECT_LE(forward, 0.0);
+  return forward;
+}
+
+TEST(Pilot, StopsForWhatHasJustAppearedOnTheFloor) {
+  EXPECT_LE(speed_after([](Shot& shot, const std::vector<Point>& points) { shot.obstacles = points; }), 0.0);
+}
+
+TEST(Pilot, IsNotStoppedByWhatOnlyLooksLikeAPerson) {
+  // The detector takes something for a person, but the depth image shows nothing there.
+  EXPECT_GT(speed_after([](Shot& shot, const std::vector<Point>& points) { shot.people = {{0.2, points}}; }), 0.2);
 }
 
 TEST(Pilot, SteersByWhereItIsAfterTheLastRay) {

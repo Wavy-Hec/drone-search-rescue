@@ -70,7 +70,7 @@ std::vector<Point> other_views(const GridMap& map, const Person& person, const C
       const bool old = std::any_of(person.views.begin(), person.views.end(),
                                    [&](const View& view) { return view.like(next, kMargin); });
       const int cell = map.cell_at(place);
-      if (old || cell < 0 || !map.free(cell) || !shows_most(person.keep_out, eye, map, camera)) continue;
+      if (old || cell < 0 || !map.free(cell) || !shows_most(person.covers, eye, map, camera)) continue;
       places.push_back(place);
       break;
     }
@@ -78,8 +78,25 @@ std::vector<Point> other_views(const GridMap& map, const Person& person, const C
   return places;
 }
 
+/// Everything that is not farther than kKeepAway from one of these places.
+std::vector<Point> around_all(const GridMap& map, const std::vector<Point>& places) {
+  const double reached = kKeepAway / map.resolution + 1e-6;  // from here on in cells
+  const int reach = static_cast<int>(reached);
+  std::set<int> cells;
+  for (const Point& place : places) {
+    for (int dy = -reach; dy <= reach; ++dy) {
+      for (int dx = -reach; dx <= reach; ++dx) {
+        if (std::hypot(dx, dy) <= reached) cells.insert(map.cell_at(place + map.resolution * Point(dx, dy)));
+      }
+    }
+  }
+  cells.erase(-1);  // beside the map
+  return centres_of(map, {cells.begin(), cells.end()});
+}
+
 /// The places on the floor where the camera often sees something when it looks there. A single look can be wrong,
-/// because its depth has errors. `shown` are the points of every look on the map, and `eyes` where the camera was.
+/// because its depth has errors, and because the detector takes things for people. `shown` are the points of every look
+/// on the map, and `eyes` where the camera was.
 ///
 /// Not what is at a wall. That is the wall, and the laser sees it better.
 std::vector<Point> find_obstacles(const GridMap& map, const std::vector<std::vector<Point>>& shown,
@@ -119,9 +136,13 @@ Searched search(const GridMap& map, const std::vector<Pose>& path, const std::ve
     robots.push_back(robot);
     eyes.push_back(robot * camera.mount);
     shown.emplace_back();
-    for (const Point& p : picture.shot.obstacles) {
-      if (p.norm() < kDepth) shown.back().push_back(robot * p);
-    }
+    const auto show = [&](const std::vector<Point>& points) {
+      for (const Point& p : points) {
+        if (p.norm() < kDepth) shown.back().push_back(robot * p);
+      }
+    };
+    show(picture.shot.obstacles);
+    for (const Sighting& person : picture.shot.people) show(person.points);
   }
 
   Searched result{map, find_people(map, looks, camera), find_obstacles(map, shown, eyes, camera), {}};
@@ -130,10 +151,10 @@ Searched search(const GridMap& map, const std::vector<Pose>& path, const std::ve
     if (map.free(static_cast<int>(i)) && !searched[i]) result.map.cells[i] = -1;
   }
   for (const Person& person : result.people) {
-    result.obstacles.insert(result.obstacles.end(), person.keep_out.begin(), person.keep_out.end());
-    if (person.sure()) continue;
-    const std::vector<Point> places = other_views(map, person, camera);
-    result.look_from.insert(result.look_from.end(), places.begin(), places.end());
+    // Around those it is not sure about there is no margin: it has to get past them, to look from the other side.
+    const std::vector<Point> places = person.sure() ? around_all(map, person.covers) : other_views(map, person, camera);
+    std::vector<Point>& all = person.sure() ? result.obstacles : result.look_from;
+    all.insert(all.end(), places.begin(), places.end());
   }
   for (const Point& p : result.obstacles) result.map.cells[static_cast<std::size_t>(map.cell_at(p))] = 100;
   return result;

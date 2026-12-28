@@ -143,7 +143,6 @@ void ExplorerNode::take_people(const vision_msgs::msg::Detection3DArray& picture
     std::vector<Sighting> people;
     if (!picture.detections.empty()) people = people_in(picture, person_class_, to_robot(picture.header));
     album_.add_people(picture.header.stamp, people);
-    notice({people, {}}, picture.header.stamp);
   } catch (const std::runtime_error& e) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "cannot use what the detector says: %s", e.what());
   }
@@ -153,20 +152,21 @@ void ExplorerNode::take_obstacles(const sensor_msgs::msg::PointCloud2& cloud) {
   try {
     const std::vector<Point> obstacles = obstacles_in(cloud, to_robot(cloud.header));
     album_.add_obstacles(cloud.header.stamp, obstacles);
-    notice({{}, obstacles}, cloud.header.stamp);
+    // They are in the robot's way at once, before the next plan knows about them.
+    std::optional<Pose> robot = robot_at(cloud.header.stamp);
+    if (!robot) robot = robot_on_map();  // tf does not reach that far yet: the newest pose has to do
+    if (robot) navigator_->notice(obstacles, *robot, now().seconds());
   } catch (const std::runtime_error& e) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "cannot use the obstacles: %s", e.what());
   }
 }
 
-void ExplorerNode::notice(const Shot& shot, const rclcpp::Time& taken) {
-  std::optional<Pose> robot = robot_on_map();
+std::optional<Pose> ExplorerNode::robot_at(const rclcpp::Time& time) const {
   try {
-    robot = to_pose(tf_->lookupTransform(map_frame_, base_frame_, tf2_ros::fromRclcpp(taken)).transform);
+    return to_pose(tf_->lookupTransform(map_frame_, base_frame_, tf2_ros::fromRclcpp(time)).transform);
   } catch (const tf2::TransformException&) {
-    // tf does not reach that far yet: the newest pose has to do
+    return std::nullopt;
   }
-  if (robot) navigator_->notice(shot, *robot, now().seconds());
 }
 
 void ExplorerNode::plan() {
@@ -181,7 +181,8 @@ void ExplorerNode::plan() {
   const GridMap map{info.resolution, static_cast<int>(info.width), static_cast<int>(info.height),
                     Point(info.origin.position.x, info.origin.position.y), map_->data};
   if (has_camera_) {
-    const std::vector<Picture> pictures = album_.on(*path_);
+    const std::vector<Picture> pictures =
+        album_.on(*path_, [this](const rclcpp::Time& time) { return robot_at(time); });
     if ((pictures.empty() ? 0 : pictures.back().scan) + kSilent < path_->poses.size()) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
                            "no `detections` for some time: the robot goes only where its camera has looked");

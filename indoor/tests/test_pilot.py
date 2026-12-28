@@ -50,7 +50,7 @@ def test_the_simulated_camera_finds_who_is_ahead(tmp_path):
         ahead = [camera.look(np.array([0.8 + 0.1 * i, 2.0, 0.0])) for i in range(8)]
         behind = camera.look(np.array([1.0, 2.0, math.pi]))
     assert behind.people == []
-    assert behind.obstacles.shape == (0, 2)
+    assert np.allclose(behind.obstacles[:, 0], 0.9, atol=0.15)  # there is only the wall, 0.9 m ahead
     found = [
         (s.points.mean(axis=0) + (0.8 + 0.1 * i, 2.0), s.score) for i, shot in enumerate(ahead) for s in shot.people
     ]
@@ -58,7 +58,7 @@ def test_the_simulated_camera_finds_who_is_ahead(tmp_path):
     assert len(scores) >= 4
     assert 0.15 <= min(scores) <= max(scores) <= 1.0
     for i, shot in enumerate(ahead):  # found or not, something lies there
-        assert math.dist(shot.obstacles.mean(axis=0) + (0.8 + 0.1 * i, 2.0), (person.x, person.y)) < 0.5
+        assert (person.away(shot.obstacles + (0.8 + 0.1 * i, 2.0)) < 0.2).sum() > 20
 
 
 @needs_pilot

@@ -57,8 +57,6 @@ class ExplorerNode : public rclcpp::Node {
   void take_next_map();
   void take_people(const vision_msgs::msg::Detection3DArray& picture);
   void take_obstacles(const sensor_msgs::msg::PointCloud2& cloud);
-  /// This is in the robot's way at once, before the next plan knows about it.
-  void notice(const Shot& shot, const rclcpp::Time& taken);
   void plan();
   void steer(const sensor_msgs::msg::LaserScan& scan);
   void stop_without_scans();
@@ -66,6 +64,8 @@ class ExplorerNode : public rclcpp::Node {
   void show(const Searched& searched);
   /// Empty if nobody has said for two seconds where the robot is: then the SLAM or the odometry has failed.
   std::optional<Pose> robot_on_map() const;
+  /// Where it was then. Empty if tf does not reach that far, yet or any more.
+  std::optional<Pose> robot_at(const rclcpp::Time& time) const;
   /// From the frame of a message to that of the robot, when it was sent. The newest one if tf does not reach that far.
   tf2::Transform to_robot(const std_msgs::msg::Header& header) const;
 

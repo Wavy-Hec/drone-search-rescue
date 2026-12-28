@@ -1,8 +1,10 @@
 // All that the camera has seen so far, and from where.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <nav_msgs/msg/path.hpp>
+#include <optional>
 #include <rclcpp/time.hpp>
 #include <vector>
 
@@ -22,12 +24,16 @@ class Album {
   void add_people(const rclcpp::Time& taken, std::vector<Sighting> people);
   void add_obstacles(const rclcpp::Time& taken, std::vector<Point> obstacles);
 
+  /// Where the robot was at some time, on the map. Empty if nobody knows.
+  using RobotAt = std::function<std::optional<Pose>(const rclcpp::Time&)>;
+
   /// Every picture that the detector has looked at. It was taken after the last scan that is not newer. From there the
-  /// robot had gone as much of the way to the next scan as time had passed.
+  /// robot had gone as much of the way to the next scan as time had passed. A place is an index into the path, so
+  /// people move along when the SLAM corrects it.
   ///
-  /// Those from before the path have no place on it. Those that are newer than its end have to wait until it has grown
-  /// over them. A place is an index into the path, so people move along when the SLAM corrects it.
-  std::vector<Picture> on(const nav_msgs::msg::Path& path) const;
+  /// Those from before the path have no place on it. Where the robot was at those that are newer than its end says
+  /// `robot_at`, until the path has grown over them.
+  std::vector<Picture> on(const nav_msgs::msg::Path& path, const RobotAt& robot_at) const;
 
  private:
   std::map<rclcpp::Time, Shot> shots_;

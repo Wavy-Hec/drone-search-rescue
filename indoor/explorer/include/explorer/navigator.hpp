@@ -30,9 +30,9 @@ class Navigator {
   void make_plan(const GridMap& map, const Pose& robot, double time, const std::vector<Pose>& path = {},
                  const std::vector<Picture>& pictures = {});
 
-  /// The camera has just seen this, with the robot here. What lies on the floor is in the way at once, not only after
-  /// the next plan. Not what the detector takes for a person: that may be a part of the wall beside a door.
-  void notice(const Shot& shot, const Pose& robot, double time);
+  /// The camera has just seen this on the floor, with the robot here. It is in the way at once, not only after the next
+  /// plan. See Shot::obstacles.
+  void notice(const std::vector<Point>& obstacles, const Pose& robot, double time);
 
   /// The next command. `hits` is what the laser sees now, seen from `robot`, which is on the map.
   Command steer(const Pose& robot, std::vector<Point> hits, double time);

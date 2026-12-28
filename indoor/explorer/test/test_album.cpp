@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "album.hpp"
@@ -31,6 +32,8 @@ nav_msgs::msg::Path path_of(const std::vector<Pose>& poses) {
 const std::vector<Sighting> kSomebody = {{0.7, {{2.0, 0.0}}}};
 const std::vector<Point> kSomething = {{1.0, 0.5}, {1.0, 0.6}};
 
+std::optional<Pose> nobody_knows(const rclcpp::Time&) { return std::nullopt; }
+
 }  // namespace
 
 TEST(Album, APictureBetweenTwoScansIsOnTheWayFromOneToTheOther) {
@@ -38,7 +41,7 @@ TEST(Album, APictureBetweenTwoScansIsOnTheWayFromOneToTheOther) {
   album.add_people(at(100.0), {});
   album.add_people(at(101.25), kSomebody);
   const std::vector<Picture> pictures =
-      album.on(path_of({{0.0, 0.0, 0.0}, {1.0, 0.0, M_PI / 2.0}, {1.0, 2.0, M_PI / 2.0 + 0.4}}));
+      album.on(path_of({{0.0, 0.0, 0.0}, {1.0, 0.0, M_PI / 2.0}, {1.0, 2.0, M_PI / 2.0 + 0.4}}), nobody_knows);
   ASSERT_EQ(pictures.size(), 2U);
   EXPECT_EQ(pictures[0].scan, 0U);
   EXPECT_EQ(pictures[0].since.x, 0.0);
@@ -51,24 +54,34 @@ TEST(Album, APictureBetweenTwoScansIsOnTheWayFromOneToTheOther) {
   EXPECT_EQ(pictures[1].shot.people[0].score, 0.7);
 }
 
-TEST(Album, APictureWaitsUntilThePathHasGrownOverIt) {
+TEST(Album, APictureThatIsNewerThanThePathIsWhereTheRobotWas) {
   Album album;
   album.add_people(at(102.0), {});
   album.add_people(at(102.5), {});
-  std::vector<Pose> poses(3);
-  EXPECT_TRUE(album.on(path_of({})).empty());
-  ASSERT_EQ(album.on(path_of(poses)).size(), 1U);  // the one that was taken with the last scan
-  EXPECT_EQ(album.on(path_of(poses))[0].scan, 2U);
-  poses.push_back({1.0, 0.0, 0.0});
-  ASSERT_EQ(album.on(path_of(poses)).size(), 2U);
-  EXPECT_EQ(album.on(path_of(poses))[1].scan, 2U);
-  EXPECT_NEAR(album.on(path_of(poses))[1].since.x, 0.5, 1e-6);
+  std::vector<Pose> poses = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {2.0, 0.0, M_PI / 2.0}};
+  EXPECT_TRUE(album.on(path_of({}), nobody_knows).empty());
+  ASSERT_EQ(album.on(path_of(poses), nobody_knows).size(), 1U);  // the one that was taken with the last scan
+  EXPECT_EQ(album.on(path_of(poses), nobody_knows)[0].scan, 2U);
+
+  const auto robot_at = [](const rclcpp::Time& time) {
+    EXPECT_EQ(time, at(102.5));
+    return std::optional<Pose>({2.0, 0.6, M_PI / 2.0});
+  };
+  const std::vector<Picture> pictures = album.on(path_of(poses), robot_at);
+  ASSERT_EQ(pictures.size(), 2U);
+  EXPECT_EQ(pictures[1].scan, 2U);
+  EXPECT_NEAR(pictures[1].since.x, 0.6, 1e-6);
+
+  poses.push_back({2.0, 1.0, M_PI / 2.0});  // from now on the path knows it better
+  ASSERT_EQ(album.on(path_of(poses), nobody_knows).size(), 2U);
+  EXPECT_EQ(album.on(path_of(poses), nobody_knows)[1].scan, 2U);
+  EXPECT_NEAR(album.on(path_of(poses), nobody_knows)[1].since.x, 0.5, 1e-6);
 }
 
 TEST(Album, APictureFromBeforeThePathHasNoPlaceOnIt) {
   Album album;
   album.add_people(at(99.9), {});
-  EXPECT_TRUE(album.on(path_of({{}, {}, {}})).empty());
+  EXPECT_TRUE(album.on(path_of({{}, {}, {}}), nobody_knows).empty());
 }
 
 TEST(Album, TheObstaclesFindTheirPictureWhicheverComesFirst) {
@@ -78,7 +91,7 @@ TEST(Album, TheObstaclesFindTheirPictureWhicheverComesFirst) {
   album.add_obstacles(at(101.0), kSomething);
   album.add_obstacles(at(102.0), kSomething);
   album.add_people(at(102.0), kSomebody);
-  const std::vector<Picture> pictures = album.on(path_of({{}, {}, {}}));
+  const std::vector<Picture> pictures = album.on(path_of({{}, {}, {}}), nobody_knows);
   ASSERT_EQ(pictures.size(), 3U);
   EXPECT_TRUE(pictures[0].shot.obstacles.empty());  // it works without them, too
   for (const std::size_t i : {1U, 2U}) {
@@ -92,10 +105,10 @@ TEST(Album, NobodyHasLookedAtAPictureWithObstaclesAlone) {
   // The detector cannot keep up with the camera. That it says nothing does not mean that nobody is there.
   Album album;
   for (int i = 0; i < 1000; ++i) album.add_obstacles(at(100.0 + 0.01 * i), kSomething);
-  EXPECT_TRUE(album.on(path_of(std::vector<Pose>(20))).empty());
+  EXPECT_TRUE(album.on(path_of(std::vector<Pose>(20)), nobody_knows).empty());
   album.add_people(at(109.5), {});
-  ASSERT_EQ(album.on(path_of(std::vector<Pose>(20))).size(), 1U);
-  EXPECT_EQ(album.on(path_of(std::vector<Pose>(20)))[0].shot.obstacles, kSomething);
+  ASSERT_EQ(album.on(path_of(std::vector<Pose>(20)), nobody_knows).size(), 1U);
+  EXPECT_EQ(album.on(path_of(std::vector<Pose>(20)), nobody_knows)[0].shot.obstacles, kSomething);
 }
 
 TEST(Album, PeopleMoveAlongWhenTheSlamCorrectsThePath) {
@@ -113,7 +126,7 @@ TEST(Album, PeopleMoveAlongWhenTheSlamCorrectsThePath) {
   }
   const auto place_on = [&](const std::vector<Pose>& path) {
     const std::vector<Person> people =
-        search(explorer::testing::room(10, 8), path, album.on(path_of(path)), Camera()).people;
+        search(explorer::testing::room(10, 8), path, album.on(path_of(path), nobody_knows), Camera()).people;
     return people.size() == 1 ? people[0].place : Point(0.0, 0.0);
   };
   EXPECT_LT((place_on(poses) - person).norm(), 0.1);

@@ -19,13 +19,13 @@ constexpr double kNoise = 0.2;     // errors of the places in one look [m]
 constexpr double kMany = 0.4;      // a cell belongs to a person if it is seen this often, compared with the best one
 constexpr double kNearest = 0.45;  // the middles of two people cannot be nearer to each other [m]
 
-// What the best score of a view says, see evidence_for(). The numbers are from what YOLO26n said about rendered people
-// and rubble. There is more about that in indoor/README.md.
-constexpr double kHalfSure = 0.45;  // people get higher scores from most sides, other things in 1 of 160 pictures
+// What the best score of a view says, see evidence_for(). YOLO26n has looked at rendered people and rubble on the way
+// of a robot through seven floors. 91 % of the views of people had a higher score than kHalfSure, and 6 % of the views
+// of other things. There is more about that in indoor/README.md.
+constexpr double kHalfSure = 0.45;
+constexpr double kFalseAlarm = 0.06;
 constexpr double kTrust = 3.0;      // the log-odds of a score count this much
 constexpr double kMostOfOne = 4.0;  // but not more than this: a jacket on the floor looks the same in all its pictures
-constexpr double kGood = 0.75;      // of all people it finds, the detector gives so many a higher score
-constexpr double kFalseAlarm = 0.05;  // the chance of a higher score in a view where nobody is
 
 Point middle_of(const std::vector<Point>& points) {
   Point sum = Point::Zero();
@@ -190,24 +190,6 @@ std::vector<int> covered(const Candidate& candidate, const GridMap& map, const s
   return covers;
 }
 
-/// These cells, and all that are not farther than kKeepAway from one of them.
-std::vector<Point> with_those_around(const std::vector<int>& cells, const GridMap& map) {
-  const double reached = kKeepAway / map.resolution + 1e-6;  // from here on in cells
-  const int reach = static_cast<int>(reached);
-  std::set<int> all;
-  for (const int cell : cells) {
-    for (int dy = -reach; dy <= reach; ++dy) {
-      for (int dx = -reach; dx <= reach; ++dx) {
-        const Point p = map.centre_of(cell) + map.resolution * Point(dx, dy);
-        if (std::hypot(dx, dy) <= reached && map.cell_at(p) >= 0) all.insert(map.cell_at(p));
-      }
-    }
-  }
-  std::vector<Point> points;
-  for (const int cell : all) points.push_back(map.centre_of(cell));
-  return points;
-}
-
 double log_odds(double chance) { return std::log(chance / (1.0 - chance)); }
 
 /// What all looks together say about a candidate: the evidence, and the views it comes from.
@@ -221,7 +203,7 @@ std::pair<double, std::vector<View>> evidence_for(const Candidate& candidate, co
   for (const Seen& seen : candidate.seen) scores[seen.look] = std::max(scores[seen.look], seen.score);
 
   std::vector<View> views;
-  std::vector<double> best, finds;  // the best score of each view, and how often it should be a good one
+  std::vector<double> best, finds;  // the best score of each view, and how often it should be a higher one
   for (std::size_t i = 0; i < looks.size(); ++i) {
     const Pose eye = looks[i].robot * camera.mount;
     if (scores[i] <= kHalfSure && !shows_most(covers, eye, map, camera)) continue;  // it could not show most of them
@@ -235,7 +217,7 @@ std::pair<double, std::vector<View>> evidence_for(const Candidate& candidate, co
       finds.push_back(0.0);
     }
     best[number] = std::max(best[number], scores[i]);
-    finds[number] = std::max(finds[number], kGood * camera.finds(from_here.distance));
+    finds[number] = std::max(finds[number], camera.finds(from_here.distance));
   }
 
   double evidence = 0.0;
@@ -262,15 +244,10 @@ std::vector<Person> find_people(const GridMap& map, const std::vector<Look>& loo
 
   std::vector<Person> people;
   for (const Candidate& candidate : candidates) {
-    const std::vector<int> cells = covered(candidate, map, looks, camera);
-    std::vector<Point> covers;
-    for (const int cell : cells) covers.push_back(map.centre_of(cell));
+    const std::vector<Point> covers = centres_of(map, covered(candidate, map, looks, camera));
     const auto [evidence, views] = evidence_for(candidate, covers, map, looks, camera);
     if (evidence < 0.0) continue;  // rather nobody
-    Person person{covers.empty() ? candidate.place : middle_of(covers), covers, evidence, views};
-    // As long as the robot is not sure it may pass closer, or it could not get round them to look from the other side.
-    if (person.sure()) person.keep_out = with_those_around(cells, map);
-    people.push_back(std::move(person));
+    people.push_back({covers.empty() ? candidate.place : middle_of(covers), covers, evidence, views});
   }
   return people;
 }

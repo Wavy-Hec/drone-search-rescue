@@ -43,14 +43,13 @@ struct View {
 
 struct Person {
   Point place = Point::Zero();  ///< their middle, on the map
-  /// The middles of the cells they lie on. Of somebody it is sure about also those around.
-  std::vector<Point> keep_out;
+  std::vector<Point> covers;    ///< the middles of the cells they lie on
   /// How much speaks for a person, and against it if it is below 0. All views add to it, as in the cells of a map. But
   /// it is no exact chance: one view alone never makes the robot sure, two good ones do.
   double evidence = 0.0;
   std::vector<View> views;  ///< all that showed most of them
 
-  bool sure() const { return evidence > 4.6; }
+  bool sure() const { return evidence > 6.0; }
 };
 
 /// Put the sightings of all looks together: which ones show the same person? Those who are more likely a person than

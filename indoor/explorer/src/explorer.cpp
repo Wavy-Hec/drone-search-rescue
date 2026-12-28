@@ -18,13 +18,6 @@ constexpr double kTight = 0.25;     // with less than this to spare the robot ma
 constexpr double kNext = 1.0;       // if it does not get on, that is because of the next metre of its way
 constexpr double kGoesOn = 0.85;    // this share of `narrow` is enough on the way to the target it already has
 
-std::vector<Point> centres_of(const GridMap& map, const std::vector<int>& cells) {
-  std::vector<Point> points;
-  points.reserve(cells.size());
-  for (const int cell : cells) points.push_back(map.centre_of(cell));
-  return points;
-}
-
 /// Put a wall there, in the robot's head.
 void close(GridMap& map, const Point& place) {
   const int cell = map.cell_at(place);

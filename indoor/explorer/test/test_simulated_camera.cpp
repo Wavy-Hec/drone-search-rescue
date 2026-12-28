@@ -101,7 +101,6 @@ TEST(SimulatedCamera, IsSurerOfPeopleItSeesWell) {
   for (const double luck : {0.3, 0.6, 0.9}) {
     EXPECT_GT(score(config.lying, 2.0, luck), score(config.lying, 4.0, luck));
     EXPECT_GT(score(config.sitting, 4.0, luck), score(config.lying, 4.0, luck));
-    EXPECT_GT(score(config.lying, 2.0, luck), 1.5 * score(config.things, 2.0, luck));
     EXPECT_NEAR(score(config.lying, 2.5, luck), 0.5 * (score(config.lying, 2.0, luck) + score(config.lying, 3.0, luck)),
                 1e-9);
   }
@@ -175,6 +174,14 @@ TEST(SimulatedCamera, SometimesDrawsTwoBoxesOnOnePerson) {
   EXPECT_NEAR(twice / 500.0, 0.2, 0.05);
 }
 
+TEST(SimulatedCamera, MentionsNobodyWithAScoreBelowTheLeast) {
+  DetectorConfig config = perfect();
+  config.lying = always(0.2);
+  config.twice = 1.0;
+  SimulatedCamera camera(hall(), {{{4.4, 6.0, 0.0}}}, 5, config);
+  for (int i = 0; i < 20; ++i) EXPECT_EQ(camera.look({2.0, 6.0, 0.0}).people.size(), 1U);  // no second box with 0.1
+}
+
 TEST(SimulatedCamera, SeesTheWallsInItsDepthImage) {
   const Shot shot = SimulatedCamera(hall(), {}, 1, perfect()).look({4.0, 2.0, 0.0});  // 1.6 m before the wall across
   EXPECT_GT(shot.obstacles.size(), 20U);
@@ -184,7 +191,6 @@ TEST(SimulatedCamera, SeesTheWallsInItsDepthImage) {
 TEST(SimulatedCamera, TakesSomeThingsAtTheWallsForPeople) {
   DetectorConfig config = perfect();
   config.floor_per_thing = 4.0;
-  config.things = always(0.3);
   config.things_often = 1.0;
   SimulatedCamera camera(hall(), {}, 3, config);
   int seen = 0, at_a_wall = 0;

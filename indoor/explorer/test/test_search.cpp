@@ -92,6 +92,19 @@ TEST(Search, APersonIsAWallForTheRobot) {
   for (double y = 3.25; y < 4.8; y += 0.1) EXPECT_TRUE(result.map.occupied(result.map.cell_at({6.05, y}))) << y;
 }
 
+TEST(Search, TheRobotKeepsAwayFromThoseItIsSureAbout) {
+  const std::vector<Pose> path = along_x(1.0, 4.0, 4.0);
+  std::vector<Picture> pictures = pictures_of(path, {{6.05, 4.0}});
+  const auto nearest_obstacle = [&] {
+    double nearest = 1e9;
+    for (const Point& p : search(room(10, 8), path, pictures, Camera()).obstacles) nearest = std::min(nearest, p.x());
+    return nearest;
+  };
+  EXPECT_NEAR(nearest_obstacle(), 6.05 - 0.2, 0.01);
+  for (Picture& picture : pictures) picture.shot.people[0].score = 0.46;
+  EXPECT_NEAR(nearest_obstacle(), 6.05, 0.01);  // or it could not get round them, to look from the other side
+}
+
 TEST(Search, WhatLiesOnTheFloorIsAWallAlsoWhenTheDetectorDoesNotKnowIt) {
   const Point there(6.05, 4.05);
   const std::vector<Pose> path = along_x(1.0, 4.0, 4.0);
@@ -121,7 +134,6 @@ TEST(Search, WhereSomebodyMayBeTheRobotHasToLookFromAnotherSide) {
   const Searched result = search(room(10, 8), all, pictures, Camera());
   ASSERT_EQ(result.people.size(), 1U);
   EXPECT_FALSE(result.people[0].sure());
-  for (const double y : {2.75, 3.5, 4.25}) EXPECT_TRUE(result.map.occupied(result.map.cell_at({6.05, y}))) << y;
   const auto look_from = [&](const Point& place) {
     return std::any_of(result.look_from.begin(), result.look_from.end(),
                        [&](const Point& p) { return (p - place).norm() < 0.4; });
@@ -133,6 +145,26 @@ TEST(Search, WhereSomebodyMayBeTheRobotHasToLookFromAnotherSide) {
     const View next{std::atan2(way.y(), way.x()), way.norm() - Camera().mount.x};
     EXPECT_FALSE(next.like(result.people[0].views[0])) << p;  // it has looked from there
   }
+}
+
+TEST(Search, AMistakeOfTheDetectorIsNotInTheWay) {
+  // It takes something in a doorway for a person, in one picture of ten. If that were a wall for the robot, it could
+  // not get into the next room.
+  const std::vector<Pose> path = along_x(1.0, 3.75, 4.0);
+  std::vector<Picture> pictures = pictures_of(path);
+  const std::vector<Picture> with = pictures_of(path, {{6.05, 4.0}});
+  pictures[9] = with[9];
+  Searched result = search(room(10, 8), path, pictures, Camera());
+  ASSERT_EQ(result.people.size(), 1U);
+  EXPECT_FALSE(result.people[0].sure());
+  EXPECT_TRUE(result.obstacles.empty());
+  // But when many pictures show somebody, they are, also if the detector is never sure and nobody measures the depth.
+  pictures = with;
+  for (Picture& picture : pictures) picture.shot.people[0].score = 0.46;
+  result = search(room(10, 8), path, pictures, Camera());
+  ASSERT_EQ(result.people.size(), 1U);
+  EXPECT_FALSE(result.people[0].sure());
+  EXPECT_TRUE(result.map.occupied(result.map.cell_at({6.05, 4.0})));
 }
 
 TEST(Search, TheRobotIsOnlySentWhereItCanSeeThem) {
@@ -156,8 +188,8 @@ TEST(Search, TheRobotIsOnlySentWhereItCanSeeThem) {
     // Not behind the wall, unless so near to it that no robot fits there. The explorer leaves such places out.
     EXPECT_TRUE(place.x() > 4.8 - ExplorerConfig().narrow || place.y() < 5.0) << place;
     int in_picture = 0;
-    for (const Point& p : result.people[0].keep_out) in_picture += Camera().sees(eye, p);
-    EXPECT_GE(in_picture, 0.65 * static_cast<double>(result.people[0].keep_out.size())) << place;  // nor too near
+    for (const Point& p : result.people[0].covers) in_picture += Camera().sees(eye, p);
+    EXPECT_GE(in_picture, 0.65 * static_cast<double>(result.people[0].covers.size())) << place;  // nor too near
   }
 }
 
