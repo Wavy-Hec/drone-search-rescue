@@ -67,13 +67,15 @@ on the map, and walks round them. A detector makes the same mistake again and ag
 before it is sure. [How it finds people](indoor/README.md#how-it-finds-people)
 
 <p align="center">
-  <img src="docs/media/find_people.gif" width="780"
-       alt="Left, the camera of the robot: somebody lies on the floor of a damaged room, and a detector draws a box around them. Right, the map: a red disc appears where they lie, and the robot walks round them">
+  <img src="docs/media/find_people_walking.gif" width="900"
+       alt="Left, the walking robot from outside, with a cone of light where its camera looks. Right, what the camera sees, with a box around everybody the detector finds, and the map of the robot, on which a red disc appears for each of them">
 </p>
 
-A simple simulated robot in rendered rooms, 30 seconds in 10. Left: what its camera sees, with the boxes of a real
-detector, YOLO26n. Right: what the robot knows. White is floor the camera has searched, yellow only the laser has seen. A ring is somebody who may be
-there, a red disc somebody it is sure about. The grey bars are all the people in the building.
+The same robot in another building, 9 minutes in 20 seconds. It found all five people. Left: drawn from the recorded
+walk. Right, above: what its camera sees, with the boxes of a real detector, YOLO26n. The picture comes from another
+renderer; the camera of Isaac Sim is the next step. Below: the map of the robot. White is floor its camera has searched,
+yellow only its laser has seen. A red disc is somebody it has found, a ring somebody who may be there. The dark bars are
+where the people really are.
 
 <p align="center">
   <img src="indoor/docs/real-robot.png" width="900"
@@ -93,8 +95,9 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 | LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.8 cm off on average, with a laser that stays level and measures all rays at once; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
 | Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall with its trunk, hips or thighs; 3.2 minutes and 88 m on average |
 | The same with a simple robot in a 2-D simulator, 100 new floors | on all of them it saw everything it could get to, touched no wall and came back; 3.8 minutes and 107 m on average |
-| Looking for people with a [real detector on rendered pictures](indoor/README.md#looking-for-people), 10 new floors | found 21 of the 22 people it could get near, touched nobody, and took one heap of rubble for a person |
-| The same with a simulated camera that makes the same mistakes, 100 new floors | found 230 of the 260 people it could get near; 5.6 minutes and 140 m on average |
+| Looking for people with a [real detector on rendered pictures](indoor/README.md#looking-for-people), the simple robot, 10 new floors | found 21 of the 22 people it could get near, touched nobody, and took one heap of rubble for a person |
+| The walking robot with the same detector and pictures, 4 new floors | found 14 of the 15 people it could get near and 2 of the 5 others, and took nothing else for a person; came back every time; 9 minutes and 211 m on average |
+| The simple robot with a simulated camera that makes the same mistakes, 100 new floors | found 230 of the 260 people it could get near; 5.6 minutes and 140 m on average |
 | LiDAR SLAM on a public recording of a real robot, 45 minutes | maps the whole floor; where the robot came back, the old and new walls are 1 cm apart (median), 5 cm at most |
 
 Everything else is simulation. None of it has run on a real robot yet.
@@ -180,7 +183,7 @@ scripts/check.sh
   weights published with the releases are derived from YOLO weights and are AGPL-3.0 as well. The sender side of
   the link that the simulator imports (in `gcs/drone_gcs/`: `__init__.py`, `link.py`, `message_queue.py`,
   `protocol.py`, `geometry.py` and `isaac_bridge.py`; NumPy only, no YOLO) is MIT, so `sim/` does not depend on AGPL
-  code.
+  code. Nor does `indoor/`: it starts the detector, `gcs/scripts/find_people.py`, as a program of its own.
 - **BSD-3-Clause** ([LICENSE-ISAACLAB](LICENSE-ISAACLAB)): files that come from Isaac Lab keep its license and say so in
   their headers: files from its project template, and the quadruped's robot, task and agent configurations, which
   started from its Unitree A1 example.

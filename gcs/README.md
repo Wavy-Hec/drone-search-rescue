@@ -61,7 +61,9 @@ box gives the place in the world. Detections of the same class close to each oth
 people, 0.8 to 3 m for the rest. A pin is confirmed after two detections. `--min-rate` can also ask that the object was
 detected in a given share of the images that should show it.
 
-The code is in [`drone_gcs/`](drone_gcs) and the programs are in [`scripts/`](scripts), each with a `--help`.
+The code is in [`drone_gcs/`](drone_gcs) and the programs are in [`scripts/`](scripts), each with a `--help`. One of them,
+[`find_people.py`](scripts/find_people.py), is the detector of the robot that [searches
+buildings](../indoor/README.md#looking-for-people).
 
 ## What it writes
 

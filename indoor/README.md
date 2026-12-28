@@ -52,9 +52,9 @@ through passages of 1.1 m, and came back. None fell, and none touched a wall wit
 more than one room to see.
 
 With `--people` I tested it on 8 more new floors (`--floors 1000-1007`), with a [simulated camera](#looking-for-people).
-All 8 robots came back, none fell, and none walked onto anybody. They found 21 of the 26 people they could get near. 3
-more are on their maps as "maybe", and once they took something else for a person. That took 7.4 minutes and 176 m on
-average.
+All 8 robots came back, and none fell. They found 21 of the 26 people they could get near. 3 more are on their maps as
+"maybe", and once they took something else for a person. On one floor the outline of the robot, legs included, was over
+somebody by 1 cm. That took 7.4 minutes and 176 m on average.
 
 A robot with legs does not do exactly as it is told. It ignores small speeds, so
 [`SpeedControl`](indoor_sar/speed_control.py) asks for more until it moves. It sways, and needs 1.1 m x 0.7 m while it
@@ -113,10 +113,24 @@ python indoor/scripts/draw_exploration.py indoor/explorer/floors/floor_202.pgm l
 The robot has a camera that looks ahead, 87° wide, and measures depth. It goes on until the camera has looked at every
 place well enough, not only the laser.
 
+<p align="center">
+  <img src="../docs/media/find_people.gif" width="780"
+       alt="Left, the camera of the robot: somebody lies on the floor of a damaged room, and a detector draws a box around them. Right, the map: a red disc appears where they lie, and the robot walks round them">
+</p>
+
 I tried that with a real detector: while a simulated robot explored, YOLO26n looked at rendered pictures of damaged
-rooms with people in them. On 10 new floors the robot found 21 of the 22 people it could get near, all 12 who lay on the
-floor among them. The last one is on its map as "maybe". It touched nobody, and once it took a heap of rubble for a
-person that looks like somebody with a hood.
+rooms with people in them. The film shows 30 seconds of it in 10. On 10 new floors the robot found 21 of the 22 people
+it could get near, all 12 who lay on the floor among them. The last one is on its map as "maybe". It touched nobody, and
+once it took a heap of rubble for a person that looks like somebody with a hood.
+
+Then the walking robot did the same, on 4 more new floors: the film on the [front page](../README.md). It found 14 of
+the 15 people it could get near. The last one sat beside somebody else, and it took both for one. It also found 2 of the
+5 others, whom it saw through doors. It took nothing else for a person, never fell, and came back every time, after 9
+minutes and 211 m on average. But twice its outline was over somebody, by 1 and 3 cm.
+
+[`depth_camera.py`](indoor_sar/depth_camera.py) turns the depth and the boxes of the detector into points on the floor.
+YOLO runs in a program of its own, [`find_people.py`](../gcs/scripts/find_people.py). What is missing is the camera of
+Isaac Sim: `isaac_explore.py --people` still has the simulated one.
 
 The detector is YOLO26n as it comes. It hardly ever misses people who sit. Of those who lie on the floor it finds 89 %
 from 2 m away, but only 58 % from 4 m and 26 % from 6 m, and whom it misses in one picture it mostly misses in the next
@@ -125,7 +139,7 @@ repository, and for many tests that is too slow. So [`simulated_camera.cpp`](exp
 the same mistakes, as often and as stubbornly.
 
 With it the robot searched 100 new floors (seeds 1200 to 1299 of `make_floor.py --people`), and came back every time. It
-found 230 of the 260 people it could get near: 117 of the 122 who sat, and 113 of the 138 who lay on the floor. 16 of
+found 230 of the 260 people it could get near: 117 of the 122 who sat, and 113 of the 138 who lay on the floor. 15 of
 the other 30 are on its map as "maybe", mostly because they lie beside others or at a wall, where it cannot look from
 enough sides. 7 times it took something else for a person. A floor took 5.6 minutes and 140 m on average, and 3.8
 minutes without looking for people. Once the robot touched somebody who sat right behind a door: its camera looks ahead,
