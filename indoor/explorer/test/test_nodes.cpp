@@ -1,8 +1,11 @@
 // The nodes from the outside: what goes in and out over ROS.
 #include <gtest/gtest.h>
+#include <tf2/LinearMath/Quaternion.h>
+#include <tf2/LinearMath/Transform.h>
 #include <tf2_ros/static_transform_broadcaster.h>
 #include <tf2_ros/transform_broadcaster.h>
 
+#include <algorithm>
 #include <chrono>
 #include <class_loader/class_loader.hpp>
 #include <cmath>
@@ -15,10 +18,13 @@
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <stdexcept>
 #include <string>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "building.hpp"
+#include "detections.hpp"
 #include "explorer_node.hpp"
 #include "simulated_robot_node.hpp"
 
@@ -39,7 +45,16 @@ geometry_msgs::msg::TransformStamped transform(const rclcpp::Time& stamp, const 
   return t;
 }
 
-/// What is around the explorer: a SLAM, a laser, and wheels that note what they are told.
+rclcpp::Time at(double seconds) { return rclcpp::Time(std::llround(1e9 * seconds), RCL_ROS_TIME); }
+
+/// Where the camera sits on the robot, and how it is turned: in its frame z is ahead, x to the right and y down.
+tf2::Transform camera_mount() {
+  tf2::Quaternion turned;
+  turned.setRPY(-0.5 * M_PI - 0.3, 0.0, -0.5 * M_PI);
+  return tf2::Transform(turned, {0.4, 0.0, 0.5});
+}
+
+/// What is around the explorer: a SLAM, a laser, a camera with a detector, and wheels that note what they are told.
 class Surroundings : public rclcpp::Node {
  public:
   explicit Surroundings(const rclcpp::NodeOptions& options = rclcpp::NodeOptions())
@@ -55,7 +70,18 @@ class Surroundings : public rclcpp::Node {
         });
     explored_ = create_subscription<std_msgs::msg::Bool>(
         "explored", latched, [this](const std_msgs::msg::Bool& message) { explored = message.data ? 1 : 0; });
-    static_.sendTransform(transform(now(), "base_link", "laser", 0.1, 0.0));
+    paths_ = create_publisher<nav_msgs::msg::Path>("path", latched);
+    detections = create_publisher<vision_msgs::msg::Detection3DArray>("detections", 10);
+    obstacles = create_publisher<sensor_msgs::msg::PointCloud2>("obstacles", 10);
+    people_ = create_subscription<vision_msgs::msg::Detection3DArray>(
+        "people", latched, [this](const vision_msgs::msg::Detection3DArray& message) { people = message; });
+    markers_ = create_subscription<visualization_msgs::msg::MarkerArray>(
+        "people_markers", latched, [this](const visualization_msgs::msg::MarkerArray& message) { markers = message; });
+    searched_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+        "searched", latched, [this](const nav_msgs::msg::OccupancyGrid& message) { searched = message; });
+    geometry_msgs::msg::TransformStamped camera = transform(now(), "base_link", "camera", 0.0, 0.0);
+    camera.transform = tf2::toMsg(camera_mount());
+    static_.sendTransform({transform(now(), "base_link", "laser", 0.1, 0.0), camera});
   }
 
   /// Set the clock of the nodes that go by /clock.
@@ -66,8 +92,9 @@ class Surroundings : public rclcpp::Node {
   }
 
   /// A corridor of 10 m x 3 m along x. It is closed at the left end, and at the right one, too, if `closed`.
-  void publish_corridor(bool closed) {
+  void publish_corridor(bool closed, const rclcpp::Time& stamp = at(0.0)) {
     nav_msgs::msg::OccupancyGrid map;
+    map.header.stamp = stamp;
     map.header.frame_id = "map";
     map.info.resolution = 0.05F;
     map.info.width = 260;
@@ -85,6 +112,65 @@ class Surroundings : public rclcpp::Node {
     maps_->publish(map);
   }
 
+  /// Where the robot was at every scan, one a second from 90 s on. It belongs to the map with the same stamp.
+  void publish_path(const std::vector<Pose>& poses, const rclcpp::Time& stamp) {
+    nav_msgs::msg::Path path;
+    path.header.stamp = stamp;
+    path.header.frame_id = "map";
+    for (const Pose& pose : poses) {
+      geometry_msgs::msg::PoseStamped at_scan;
+      at_scan.header.stamp = at(90.0 + static_cast<double>(path.poses.size()));
+      at_scan.pose.position.x = pose.x;
+      at_scan.pose.position.y = pose.y;
+      at_scan.pose.orientation.z = std::sin(0.5 * pose.yaw);
+      at_scan.pose.orientation.w = std::cos(0.5 * pose.yaw);
+      path.poses.push_back(at_scan);
+    }
+    paths_->publish(path);
+  }
+
+  /// What the detector says about a picture that was taken with the robot here: these people lie there. It says so in
+  /// the frame of the camera.
+  void publish_people(double time, const Pose& robot, const std::vector<Pose>& lying) {
+    vision_msgs::msg::Detection3DArray picture;
+    picture.header.stamp = at(time);
+    picture.header.frame_id = "camera";
+    for (const Pose& person : lying) {
+      const Pose seen = robot.inverse() * person;
+      tf2::Quaternion turned;
+      turned.setRPY(0.0, 0.0, seen.yaw);
+      vision_msgs::msg::BoundingBox3D box;
+      tf2::toMsg(camera_mount().inverse() * tf2::Transform(turned, {seen.x, seen.y, 0.15}), box.center);
+      box.size.x = 1.7;
+      box.size.y = 0.5;
+      box.size.z = 0.3;
+      picture.detections.push_back(detection(picture.header, "person", 0.7, box));
+    }
+    detections->publish(picture);
+  }
+
+  /// And what the camera itself sees on the floor.
+  void publish_obstacles(double time, const Pose& robot, const std::vector<Point>& points) {
+    std_msgs::msg::Header header;
+    header.stamp = at(time);
+    header.frame_id = "base_link";
+    obstacles->publish(cloud_of(header, robot.inverse() * points));
+  }
+
+  /// Whether somebody listens to the camera.
+  bool has_an_audience() const {
+    return detections->get_subscription_count() > 0 && obstacles->get_subscription_count() > 0;
+  }
+
+  /// `searched` at a place: -1 unknown, 0 free, 100 occupied.
+  int searched_at(double x, double y) const {
+    const auto& info = searched.info;
+    if (searched.data.empty()) return -1;
+    const auto column = static_cast<std::size_t>((x - info.origin.position.x) / info.resolution);
+    const auto row = static_cast<std::size_t>((y - info.origin.position.y) / info.resolution);
+    return searched.data.at(row * info.width + column);
+  }
+
   void publish_robot(double x, double y) { broadcaster_.sendTransform(transform(now(), "map", "base_link", x, y)); }
 
   /// The laser sees something at `ahead` [m] in front of it, over 1.2 m, or nothing at all.
@@ -100,9 +186,14 @@ class Surroundings : public rclcpp::Node {
     publish_ranges([&](double angle) { return std::sin(angle) > 0.1 ? beside / std::sin(angle) : kNothing; });
   }
 
+  rclcpp::Publisher<vision_msgs::msg::Detection3DArray>::SharedPtr detections;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr obstacles;
   geometry_msgs::msg::Twist command;
   int commands = 0;
   int explored = -1;
+  vision_msgs::msg::Detection3DArray people;
+  visualization_msgs::msg::MarkerArray markers;
+  nav_msgs::msg::OccupancyGrid searched;
 
  private:
   static constexpr double kNothing = std::numeric_limits<double>::infinity();
@@ -126,6 +217,10 @@ class Surroundings : public rclcpp::Node {
   rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr scans_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr commands_;
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr explored_;
+  rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr paths_;
+  rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr people_;
+  rclcpp::Subscription<visualization_msgs::msg::MarkerArray>::SharedPtr markers_;
+  rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr searched_;
 };
 
 class NodesTest : public ::testing::Test {
@@ -151,6 +246,125 @@ class NodesTest : public ::testing::Test {
   }
 
   rclcpp::executors::SingleThreadedExecutor executor_;
+};
+
+/// The explorer by a clock that goes on as soon as it has answered to a scan: 0.1 s every time. It plans with every
+/// full second. The robot does not move, whatever it is told.
+class ExplorerStepTest : public NodesTest {
+ protected:
+  void start(bool camera) {
+    const auto simulated = rclcpp::NodeOptions().append_parameter_override("use_sim_time", true);
+    around_ = std::make_shared<Surroundings>(simulated);
+    explorer_ =
+        std::make_shared<ExplorerNode>(rclcpp::NodeOptions(simulated).append_parameter_override("camera", camera));
+    executor_.add_node(explorer_);
+    executor_.add_node(around_);
+    if (camera) {
+      ASSERT_TRUE(wait_for([&] { return around_->has_an_audience(); }, 5s));
+    }
+  }
+
+  void step(bool slam_works = true) {
+    if (HasFatalFailure()) return;
+    time_ += 0.1;
+    around_->set_clock(time_);
+    ASSERT_TRUE(wait_for([&] { return explorer_->now() == at(time_) && around_->now() == at(time_); }, 5s));
+    if (slam_works) around_->publish_robot(robot_.x, robot_.y);
+    wait_for([] { return false; }, 5ms);
+    const int before = around_->commands;
+    around_->publish_scan();
+    ASSERT_TRUE(wait_for([&] { return around_->commands > before; }, 5s));
+  }
+
+  /// Go on until something has happened, but not for longer than this [s].
+  bool step_until(const std::function<bool()>& condition, double limit) {
+    for (const double end = time_ + limit; time_ < end && !condition();) step();
+    return condition();
+  }
+
+  std::shared_ptr<Surroundings> around_;
+  std::shared_ptr<ExplorerNode> explorer_;
+  double time_ = 100.0;
+  Pose robot_{2.0, 1.5, 0.0};
+};
+
+/// The same with a camera. The robot has come 1 m along the corridor. Five pictures have shown nobody, so it drives on.
+class ExplorerWithCameraTest : public ExplorerStepTest {
+ protected:
+  void SetUp() override {
+    start(true);
+    for (int i = 0; i < 5; ++i) {
+      path_.push_back({1.0 + 0.25 * i, 1.5, 0.0});
+      around_->publish_people(90.0 + i, path_.back(), {});
+    }
+    around_->publish_path(path_, at(99.0));
+    around_->publish_corridor(false, at(99.0));
+    for (double y = 0.15; y < 2.9; y += 0.1) thing_.emplace_back(2.75, y);
+    ASSERT_TRUE(step_until([&] { return around_->command.linear.x > 0.3; }, 3.0));
+  }
+
+  bool stops_at_once() {
+    return step_until([&] { return around_->command.linear.x <= 0.0; }, 0.5);
+  }
+
+  std::vector<Pose> path_;
+  std::vector<Point> thing_;  ///< lies across the corridor, just in front of the robot
+};
+
+/// The file of a floor plan, or of people on it. It is gone at the end of the test.
+class File {
+ public:
+  File(const std::string& name, const std::string& content) : path(::testing::TempDir() + name) {
+    std::ofstream(path, std::ios::binary) << content;
+  }
+  ~File() { std::remove(path.c_str()); }
+  File(const File&) = delete;
+  File& operator=(const File&) = delete;
+
+  const std::string path;
+};
+
+std::string image_of(const Floor& floor) {
+  std::string image = "P5\n" + std::to_string(floor.width) + ' ' + std::to_string(floor.height) + "\n255\n";
+  for (int y = floor.height - 1; y >= 0; --y) {
+    for (int x = 0; x < floor.width; ++x) {
+      image += floor.walls[static_cast<std::size_t>(y * floor.width + x)] ? '\0' : '\xff';
+    }
+  }
+  return image;
+}
+
+/// The simulated robot, the SLAM from its own package, and the explorer.
+class WholeRobotTest : public NodesTest {
+ protected:
+  /// The robot has a camera if there is a file of people.
+  void start(const Floor& floor, const std::string& people = "") {
+    const File image("floor.pgm", image_of(floor));
+    robot_ = std::make_shared<SimulatedRobotNode>(rclcpp::NodeOptions()
+                                                      .append_parameter_override("floor", image.path)
+                                                      .append_parameter_override("people", people)
+                                                      .append_parameter_override("start_x", 1.5)
+                                                      .append_parameter_override("start_y", 1.5)
+                                                      .append_parameter_override("rate", 8.0));
+    const auto simulated = rclcpp::NodeOptions().append_parameter_override("use_sim_time", true);
+    slam_ = factory_->create_node_instance(simulated);
+    explorer_ = std::make_shared<ExplorerNode>(
+        rclcpp::NodeOptions(simulated).append_parameter_override("camera", !people.empty()));
+    around_ = std::make_shared<Surroundings>();  // only listens
+    executor_.add_node(robot_);
+    executor_.add_node(slam_.get_node_base_interface());
+    executor_.add_node(explorer_);
+    executor_.add_node(around_);
+  }
+  void TearDown() override { executor_.remove_node(slam_.get_node_base_interface()); }
+
+  class_loader::ClassLoader library_{"liblidar_slam_component.so"};
+  std::shared_ptr<rclcpp_components::NodeFactory> factory_ = library_.createInstance<rclcpp_components::NodeFactory>(
+      "rclcpp_components::NodeFactoryTemplate<lidar_slam::LidarSlamNode>");
+  std::shared_ptr<SimulatedRobotNode> robot_;
+  rclcpp_components::NodeInstanceWrapper slam_;
+  std::shared_ptr<ExplorerNode> explorer_;
+  std::shared_ptr<Surroundings> around_;
 };
 
 }  // namespace
@@ -193,37 +407,137 @@ TEST_F(NodesTest, TheExplorerSteersAndStops) {
   around->publish_corridor(true);
   EXPECT_TRUE(wait_for([&] { return around->explored == 1; }, 5s, drive));
   EXPECT_TRUE(wait_for([&] { return around->command.linear.x == 0.0 && around->command.angular.z == 0.0; }, 1s, drive));
+
+  // all of that without a camera
+  for (const std::string topic : {"detections", "obstacles", "path"}) EXPECT_EQ(explorer->count_subscribers(topic), 0U);
+  for (const std::string topic : {"people", "people_markers", "searched"}) {
+    EXPECT_EQ(explorer->count_publishers(topic), 0U) << topic;
+  }
 }
 
-TEST_F(NodesTest, WhenTheSlamIsBackTheExplorerWaitsForItsNextPlan) {
-  const auto simulated = rclcpp::NodeOptions().append_parameter_override("use_sim_time", true);
-  const auto explorer = std::make_shared<ExplorerNode>(simulated);
-  const auto around = std::make_shared<Surroundings>(simulated);
-  executor_.add_node(explorer);
-  executor_.add_node(around);
-  around->publish_corridor(false);
-  double time = 100.0;
-  const auto scan_and_answer = [&](bool slam_works) {  // one scan every 0.1 s. Plans come with every full second
-    time += 0.1;
-    around->set_clock(time);
-    ASSERT_TRUE(
-        wait_for([&] { return explorer->now() == around->now() && explorer->now().seconds() > time - 0.01; }, 2s));
-    if (slam_works) around->publish_robot(2.0, 1.5);
-    wait_for([] { return false; }, 5ms);
-    const int before = around->commands;
-    around->publish_scan();
-    ASSERT_TRUE(wait_for([&] { return around->commands > before; }, 2s));
-  };
-  for (int i = 0; i < 25; ++i) scan_and_answer(true);
-  EXPECT_GT(around->command.linear.x, 0.4);
-  for (int i = 0; i < 40; ++i) scan_and_answer(false);
-  EXPECT_EQ(around->command.linear.x, 0.0);
+TEST_F(ExplorerStepTest, WhenTheSlamIsBackItWaitsForItsNextPlan) {
+  start(false);
+  around_->publish_corridor(false);
+  for (int i = 0; i < 25; ++i) step();
+  EXPECT_GT(around_->command.linear.x, 0.4);
+  for (int i = 0; i < 40; ++i) step(false);
+  EXPECT_EQ(around_->command.linear.x, 0.0);
   for (int i = 0; i < 4; ++i) {  // until 106.9 s
-    scan_and_answer(true);
-    EXPECT_EQ(around->command.linear.x, 0.0) << time;
+    step();
+    EXPECT_EQ(around_->command.linear.x, 0.0) << time_;
   }
-  for (int i = 0; i < 3; ++i) scan_and_answer(true);
-  EXPECT_GT(around->command.linear.x, 0.4);
+  for (int i = 0; i < 3; ++i) step();
+  EXPECT_GT(around_->command.linear.x, 0.4);
+}
+
+TEST_F(ExplorerStepTest, PutsPeopleOnTheMapAndMovesThemWithIt) {
+  start(true);
+  around_->publish_corridor(false, at(98.0));  // without its path it is of no use
+  for (int i = 0; i < 12; ++i) step();
+  EXPECT_EQ(around_->explored, 0);
+  EXPECT_TRUE(around_->searched.data.empty());
+
+  // The robot has come along the corridor, with a picture between any two scans. Somebody lies ahead. Somebody else
+  // lies behind them, and the robot has always been far away from there.
+  const Pose person{5.0, 1.5, 0.5 * M_PI}, other{8.0, 1.5, 0.5 * M_PI};
+  std::vector<Pose> path;
+  for (int i = 0; i < 9; ++i) path.push_back({1.0 + 0.25 * i, 1.5, 0.0});
+  for (int i = 0; i < 8; ++i) {
+    const std::vector<Pose> both = {person, other}, one = {person};
+    around_->publish_people(90.5 + i, {1.125 + 0.25 * i, 1.5, 0.0}, i < 2 ? one : both);
+  }
+  around_->publish_path(path, at(99.0));
+  around_->publish_corridor(false, at(99.0));
+  ASSERT_TRUE(step_until([&] { return around_->people.detections.size() == 2; }, 3.0));
+  EXPECT_EQ(around_->people.header.frame_id, "map");
+  const auto place = [&](std::size_t i) {
+    const auto& centre = around_->people.detections.at(i).bbox.center.position;
+    return Point(centre.x, centre.y);
+  };
+  const auto sure = [&](std::size_t i) {
+    const auto& hypothesis = around_->people.detections.at(i).results.at(0).hypothesis;
+    EXPECT_EQ(hypothesis.class_id, "person");
+    return hypothesis.score;
+  };
+  EXPECT_LT((place(0) - Point(5.0, 1.5)).norm(), 0.15);
+  EXPECT_GT(sure(0), 0.99);
+  EXPECT_LT((place(1) - Point(8.0, 1.5)).norm(), 0.15);
+  EXPECT_GT(sure(1), 0.5);
+  EXPECT_LT(sure(1), 0.99);
+
+  // the same for RViz: first a marker that takes the old ones away
+  ASSERT_TRUE(step_until([&] { return around_->markers.markers.size() == 3; }, 1.0));
+  EXPECT_EQ(around_->markers.markers[0].action, visualization_msgs::msg::Marker::DELETEALL);
+  EXPECT_EQ(around_->markers.markers[1].type, visualization_msgs::msg::Marker::CYLINDER);
+  EXPECT_NEAR(around_->markers.markers[1].pose.position.x, 5.0, 0.15);
+  EXPECT_EQ(around_->markers.markers[1].color.a, 1.0F);
+  EXPECT_LT(around_->markers.markers[2].color.a, 0.5F);
+  EXPECT_EQ(around_->searched_at(3.5, 1.5), 0);
+  EXPECT_EQ(around_->searched_at(5.0, 1.5), 100);  // nobody walks over people
+  EXPECT_EQ(around_->searched_at(9.5, 1.5), -1);   // the map knows it, but the camera has not looked there well enough
+
+  // The SLAM closes a loop: it was somewhere else. The new path is of no use before its map has come.
+  for (Pose& pose : path) pose.x += 0.5;
+  around_->publish_path(path, at(100.0));
+  for (int i = 0; i < 12; ++i) step();
+  EXPECT_LT((place(0) - Point(5.0, 1.5)).norm(), 0.15);
+  around_->publish_corridor(false, at(100.0));
+  EXPECT_TRUE(step_until([&] { return (place(0) - Point(5.5, 1.5)).norm() < 0.15; }, 2.0)) << place(0).x();
+}
+
+class ExplorerSeesSomething : public ExplorerWithCameraTest, public ::testing::WithParamInterface<bool> {};
+
+TEST_P(ExplorerSeesSomething, AndStopsAtOnce) {
+  // the path does not reach this picture yet, so no plan can know about it, and tf does not either
+  const bool detected = GetParam();  // or something is there, and the detector does not say what
+  if (detected) around_->publish_people(time_ + 0.05, robot_, {{2.9, 1.5, 0.5 * M_PI}});
+  if (!detected) around_->publish_obstacles(time_ + 0.05, robot_, thing_);
+  EXPECT_TRUE(stops_at_once());
+}
+
+INSTANTIATE_TEST_SUITE_P(DetectedOrNot, ExplorerSeesSomething, ::testing::Bool());
+
+TEST_F(ExplorerWithCameraTest, KnowsWhereItWasInAPictureThatComesLate) {
+  const Pose now = std::exchange(robot_, {1.5, 1.5, 0.0});
+  for (int i = 0; i < 3; ++i) step();
+  const double taken = time_;
+  const Pose then = std::exchange(robot_, now);
+  for (int i = 0; i < 3; ++i) step();
+  EXPECT_GT(around_->command.linear.x, 0.3);
+  around_->publish_obstacles(taken, then, thing_);
+  EXPECT_TRUE(stops_at_once());
+}
+
+TEST_F(ExplorerWithCameraTest, KeepsAwayFromWhatOnlyTheCameraSees) {
+  // three pictures are enough for the plan, whether the detector has looked at them before or after
+  around_->publish_obstacles(92.0, path_[2], thing_);
+  around_->publish_obstacles(92.5, {1.625, 1.5, 0.0}, thing_);
+  around_->publish_obstacles(94.0, path_[4], thing_);
+  step();
+  around_->publish_people(92.5, {1.625, 1.5, 0.0}, {});
+  EXPECT_TRUE(step_until([&] { return around_->searched_at(2.75, 1.5) == 100; }, 3.0));
+  for (int i = 0; i < 12; ++i) step();  // until it has forgotten the pictures themselves
+  for (int i = 0; i < 12; ++i) {
+    step();
+    EXPECT_LE(around_->command.linear.x, 0.0) << time_;
+  }
+}
+
+TEST_F(ExplorerStepTest, GoesOnAfterMessagesThatMakeNoSense) {
+  start(true);
+  around_->publish_path({{1.5, 1.5, 0.0}, {2.0, 1.5, 0.0}}, at(99.0));
+  around_->publish_corridor(false, at(99.0));
+  vision_msgs::msg::Detection3DArray picture;
+  picture.header.frame_id = "nowhere";
+  picture.detections.push_back(detection(picture.header, "person", 0.7, vision_msgs::msg::BoundingBox3D()));
+  around_->detections->publish(picture);
+  sensor_msgs::msg::PointCloud2 cloud = cloud_of(picture.header, {{1.0, 0.0}});
+  around_->obstacles->publish(cloud);
+  cloud.header.frame_id = "base_link";
+  cloud.fields.clear();
+  around_->obstacles->publish(cloud);
+  for (int i = 0; i < 12; ++i) step();
+  EXPECT_GT(around_->command.linear.x, 0.3);  // near its start there is nobody
 }
 
 TEST_F(NodesTest, ARobotWithLegsStepsAwayFromAWall) {
@@ -262,7 +576,7 @@ TEST_F(NodesTest, TheRobotStopsWhenTheExplorerIsStopped) {
 }
 
 TEST_F(NodesTest, TheExplorerRefusesARobotThatCannotMove) {
-  for (const std::string name : {"speed", "turn_rate", "front", "side", "narrow", "room"}) {
+  for (const std::string name : {"speed", "turn_rate", "front", "side", "narrow", "room", "camera_wide"}) {
     EXPECT_THROW(ExplorerNode(rclcpp::NodeOptions().append_parameter_override(name, 0.0)), std::invalid_argument)
         << name;
   }
@@ -276,43 +590,11 @@ TEST_F(NodesTest, TheExplorerRefusesARobotThatCannotMove) {
   EXPECT_THROW(start_with(0.36, 0.41), std::invalid_argument);
 }
 
-TEST_F(NodesTest, ARobotWithTheSlamExploresABuilding) {
-  const Floor floor = explorer::testing::building();
-  const std::string path = ::testing::TempDir() + "building.pgm";
-  {
-    std::ofstream image(path, std::ios::binary);
-    image << "P5\n" << floor.width << ' ' << floor.height << "\n255\n";
-    for (int y = floor.height - 1; y >= 0; --y) {
-      for (int x = 0; x < floor.width; ++x) {
-        image.put(floor.walls[static_cast<std::size_t>(y * floor.width + x)] ? '\0' : '\xff');
-      }
-    }
-  }
-  const auto options = [] { return rclcpp::NodeOptions().append_parameter_override("use_sim_time", true); };
-  const auto robot = std::make_shared<SimulatedRobotNode>(rclcpp::NodeOptions()
-                                                              .append_parameter_override("floor", path)
-                                                              .append_parameter_override("start_x", 1.5)
-                                                              .append_parameter_override("start_y", 1.5)
-                                                              .append_parameter_override("rate", 8.0));
-  std::remove(path.c_str());
-  // the SLAM from its own package, as a component
-  class_loader::ClassLoader library("liblidar_slam_component.so");
-  auto factory = library.createInstance<rclcpp_components::NodeFactory>(
-      "rclcpp_components::NodeFactoryTemplate<lidar_slam::LidarSlamNode>");
-  {
-    auto slam = factory->create_node_instance(options());
-    const auto explorer = std::make_shared<ExplorerNode>(options());
-    const auto around = std::make_shared<Surroundings>();  // only listens
-    executor_.add_node(robot);
-    executor_.add_node(slam.get_node_base_interface());
-    executor_.add_node(explorer);
-    executor_.add_node(around);
-
-    EXPECT_TRUE(wait_for([&] { return around->explored == 1; }, 60s));
-    EXPECT_GT(robot->robot().driven(), 25.0);
-    EXPECT_EQ(robot->robot().bumps(), 0);
-    EXPECT_NEAR(robot->robot().pose().x, 1.5, 0.5);
-    EXPECT_NEAR(robot->robot().pose().y, 1.5, 0.5);
-    executor_.remove_node(slam.get_node_base_interface());
-  }
+TEST_F(WholeRobotTest, ExploresABuilding) {
+  start(explorer::testing::building());
+  EXPECT_TRUE(wait_for([&] { return around_->explored == 1; }, 60s));
+  EXPECT_GT(robot_->robot().driven(), 25.0);
+  EXPECT_EQ(robot_->robot().bumps(), 0);
+  EXPECT_NEAR(robot_->robot().pose().x, 1.5, 0.5);
+  EXPECT_NEAR(robot_->robot().pose().y, 1.5, 0.5);
 }
