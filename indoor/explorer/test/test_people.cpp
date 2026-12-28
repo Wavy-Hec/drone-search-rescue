@@ -172,6 +172,14 @@ TEST(People, TheSameLookAgainSaysNothingNew) {
   EXPECT_FALSE(found[0].sure());
 }
 
+TEST(People, OneViewIsNotEnoughHoweverSureTheDetectorIs) {
+  // A jacket on the floor may look like a person in every picture from there.
+  const std::vector<Look> stands(20, walk({3.5, 4}, {3.5, 4}, {kPerson}, 0.0, 0.99)[0]);
+  const std::vector<Person> found = find_people(room(10, 8), stands, Camera());
+  ASSERT_EQ(found.size(), 1U);
+  EXPECT_FALSE(found[0].sure());
+}
+
 TEST(People, SwayingALittleIsNotAnotherView) {
   // The robot stands and looks at somebody all the time. Wherever that is, it is a single view.
   std::mt19937 random(4);
