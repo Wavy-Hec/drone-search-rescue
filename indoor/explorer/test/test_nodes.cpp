@@ -2,8 +2,11 @@
 #include <gtest/gtest.h>
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Transform.h>
+#include <tf2/utils.h>
+#include <tf2_ros/buffer.h>
 #include <tf2_ros/static_transform_broadcaster.h>
 #include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/transform_listener.h>
 
 #include <algorithm>
 #include <chrono>
@@ -334,6 +337,42 @@ std::string image_of(const Floor& floor) {
   return image;
 }
 
+/// The simulated robot with a camera, and somebody who writes down what it publishes. Somebody sits 2.1 m ahead of it
+/// and 0.1 m to its left.
+class SimulatedRobotTest : public NodesTest {
+ protected:
+  void SetUp() override {
+    const File floor("floor.pgm", image_of(explorer::testing::building())),
+        people("people.txt", "3.6 1.6 90 1.1 0.4 0.88\n");
+    robot_ = std::make_shared<SimulatedRobotNode>(rclcpp::NodeOptions()
+                                                      .append_parameter_override("floor", floor.path)
+                                                      .append_parameter_override("people", people.path)
+                                                      .append_parameter_override("start_x", 1.5)
+                                                      .append_parameter_override("start_y", 1.5)
+                                                      .append_parameter_override("rate", 4.0));
+    scan_subscription_ = listener_->create_subscription<sensor_msgs::msg::LaserScan>(
+        "scan", rclcpp::SensorDataQoS(),
+        [this](const sensor_msgs::msg::LaserScan& scan) { scans_.emplace_back(scan.header.stamp); });
+    picture_subscription_ = listener_->create_subscription<vision_msgs::msg::Detection3DArray>(
+        "detections", 10, [this](const vision_msgs::msg::Detection3DArray& picture) { pictures_.push_back(picture); });
+    cloud_subscription_ = listener_->create_subscription<sensor_msgs::msg::PointCloud2>(
+        "obstacles", 10, [this](const sensor_msgs::msg::PointCloud2& cloud) { clouds_.push_back(cloud); });
+    executor_.add_node(robot_);
+    executor_.add_node(listener_);
+  }
+
+  std::shared_ptr<SimulatedRobotNode> robot_;
+  std::shared_ptr<rclcpp::Node> listener_ = std::make_shared<rclcpp::Node>("listener");
+  tf2_ros::Buffer tf_{listener_->get_clock()};
+  tf2_ros::TransformListener tf_listener_{tf_, listener_, false};
+  std::vector<rclcpp::Time> scans_;
+  std::vector<vision_msgs::msg::Detection3DArray> pictures_;
+  std::vector<sensor_msgs::msg::PointCloud2> clouds_;
+  rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_subscription_;
+  rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr picture_subscription_;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_subscription_;
+};
+
 /// The simulated robot, the SLAM from its own package, and the explorer.
 class WholeRobotTest : public NodesTest {
  protected:
@@ -590,6 +629,64 @@ TEST_F(NodesTest, TheExplorerRefusesARobotThatCannotMove) {
   EXPECT_THROW(start_with(0.36, 0.41), std::invalid_argument);
 }
 
+TEST_F(SimulatedRobotTest, TakesAPictureWithEverySecondScan) {
+  ASSERT_TRUE(wait_for([&] { return pictures_.size() > 5 && clouds_.size() > 5 && scans_.size() > 11; }, 10s));
+  for (std::size_t i = 0; i < 5; ++i) {
+    const rclcpp::Time taken(pictures_[i].header.stamp);
+    EXPECT_NE(std::find(scans_.begin(), scans_.end(), taken), scans_.end()) << i;
+    EXPECT_NEAR((rclcpp::Time(pictures_[i + 1].header.stamp) - taken).seconds(), 0.2, 1e-6) << i;
+    EXPECT_EQ(pictures_[i].header.frame_id, "base_link");
+    ASSERT_FALSE(pictures_[i].detections.empty()) << i;
+    EXPECT_EQ(pictures_[i].detections[0].results.at(0).hypothesis.class_id, "person");
+    EXPECT_NEAR(pictures_[i].detections[0].bbox.size.x, 1.0, 0.1) << i;
+
+    const auto cloud =
+        std::find_if(clouds_.begin(), clouds_.end(), [&](const auto& c) { return c.header == pictures_[i].header; });
+    ASSERT_NE(cloud, clouds_.end()) << i;
+    const std::vector<Point> points = obstacles_in(*cloud, tf2::Transform::getIdentity());
+    EXPECT_GT(points.size(), 20U) << i;
+    for (const Point& p : points) EXPECT_LT((p - Point(2.1, 0.1)).norm(), 1.0) << i;
+  }
+}
+
+TEST_F(SimulatedRobotTest, ItsPicturesFitTheirStampsAlsoWhileItTurns) {
+  const auto wheels = listener_->create_publisher<geometry_msgs::msg::Twist>("cmd_vel", 1);
+  geometry_msgs::msg::Twist turn;
+  turn.angular.z = 0.6;
+  ASSERT_TRUE(wait_for([&] { return robot_->robot().pose().yaw > 0.4; }, 10s, [&] { wheels->publish(turn); }));
+  double farthest = 0.0;  // that it had turned in a picture
+  for (const auto& picture : pictures_) {
+    const auto odometry = tf_.lookupTransform("odom", "base_link", tf2_ros::fromMsg(picture.header.stamp)).transform;
+    const Pose then{odometry.translation.x, odometry.translation.y, tf2::getYaw(odometry.rotation)};
+    if (then.yaw > 0.35) continue;  // the camera does not see all of them any more
+    farthest = std::max(farthest, then.yaw);
+    ASSERT_FALSE(picture.detections.empty());  // it may also take a thing for a person, but they come first
+    const auto& place = picture.detections[0].bbox.center.position;
+    const Point camera(0.4, 0.0);
+    const Point seen = Point(place.x, place.y) - camera, really = then.inverse() * Point(2.1, 0.1) - camera;
+    // the direction is exact, but not how far away they seem to be
+    EXPECT_NEAR(std::atan2(seen.y(), seen.x()), std::atan2(really.y(), really.x()), 0.03) << then.yaw;
+    EXPECT_NEAR(seen.norm(), really.norm(), 0.5) << then.yaw;
+  }
+  EXPECT_GT(farthest, 0.2);
+}
+
+TEST_F(SimulatedRobotTest, ShowsWhereThePeopleReallyAre) {
+  ASSERT_TRUE(wait_for([&] { return scans_.size() > 3; }, 10s));
+  visualization_msgs::msg::MarkerArray people;
+  const auto late = listener_->create_subscription<visualization_msgs::msg::MarkerArray>(
+      "real_people", rclcpp::QoS(1).transient_local(),
+      [&](const visualization_msgs::msg::MarkerArray& message) { people = message; });
+  ASSERT_TRUE(wait_for([&] { return people.markers.size() == 1; }, 5s));
+  const auto& box = people.markers[0];
+  EXPECT_EQ(box.header.frame_id, "floor");
+  EXPECT_NEAR(box.scale.x, 1.1, 1e-6);
+  geometry_msgs::msg::Pose on_map;  // the map of the SLAM begins where the robot starts
+  tf2::doTransform(box.pose, on_map, tf_.lookupTransform("map", "floor", tf2::TimePointZero));
+  EXPECT_NEAR(on_map.position.x, 2.1, 1e-6);
+  EXPECT_NEAR(on_map.position.y, 0.1, 1e-6);
+}
+
 TEST_F(WholeRobotTest, ExploresABuilding) {
   start(explorer::testing::building());
   EXPECT_TRUE(wait_for([&] { return around_->explored == 1; }, 60s));
@@ -597,4 +694,33 @@ TEST_F(WholeRobotTest, ExploresABuilding) {
   EXPECT_EQ(robot_->robot().bumps(), 0);
   EXPECT_NEAR(robot_->robot().pose().x, 1.5, 0.5);
   EXPECT_NEAR(robot_->robot().pose().y, 1.5, 0.5);
+}
+
+TEST_F(WholeRobotTest, FindsSomebodyInTheOtherRoom) {
+  const File people("people.txt", "5.3 4.0 0 1.1 0.4 0.88\n");  // in the corner behind the door
+  start(explorer::testing::two_rooms(), people.path);
+  const Pose person{5.3, 4.0, 0.0};
+  std::vector<Point> body;
+  for (double x = -0.55; x < 0.56; x += 0.1) {
+    for (const double y : {-0.2, 0.0, 0.2}) body.push_back(person * Point(x, y));
+  }
+  double least = 1e9;  // room between the robot and them [m]
+  EXPECT_TRUE(wait_for(
+      [&] {
+        least = std::min(least, room(robot_->robot().pose().inverse() * body, Body()));
+        return around_->explored == 1;
+      },
+      60s));
+  EXPECT_EQ(robot_->robot().bumps(), 0);
+  EXPECT_GT(least, 0.0);
+
+  const Point on_map = Pose{1.5, 1.5, 0.0}.inverse() * Point(person.x, person.y);
+  const auto& found = around_->people.detections;
+  EXPECT_EQ(std::count_if(found.begin(), found.end(),
+                          [&](const auto& somebody) {
+                            const auto& place = somebody.bbox.center.position;
+                            return somebody.results.at(0).hypothesis.score > 0.99 &&
+                                   (Point(place.x, place.y) - on_map).norm() < 0.5;
+                          }),
+            1);
 }

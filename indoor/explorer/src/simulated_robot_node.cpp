@@ -5,10 +5,14 @@
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <stdexcept>
-#include <string>
+#include <vector>
+
+#include "detections.hpp"
 
 namespace explorer {
 namespace {
+
+constexpr int kPictureEvery = 2;  // scans
 
 rclcpp::Time stamp(double seconds) { return rclcpp::Time(static_cast<std::int64_t>(std::llround(1e9 * seconds))); }
 
@@ -25,16 +29,40 @@ geometry_msgs::msg::TransformStamped transform(double time, const std::string& p
   return t;
 }
 
+/// Grey boxes, as large as the people.
+visualization_msgs::msg::MarkerArray boxes(const std::vector<Somebody>& people) {
+  visualization_msgs::msg::MarkerArray boxes;
+  for (const Somebody& person : people) {
+    visualization_msgs::msg::Marker box;
+    box.header.frame_id = "floor";
+    box.id = static_cast<int>(boxes.markers.size());
+    box.type = visualization_msgs::msg::Marker::CUBE;
+    box.pose.position.x = person.pose.x;
+    box.pose.position.y = person.pose.y;
+    box.pose.position.z = 0.5 * person.height;
+    box.pose.orientation.z = std::sin(0.5 * person.pose.yaw);
+    box.pose.orientation.w = std::cos(0.5 * person.pose.yaw);
+    box.scale.x = person.length;
+    box.scale.y = person.width;
+    box.scale.z = person.height;
+    box.color.r = box.color.g = box.color.b = box.color.a = 0.6F;
+    boxes.markers.push_back(box);
+  }
+  return boxes;
+}
+
 }  // namespace
 
 SimulatedRobotNode::SimulatedRobotNode(const rclcpp::NodeOptions& options)
     : rclcpp::Node("simulated_robot", options), broadcaster_(this), static_broadcaster_(this) {
-  const std::string floor = declare_parameter<std::string>("floor", "");  // a PGM image with a pixel for every 10 cm
+  const std::string floor = declare_parameter<std::string>("floor", "");    // a PGM image with a pixel for every 10 cm
+  const std::string people = declare_parameter<std::string>("people", "");  // who is there. "": it has no camera
   const Pose start{declare_parameter<double>("start_x", 1.25), declare_parameter<double>("start_y", 1.25), 0.0};  // [m]
   const auto seed = static_cast<unsigned>(declare_parameter<int>("seed", 0));
   const double rate = declare_parameter<double>("rate", 1.0);
   if (!(rate > 0.0)) throw std::invalid_argument("rate must be positive");
   robot_ = std::make_unique<SimulatedRobot>(read_floor(floor, 0.1), start, seed, config_);
+  if (!people.empty()) use_camera(read_floor(floor, 0.1), people, start, seed);
 
   clock_ = create_publisher<rosgraph_msgs::msg::Clock>("/clock", rclcpp::ClockQoS());
   scans_ = create_publisher<sensor_msgs::msg::LaserScan>("scan", rclcpp::SensorDataQoS());
@@ -47,9 +75,21 @@ SimulatedRobotNode::SimulatedRobotNode(const rclcpp::NodeOptions& options)
   timer_ = create_wall_timer(std::chrono::duration<double>(config_.step / rate), [this] { step(); });
 }
 
+void SimulatedRobotNode::use_camera(const Floor& floor, const std::string& people, const Pose& start, unsigned seed) {
+  const std::vector<Somebody> everybody = read_people(people);
+  camera_ = std::make_unique<SimulatedCamera>(floor, everybody, seed);
+  detections_ = create_publisher<vision_msgs::msg::Detection3DArray>("detections", 10);
+  obstacles_ = create_publisher<sensor_msgs::msg::PointCloud2>("obstacles", 10);
+  real_people_ = create_publisher<visualization_msgs::msg::MarkerArray>("real_people",
+                                                                        rclcpp::QoS(1).reliable().transient_local());
+  real_people_->publish(boxes(everybody));
+  static_broadcaster_.sendTransform(transform(time_, "map", "floor", start.inverse()));  // the map begins at the start
+}
+
 void SimulatedRobotNode::step() {
   if (time_ - last_command_ > 0.5) command_ = {};
   const double begin = time_;
+  const Pose before = robot_->pose();
   // the first scan also needs the odometry at its first ray
   if (begin == kBegin) broadcaster_.sendTransform(transform(begin, "odom", "base_link", robot_->odometry()));
   robot_->drive(command_);
@@ -74,6 +114,19 @@ void SimulatedRobotNode::step() {
   scan.range_max = static_cast<float>(config_.range + 0.1);
   scan.ranges.assign(robot_->ranges().begin(), robot_->ranges().end());
   scans_->publish(scan);
+  if (camera_ && steps_++ % kPictureEvery == 0) take_picture(stamp(begin), before);
+}
+
+void SimulatedRobotNode::take_picture(const rclcpp::Time& time, const Pose& robot) {
+  const Shot shot = camera_->look(robot);
+  vision_msgs::msg::Detection3DArray picture;  // also of nobody
+  picture.header.stamp = time;
+  picture.header.frame_id = "base_link";
+  for (const Sighting& person : shot.people) {
+    picture.detections.push_back(detection(picture.header, "person", person.score, box_around(person.points)));
+  }
+  detections_->publish(picture);
+  obstacles_->publish(cloud_of(picture.header, shot.obstacles));
 }
 
 }  // namespace explorer
