@@ -15,6 +15,35 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Durability Policy: Transient Local
+    - Class: rviz_default_plugins/Map
+      Name: Searched
+      Enabled: true
+      Alpha: 0.5
+      Color Scheme: map
+      Topic:
+        Value: /searched
+        Depth: 1
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Real people
+      Enabled: true
+      Topic:
+        Value: /real_people
+        Depth: 1
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/MarkerArray
+      Name: People
+      Enabled: true
+      Topic:
+        Value: /people_markers
+        Depth: 1
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Transient Local
     - Class: rviz_default_plugins/LaserScan
       Name: Laser
       Enabled: true

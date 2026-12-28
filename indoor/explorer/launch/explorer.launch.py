@@ -1,6 +1,8 @@
 """The SLAM and the explorer, for a robot that publishes ``scan`` and its odometry on tf, and listens to ``cmd_vel``.
 
 ``ros2 launch explorer explorer.launch.py front:=0.3 side:=0.2 speed:=0.3``
+
+With ``camera:=true`` it also looks for people. Then a detector has to publish ``detections``.
 """
 
 import os
@@ -29,6 +31,7 @@ def generate_launch_description() -> LaunchDescription:
         "turn_rate": ("1.0", "[rad/s]"),
         "sideways": ("0.0", "a robot with legs may step sideways, so fast [m/s]"),
     }
+    camera = DeclareLaunchArgument("camera", default_value="false", description="look for people, too")
     chosen = {name: LaunchConfiguration(name) for name in both}
     return LaunchDescription(
         [
@@ -36,6 +39,7 @@ def generate_launch_description() -> LaunchDescription:
             for name, (value, text) in {**both, **robot}.items()
         ]
         + [
+            camera,
             IncludeLaunchDescription(PythonLaunchDescriptionSource(slam), launch_arguments=chosen.items()),
             Node(
                 package="explorer",
@@ -45,6 +49,7 @@ def generate_launch_description() -> LaunchDescription:
                     {
                         "use_sim_time": ParameterValue(chosen["use_sim_time"], value_type=bool),
                         "base_frame": chosen["base_frame"],
+                        "camera": ParameterValue(LaunchConfiguration("camera"), value_type=bool),
                         **{name: ParameterValue(LaunchConfiguration(name), value_type=float) for name in robot},
                     }
                 ],
