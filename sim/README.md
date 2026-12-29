@@ -5,8 +5,8 @@ found. It runs on Isaac Lab 3.0 and Isaac Sim 6.2. The [ground station](../gcs/R
 a program of its own.
 
 <p align="center">
-  <img src="../docs/media/flight.gif" width="800"
-       alt="Isaac Sim chase view: the drone flies a survey line over the gravel yard, its mapping rays glowing on the ground, past the forklift and the people around it">
+  <img src="../docs/media/flight.webp" width="800"
+       alt="Isaac Sim chase view: the drone flies a survey line over hills and sand towards the rubble yard, its mapping rays glowing on the ground">
 </p>
 
 ## Run it
@@ -80,15 +80,14 @@ How it is made, and how to look at one without flying: [src/drone_lab/sar](src/d
 ## The walk to a person
 
 <p align="center">
-  <img src="../docs/media/finale.gif" width="884"
-       alt="The walking robot follows the route planned on the drone's map and stops in front of the person sitting at the foot of the hill, facing them">
+  <img src="../docs/media/finale.webp" width="884"
+       alt="The walking robot follows the route planned on the drone's map down into a crater and stops at the feet of the person who lies there">
 </p>
 
 The [walking robot](../quadruped/README.md) gets the drone's height map and the marked people and objects. It plans a
 way over the rubble and walks to a person. On ten layouts of the site, planned on the simulator's own map, 320 of 320
 walks arrived without a fall. On the drone's map of the demo site 160 of 160 arrived with the walk before the present
-one, which is also the one in the film. How it plans, what I measured and what it cannot do:
-[src/drone_lab/teaming](src/drone_lab/teaming/README.md).
+one. How it plans, what I measured and what it cannot do: [src/drone_lab/teaming](src/drone_lab/teaming/README.md).
 
 ## Many sites
 

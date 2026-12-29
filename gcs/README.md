@@ -110,7 +110,7 @@ It is YOLO26n, fine-tuned on images from the simulator to find people, vehicles,
 landing pad. The simulator also gives the labels. The 1,620 training images show 36 layouts of the site from 5 to 12 m
 above the ground, in changing light and with changing ground.
 
-![The drone's camera during the mission, with boxes around people, the forklift and barrels and their map coordinates](../docs/media/detection.gif)
+![The drone's camera during the mission, with boxes around people, the forklift and barrels and their map coordinates](../docs/media/detection.webp)
 
 In the simulator it finds nearly everybody. At a confidence of 0.25:
 

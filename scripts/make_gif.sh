@@ -4,9 +4,11 @@ source "$(dirname "$0")/common.sh"
 
 usage() {
   cat <<'END'
-Make a GIF from a video with ffmpeg.
+Make a GIF from a video with ffmpeg, or an animated WebP if the name of the output ends in .webp. For the simulator's
+films WebP is sharper and less than half as big. For the map, which is mostly flat colours, a GIF is fine.
 
-  scripts/make_gif.sh sim/runs/demo/mission.mp4 flight.gif --start 9.4 --duration 7.5 --colors 64
+  scripts/make_gif.sh sim/runs/demo/mission.mp4 flight.webp --start 55 --duration 18 --speed 1.8 --fps 18 --width 960
+  scripts/make_gif.sh sim/runs/walk/rescue.mp4 finale.webp --duration 21 --width 880 --quality 35
   scripts/make_gif.sh gcs/runs/demo/dashboard.mp4 map.gif --dashboard --speed 24 --hold 1
 
   --start S, --duration S    the part of the video in seconds (default: all of it)
@@ -21,6 +23,7 @@ Make a GIF from a video with ffmpeg.
   --dither NAME              bayer0 (strongest) to bayer5, bayer (= bayer3), sierra or none
                              (default bayer, with --dashboard none)
   --no-denoise               do not smooth the video's compression noise, which makes GIFs bigger
+  --quality Q                for .webp only, 0 to 100 (default 42). The palette's options do nothing there
 END
 }
 
@@ -28,7 +31,7 @@ END
 (($# >= 2)) || { usage >&2; exit 2; }
 IN=$1 OUT=$2
 shift 2
-START=0 DURATION="" CROP="" WIDTH=800 FPS=15 SPEED=1 COLORS="" DITHER="" DENOISE=1 DASHBOARD=0 HOLD=0
+START=0 DURATION="" CROP="" WIDTH=800 FPS=15 SPEED=1 COLORS="" DITHER="" DENOISE=1 DASHBOARD=0 HOLD=0 QUALITY=42
 while (($#)); do
   case $1 in
     --start) START=${2:?--start needs seconds}; shift ;;
@@ -40,6 +43,7 @@ while (($#)); do
     --colors) COLORS=${2:?--colors needs a number}; shift ;;
     --dither) DITHER=${2:?--dither needs bayer, bayer0-5, sierra or none}; shift ;;
     --no-denoise) DENOISE=0 ;;
+    --quality) QUALITY=${2:?--quality needs a number}; shift ;;
     --dashboard) DASHBOARD=1 ;;
     --hold) HOLD=${2:?--hold needs seconds}; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -93,6 +97,16 @@ read -r FPS final_delay <<<"$timing"
 filters=""
 [[ -n $CROP ]] && filters+="crop=$CROP:exact=1," # exact: odd numbers are not rounded
 filters+="setpts=PTS/$SPEED,fps=$FPS,"
+
+if [[ $OUT == *.webp ]]; then
+  ((DENOISE)) && filters+="hqdn3d=3:2:5:4," # less than for a GIF, whose few colours hide it
+  filters+="scale=$WIDTH:-1:flags=lanczos,tpad=stop_mode=clone:stop_duration=$HOLD"
+  ffmpeg -v error -y -ss "$START" ${DURATION:+-t "$DURATION"} -i "$IN" -vf "$filters" -an \
+    -c:v libwebp_anim -q:v "$QUALITY" -compression_level 6 -loop 0 "$OUT"
+  echo "$OUT: $WIDTH pixels wide at $FPS fps, $(du -h "$OUT" | cut -f1)"
+  exit
+fi
+
 ((DENOISE)) && filters+="$denoise,"
 filters+="scale=$WIDTH:-1:flags=lanczos,split[a][b];[a]palettegen=$palettegen[p];[b][p]paletteuse=$paletteuse"
 

@@ -5,12 +5,11 @@ people and objects. It works out where it can walk, plans a way to one person, a
 same site the drone flew over.
 
 <p align="center">
-  <img src="../../../../docs/media/finale.gif" width="884"
-       alt="The walking robot follows the route planned on the drone's map and stops in front of the person sitting at the foot of the hill, facing them">
+  <img src="../../../../docs/media/finale.webp" width="884"
+       alt="The walking robot follows the route planned on the drone's map down into a crater and stops at the feet of the person who lies there">
 </p>
 
-This film from Isaac Sim still shows the walk before the present one. [How the robot walks
-now](../../../../README.md#outside-find-the-people-and-walk-to-them)
+The orange dots are the planned route, and the blue one is the point the robot walks to next.
 
 ## Run it
 
@@ -136,9 +135,7 @@ The tour of the demo site, walked leg by leg with 32 robots, gave 256 successes 
 - All of it is simulation, and all routes on a drone's map come from one flight over one site.
 - The 32 robots of a walk start almost at the same spot and take the same route. They are not 32 independent tests.
 - In the crater every place to stop is too steep. The robots slide 50 to 69 cm towards the person while they stand
-  there, and the closest one touches them. The picture below shows an earlier walk there, with the oldest policy.
+  there, and the closest one touches them. In the film above the robot slides 44 cm and stops 4 cm away.
 - The planner stops as close to 1 m as it can, even if the detour is long. The route to the person behind the blocks
   is 29.2 m, and only 16.8 m with `--standoff 0`.
 - It works on the standard terrain only, not after a flight with `--terrain_seed`.
-
-![The robot next to the person in the crater at the end of an earlier walk](../../../docs/images/rescue_finale_arrival.jpg)

@@ -36,7 +36,7 @@ from drone_lab.teaming.finale.sensing import WalkSensing
 from drone_lab.teaming.finale.site import DEFAULT_START
 from drone_lab.teaming.finale.summary import format_summary, summarize_walk
 from drone_lab.teaming.finale.tour import run_tour
-from drone_lab.teaming.finale.video import WalkVideo, open_walk_video, overview_camera
+from drone_lab.teaming.finale.video import WalkVideo, open_walk_video, overview_camera, repaint_robot
 from drone_lab.teaming.finale.walk_log import RobotStates, WalkLog
 from drone_lab.teaming.localization import LocalizerCfg, ObjectMatchCfg, OdometryDriftCfg
 from drone_lab.teaming.onboard import OnboardCfg
@@ -394,6 +394,9 @@ def walk(
 
     error = interrupted = None
     with launch_simulation(env_cfg, args):
+        robot_model = env_cfg.scene.robot.spawn
+        if args.record_video and Path(robot_model.usd_path).is_file():
+            robot_model.usd_path = repaint_robot(robot_model.usd_path, run_dir)
         env = gym.make(profile.task, cfg=env_cfg)
         base = env.unwrapped
         policy, policy_kind = load_policy(profile.checkpoint, base, base.device, profile.task)

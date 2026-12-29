@@ -36,25 +36,18 @@ seconds.
    for level ground and one for slopes and rubble, both trained by reinforcement learning too.
 
 <p align="center">
-  <img src="docs/media/flight.gif" height="280"
-       alt="Isaac Sim chase view: the drone leaves its landing pad and flies over the rubble yard, its mapping rays on the ground, past the forklift and the people around it">
-  <img src="docs/media/detection.gif" height="280"
+  <img src="docs/media/flight.webp" height="280"
+       alt="Isaac Sim chase view: the drone flies over a concrete pyramid, hills and sand towards the rubble yard with the forklift and the people around it. Dots on the ground show where its mapping rays hit">
+  <img src="docs/media/detection.webp" height="280"
        alt="The drone camera in the ground station: the fine-tuned detector boxes people, the forklift and barrels, each with its map coordinates">
   <br>
-  <img src="docs/media/finale.gif" width="884"
-       alt="The walking robot follows the route planned on the drone's map and stops in front of the person sitting at the foot of the hill, facing them">
+  <img src="docs/media/finale.webp" width="884"
+       alt="The four-legged robot trots off the drone's landing pad, over the grass and down into a crater, and stops at the feet of the person who lies there. A small map in the corner shows its route">
 </p>
 
-These films are from Isaac Sim. The last one still shows an earlier walk of the robot. This is how it walks now:
-
-<p align="center">
-  <img src="docs/media/walk_to_person.gif" width="720"
-       alt="The four-legged robot trots calmly off the drone's landing pad, walks down into a crater and up the other side, and stops in front of somebody who lies on the ground">
-</p>
-
-Four moments of a walk on another site, in real time, recorded in Isaac Lab and drawn with three.js. Where the ground is
-level the robot trots calmly, and on slopes it takes quicker steps. [How it learned to
-walk](quadruped/README.md#from-a-shuffle-to-a-walk)
+All of this is Isaac Sim. The walk is in real time, and the small map is the one the drone made, with the route that the
+robot planned on it. Where the ground is level the robot trots calmly, and on slopes it takes quicker steps. [How it
+learned to walk](quadruped/README.md#from-a-shuffle-to-a-walk)
 
 ## Inside: search a building
 
