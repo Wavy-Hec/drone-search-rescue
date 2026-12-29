@@ -129,8 +129,10 @@ are on its maps as "maybe", and 2 are close beside somebody else, so that it too
 a person, but marked one person twice. It never fell, and came back every time, after 8.6 minutes and 196 m on average.
 
 Once it walked onto somebody who lay beside a door: for 6 s its outline, legs included, was up to 21 cm over their head.
-It had seen them a moment before. But it forgets after a second what fewer than three looks have shown, and its camera
-had turned away. It never touched anybody else, although once only 1 cm was missing.
+It had seen them a moment before, and forgot them after a second, when its camera had turned away. Now it does not walk
+where the camera has seen something until a new picture shows the place empty, or 20 s have gone by
+([`navigator.cpp`](explorer/src/navigator.cpp)). On the same floor it then stopped at their feet, 7 cm too late: what
+lies right in front of its feet, the camera does not show.
 
 [`depth_camera.py`](indoor_sar/depth_camera.py) turns the depth and the boxes of the detector into points on the floor.
 YOLO runs in a program of its own, [`find_people.py`](../gcs/scripts/find_people.py). What is missing is the camera of
@@ -142,12 +144,11 @@ one, too. In 8 of 100 pictures it takes rubble or a part of a wall for a person.
 repository, and for many tests that is too slow. So [`simulated_camera.cpp`](explorer/src/simulated_camera.cpp) makes
 the same mistakes, as often and as stubbornly.
 
-With it the robot searched 100 new floors (seeds 1200 to 1299 of `make_floor.py --people`), and came back every time. It
-found 230 of the 260 people it could get near: 117 of the 122 who sat, and 113 of the 138 who lay on the floor. 15 of
-the other 30 are on its map as "maybe", mostly because they lie beside others or at a wall, where it cannot look from
-enough sides. 7 times it took something else for a person. A floor took 5.6 minutes and 140 m on average, and 3.8
-minutes without looking for people. Once the robot touched somebody who sat right behind a door: its camera looks ahead,
-and had not shown them yet when the robot turned.
+With it the robot searched 100 floors (seeds 1200 to 1299 of `make_floor.py --people`), and came back every time. It
+found 236 of the 260 people it could get near: 118 of the 122 who sat, and 118 of the 138 who lay on the floor. Those it
+misses mostly lie beside others or at a wall, where it cannot look from enough sides. 4 times it took something else for
+a person. A floor took 5.7 minutes and 140 m on average, and 3.8 minutes without looking for people. On two floors the
+robot touched somebody: what lies right in front of its feet, its camera does not show.
 
 ### In ROS 2
 

@@ -101,6 +101,16 @@ TEST(WayOut, GetsOutThoughSomethingIsInsideTheOutline) {
   EXPECT_GT(room(way.back().inverse() * walls, legs()), 0.3);
 }
 
+TEST(WayOut, KeepsAwayFromTheWallThoughSomethingElseIsInsideTheOutline) {
+  // The way leads round a corner of the wall on the right, 4 cm away. On the left something is 10 cm inside. That is no
+  // reason to go into the wall.
+  const Body body{0.5, 1.0, 0.2, 0.54, 0.36};
+  const std::vector<Point> walls = wall({-3.0, -0.40}, {0.1, -0.40}) + wall({0.1, -0.40}, {0.1, -4.0});
+  const std::vector<Pose> way = way_out(walls + wall({-0.4, 0.26}, {0.4, 0.26}), {0.55, -0.90}, body);
+  ASSERT_FALSE(way.empty());
+  EXPECT_GE(least_room(way, walls, body), 0.02);
+}
+
 TEST(WayOut, IsEmptyWhereTheRobotCannotMove) {
   const std::vector<Point> box = wall({-0.47, 0.24}, {0.47, 0.24}) + wall({-0.47, -0.24}, {0.47, -0.24}) +
                                  wall({0.47, -0.24}, {0.47, 0.24}) + wall({-0.47, -0.24}, {-0.47, 0.24});

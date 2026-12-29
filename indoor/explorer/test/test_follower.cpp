@@ -117,6 +117,21 @@ TEST(Follower, BacksOutWhereItCannotTurn) {
   EXPECT_GT(drive.least, 0.0);
 }
 
+TEST(Follower, DoesNotWalkWhereItRemembersSomething) {
+  const std::vector<Point> ahead = along({{0.55, -0.5}, {0.55, 0.5}});  // 10 cm before its nose
+  EXPECT_LE(Follower().steer(kStraight, {}, {}, ahead).forward, 0.0);
+}
+
+TEST(Follower, TurnsRoundToLookAlsoBesideSomethingItRemembers) {
+  // Somebody's feet are beside it, and the way leads back. If it backed out, it would not see where the rest of them
+  // is.
+  const std::vector<Point> feet = along({{-0.2, 0.4}, {0.3, 0.4}}), back = along({{0, 0}, {-3, 0.5}});
+  EXPECT_LT(Follower().steer(back, {}, feet).forward, 0.0);  // it does so beside a wall
+  const Command command = Follower().steer(back, {}, {}, feet);
+  EXPECT_EQ(command.forward, 0.0);
+  EXPECT_GT(std::abs(command.turn), 0.5);
+}
+
 TEST(Follower, TurnsRoundInADoorway) {
   // It is in a door that is too narrow or just wide enough to turn in, and its way leads back and then aside.
   for (const double half : {0.4, 0.45, 0.5, 0.55}) {  // of the door

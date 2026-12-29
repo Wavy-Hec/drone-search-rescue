@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iterator>
 
+#include "explorer/people.hpp"
 #include "explorer/way_out.hpp"
 
 namespace explorer {
@@ -32,10 +33,7 @@ constexpr double kNoise = 0.01;                // and closer by this than now: t
 bool is_clear(const Command& command, double seconds, const std::vector<Point>& hits, const Body& body) {
   const int steps = static_cast<int>(seconds / kStep) + 1;
   for (int step = 1; step <= steps; ++step) {
-    const std::vector<Point> moved = after(command, step * kStep).inverse() * hits;
-    for (std::size_t i = 0; i < hits.size(); ++i) {
-      if (away(moved[i], body) < std::min(kGap, away(hits[i], body))) return false;
-    }
+    if (!keeps_away(hits, after(command, step * kStep).inverse() * hits, body, kGap)) return false;
   }
   return true;
 }
@@ -51,7 +49,8 @@ Point point_ahead(const std::vector<Point>& way, const Point& here) {
 
 }  // namespace
 
-Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const std::vector<Point>& hits) {
+Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const std::vector<Point>& hits,
+                        const std::vector<Point>& remembered) {
   if (way.empty() || distance(robot, spot_) > kLeft ||
       std::abs(lidar_slam::wrap_angle(robot.yaw - spot_.yaw)) > kLeftYaw) {
     spot_ = robot;
@@ -59,8 +58,10 @@ Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const 
   }
   ++stays_;
   if (way.empty()) return {};
+  std::vector<Point> all = hits;  // the way out must not lead over what it remembers
+  all.insert(all.end(), remembered.begin(), remembered.end());
   if (!way_out_.empty()) {
-    const Command command = get_out(robot, hits);
+    const Command command = get_out(robot, all);
     if (!command.stands()) return command;
   }
 
@@ -75,6 +76,8 @@ Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const 
   std::vector<Point> near;  // what it can touch while it looks ahead
   const double reach = std::hypot(body_.front, body_.side) + kGap + kLook * body_.speed;
   std::copy_if(hits.begin(), hits.end(), std::back_inserter(near), [&](const Point& p) { return p.norm() < reach; });
+  std::vector<Point> not_there;  // and where it must not walk
+  for (const Point& p : remembered) not_there.push_back(nearer(p));
 
   // On the spot it turns only if there is room for all of the turn. Else it would get stuck half way.
   const Command turn_round{0.0, std::copysign(body_.turn_rate, direction)};
@@ -94,6 +97,7 @@ Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const 
       const double cost =
           (goal - Point(end.x, end.y)).norm() + kTurned * std::abs(lidar_slam::wrap_angle(nose - end.yaw));
       if (cost >= least || !is_clear(command, kLook, near, body_)) continue;
+      if (share > 0.0 && !is_clear(command, kLook, not_there, body_)) continue;
       least = cost;
       best = command;
     }
@@ -101,9 +105,9 @@ Command Follower::steer(const std::vector<Point>& way, const Pose& robot, const 
   // That will do, unless the robot stands, or has been in this place for some time. The search takes a few hundredths
   // of a second, so not with every scan.
   if ((!best.stands() && stays_ <= kPatience) || stays_ % kEvery != 0) return best;
-  for (const Pose& pose : way_out(hits, goal, body_)) way_out_.push_back(robot * pose);
+  for (const Pose& pose : way_out(all, goal, body_)) way_out_.push_back(robot * pose);
   std::reverse(way_out_.begin(), way_out_.end());
-  const Command command = get_out(robot, hits);
+  const Command command = get_out(robot, all);
   return command.stands() ? best : command;
 }
 
@@ -119,8 +123,7 @@ Command Follower::get_out(const Pose& robot, const std::vector<Point>& hits) {
     }
     const Command command{towards(next.x, kSlowly * body_.speed), towards(next.yaw, kSlowly * body_.turn_rate),
                           towards(next.y, body_.sideways)};
-    const double room_soon = room(after(command, kSoon).inverse() * hits, body_);
-    if (room_soon < 0.0 && room_soon < room(hits, body_) - kNoise) break;
+    if (!keeps_away(hits, after(command, kSoon).inverse() * hits, body_, 0.0, kNoise)) break;
     return command;
   }
   way_out_.clear();

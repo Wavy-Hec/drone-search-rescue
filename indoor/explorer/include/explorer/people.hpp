@@ -10,6 +10,10 @@ namespace explorer {
 
 constexpr double kKeepAway = 0.2;  ///< the robot has to keep this far away from people [m]
 
+/// A point of somebody, as the robot sees it, moved so much towards the robot. If the robot keeps away from this one,
+/// it keeps that far away from them.
+inline Point nearer(const Point& p) { return p - kKeepAway * p.normalized(); }
+
 /// What the detector took for a person in one picture.
 struct Sighting {
   double score = 0.0;  ///< how sure it is, from 0 to 1

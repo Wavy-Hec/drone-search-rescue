@@ -58,8 +58,7 @@ std::vector<Pose> way_out(const std::vector<Point>& hits, const Point& goal, con
   std::priority_queue<Next, std::vector<Next>, std::greater<>> open;
   open.push({to_go({}), 0});
 
-  const double room_here = room(near, body);
-  double most_room = room_here + kMoreRoom;
+  double most_room = room(near, body) + kMoreRoom;
   std::size_t end = 0;
   while (!open.empty() && spots.size() < kMost) {
     const std::size_t i = open.top().second;
@@ -71,8 +70,9 @@ std::vector<Pose> way_out(const std::vector<Point>& hits, const Point& goal, con
     for (const Command& movement : movements) {
       const Pose pose = spots[i].pose * after(movement, kMove);
       if (std::hypot(pose.x, pose.y) > kFar || !seen.insert(cell_of(pose)).second) continue;
-      const double room_there = room(pose.inverse() * near, body);
-      if (room_there < std::min(kClose, room_here - kNoise)) continue;
+      const std::vector<Point> there = pose.inverse() * near;
+      if (!keeps_away(near, there, body, kClose, kNoise)) continue;
+      const double room_there = room(there, body);
       if (room_there > most_room) {
         most_room = room_there;
         end = spots.size();

@@ -19,7 +19,6 @@ constexpr double kPerson = 0.2;   // a person reaches at least this far into the
 constexpr double kHasBeen = 0.6;  // this near to where the robot has been there was nobody [m],
 constexpr double kStart = 1.4;    // and this near to its start [m]
 
-constexpr double kDepth = 3.0;   // from here on what a camera says about depth is not exact enough for a map [m]
 constexpr int kLooks = 3;        // an obstacle has to be in at least this many looks,
 constexpr double kOften = 0.3;   // and in this share of those that could show it
 constexpr double kAtWall = 0.2;  // this near to a wall, what the camera sees is the wall [m]

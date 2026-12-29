@@ -34,6 +34,9 @@ std::vector<double> missed(const GridMap& map, const std::vector<Pose>& eyes, co
 /// For every cell, how many of these looks show it, from at most `far` metres.
 std::vector<int> times_seen(const GridMap& map, const std::vector<Pose>& eyes, const Camera& camera, double far);
 
+/// From here on what a camera says about depth is not exact enough for obstacles [m].
+constexpr double kDepth = 3.0;
+
 /// Whether a picture shows most of a body, which is given by points all over it. `eye` is where the camera is.
 bool shows_most(const std::vector<Point>& body, const Pose& eye, const GridMap& map, const Camera& camera);
 

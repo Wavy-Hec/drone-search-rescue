@@ -37,4 +37,10 @@ double away(const Point& p, const Body& body);
 /// How far the nearest of these points is from the outline [m].
 double room(const std::vector<Point>& points, const Body& body);
 
+/// Whether a movement keeps this gap [m] to every point. `now` is where the robot sees them, and `then` where it will.
+/// What is nearer already must not get any nearer, up to `noise` [m]. That holds for every single point: something
+/// inside the outline is no reason to touch something else.
+bool keeps_away(const std::vector<Point>& now, const std::vector<Point>& then, const Body& body, double gap,
+                double noise = 0.0);
+
 }  // namespace explorer

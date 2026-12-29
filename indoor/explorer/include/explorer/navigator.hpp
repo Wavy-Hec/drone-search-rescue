@@ -1,7 +1,9 @@
 // Everything that comes after the SLAM: where to go next, and how to get there.
 #pragma once
 
+#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "explorer/camera.hpp"
@@ -31,7 +33,8 @@ class Navigator {
                  const std::vector<Picture>& pictures = {});
 
   /// The camera has just seen this on the floor, with the robot here. It is in the way at once, not only after the next
-  /// plan. See Shot::obstacles.
+  /// plan. And the robot does not walk there until a new picture shows the place without it, or 20 s have gone by:
+  /// nobody gets up only because the camera turns away. See Shot::obstacles.
   void notice(const std::vector<Point>& obstacles, const Pose& robot, double time);
 
   /// The next command. `hits` is what the laser sees now, seen from `robot`, which is on the map.
@@ -44,18 +47,14 @@ class Navigator {
   bool finished() const { return plan_.finished(); }
 
  private:
-  struct Noticed {
-    double time;                ///< [s]
-    std::vector<Point> points;  ///< on the map
-  };
-
   double cell_;  ///< see ExplorerConfig
   Explorer explorer_;
   Follower follower_;
   std::optional<Camera> camera_;
+  GridMap map_;  ///< what the laser has seen until the last plan
   Explorer::Plan plan_;
   Searched searched_;
-  std::vector<Noticed> noticed_;
+  std::map<std::pair<int, int>, double> noticed_;  ///< small squares of the map, and when something was last seen there
 };
 
 }  // namespace explorer

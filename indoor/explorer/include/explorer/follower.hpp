@@ -27,7 +27,11 @@ class Follower {
   ///
   /// A laser that turns sees a wall bent while the robot moves: by up to 5 cm at 0.5 m/s and ten turns a second, as
   /// much as the gap the robot keeps. TurningLaserSlam::scan() has it straightened.
-  Command steer(const std::vector<Point>& way, const Pose& robot, const std::vector<Point>& hits);
+  ///
+  /// `remembered` is what the camera has seen, but does not see any more. The robot does not walk there, but it may
+  /// turn round beside it, although it can touch it then. Turning shows what else is there, and backing out does not.
+  Command steer(const std::vector<Point>& way, const Pose& robot, const std::vector<Point>& hits,
+                const std::vector<Point>& remembered = {});
 
  private:
   /// The next command on the way out. To stand, if it is at its end or if something is in the way.
