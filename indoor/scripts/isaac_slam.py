@@ -18,14 +18,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "indoor"), str(ROOT / "sim" / "src"), str(ROOT / "quadruped" / "src")]
-CHECKPOINT = ROOT / "quadruped" / "checkpoints" / "rubble_policy.pt"
+CHECKPOINT = ROOT / "quadruped" / "checkpoints" / "walk_flat.pt"
 
 from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--seed", type=int, default=200, help="the floor, and the noise of the sensors")
 parser.add_argument("--out", type=Path, required=True, help="folder for the files")
-parser.add_argument("--policy", type=Path, default=CHECKPOINT, help="walking policy (model_*.pt of the rubble task)")
+parser.add_argument("--policy", type=Path, default=CHECKPOINT, help="walking policy, a checkpoint of RSL-RL")
 parser.add_argument("--fixed-laser", action="store_true", help="fix the laser to the robot, so that it leans with it")
 parser.add_argument("--range-noise", type=float, default=0.015, help="of the laser, standard deviation [m]")
 parser.add_argument("--range-noise-share", type=float, default=0.0, help="and this share of the range on top")

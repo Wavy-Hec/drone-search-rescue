@@ -93,12 +93,13 @@ CUSTOM_QUAD_NEWTON_CFG = replace(
     body_ordering=list(CUSTOM_QUAD_PHYSX_BODY_ORDER),
 )
 
-# In robot.usd the feet lie inside the tips of the calves and never touch the ground. Here they are spheres of 4 cm
-# radius that stick out. The file keeps the other colliders of robot.usd, so it only works on PhysX.
+# In robot.usd the feet lie inside the tips of the calves and never touch the ground. Here they are spheres of 4.5 cm
+# radius that stick out, and there is no friction in the joints, see scripts/make_feet_asset.py. The file keeps the
+# other colliders of robot.usd, so it only works on PhysX.
 CUSTOM_QUAD_FEET_CFG = replace(
     CUSTOM_QUAD_CFG,
     spawn=replace(CUSTOM_QUAD_CFG.spawn, usd_path=str(CUSTOM_QUAD_FEET_USD_PATH)),
-    init_state=replace(CUSTOM_QUAD_CFG.init_state, pos=(0.0, 0.0, 0.5)),  # it stands at 0.455 m
+    init_state=replace(CUSTOM_QUAD_CFG.init_state, pos=(0.0, 0.0, 0.5)),  # it stands at 0.46 m
     # the USD file limits the joints to 10 rad/s, which would stop them before the motor does
     actuators={"base_legs": replace(CUSTOM_QUAD_CFG.actuators["base_legs"], joint_velocity_limit=21.0)},
 )

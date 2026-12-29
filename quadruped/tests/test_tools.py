@@ -157,7 +157,7 @@ def test_newton_asset(require_file: Callable[[Path], Path]) -> None:
 
 
 def test_feet_asset(require_file: Callable[[Path], Path], tmp_path: Path) -> None:
-    """The feet stick out of the calves, and nothing but the foot colliders changed."""
+    """The feet stick out of the calves, and nothing changed but the foot colliders and the friction in the joints."""
     pytest.importorskip("pxr")
     pytest.importorskip("scipy")
     import make_feet_asset as asset
@@ -175,15 +175,30 @@ def test_feet_asset(require_file: Callable[[Path], Path], tmp_path: Path) -> Non
         assert foot["old_foot_inside"] == foot["old_foot_vertices"] == 27072
         assert foot["old_foot_min_depth_m"] == pytest.approx(0.0061, abs=5e-5)
         assert foot["hull_min_reach_m"] == pytest.approx(0.0211, abs=5e-5)
-        assert foot["radius_m"] == asset.DEFAULT_RADIUS == 0.04
-        assert foot["cone_max_reach_m"] == pytest.approx(0.0371, abs=5e-5) and foot["cone_min_margin_m"] >= 0.0028
+        assert foot["radius_m"] == asset.DEFAULT_RADIUS == 0.045
+        assert foot["cone_max_reach_m"] == pytest.approx(0.0371, abs=5e-5) and foot["cone_min_margin_m"] >= 0.0078
         assert foot["margin_positive_up_to_deg"] > asset.CONE_DEG
     poses = measured["poses"]
     assert poses["default_feet_lowest"] and min(poses["default_leg_clearance_m"].values()) >= asset.MIN_MARGIN
-    assert poses["standing_height_m"] == pytest.approx(0.455, abs=5e-4)
+    assert poses["standing_height_m"] == pytest.approx(0.460, abs=5e-4)
     assert poses["standing_height_old_m"] == pytest.approx(0.452, abs=5e-4)
-    assert poses["sweep_within_ok"] == poses["sweep_within"] > 15000 and poses["sweep_worst_margin_m"] > 0.0028
+    assert poses["sweep_within_ok"] == poses["sweep_within"] > 15000 and poses["sweep_worst_margin_m"] > 0.0078
     assert asset.check() == 0
+
+
+def test_no_hidden_friction_in_the_joints(require_file: Callable[[Path], Path]) -> None:
+    """Isaac Lab's ``friction=0.0`` does not reach the old kind of friction that ``robot.usd`` sets."""
+    pytest.importorskip("pxr")
+    from robot_usd import ASSET_DIR, open_stage
+
+    def friction(name: str) -> list[float]:
+        stage = open_stage(require_file(ASSET_DIR / name))
+        joints = stage.GetPrimAtPath("/quadruped_robot/joints").GetChildren()
+        values = [joint.GetAttribute("physxJoint:jointFriction").Get() for joint in joints]
+        return [value for value in values if value is not None]  # the fixed feet have none
+
+    assert friction("robot.usd") == pytest.approx([0.1] * 12)
+    assert friction("robot_feet.usd") == [0.0] * 12
 
 
 @pytest.mark.parametrize("name", ["robot.usd", "robot_feet.usd"])

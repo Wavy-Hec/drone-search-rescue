@@ -17,15 +17,16 @@ def walk(control: SpeedControl, wanted: list[float], seconds: float, does) -> np
     return place
 
 
-def stands_when_told_little(told: np.ndarray) -> np.ndarray:
-    return np.where(np.abs(told) < 0.3, 0.0, told)
-
-
-def test_the_speed_control_moves_a_robot_that_ignores_small_speeds():
-    wanted = [-0.05, 0.05, 0.1]
-    assert walk(lambda wanted, _: wanted, wanted, 20.0, stands_when_told_little).tolist() == [0.0, 0.0, 0.0]
-    walked = walk(SpeedControl(1, 0.1), wanted, 20.0, stands_when_told_little)
-    assert walked == pytest.approx([-1.0, 1.0, 2.0], abs=0.2)
+def test_the_speed_control_does_not_push_a_robot_that_starts():
+    """A walking robot needs about 0.3 s until it goes as it is told. More speed in the meantime made it stumble."""
+    control, speed, most = SpeedControl(1, 0.1), np.zeros((1, 3)), 0.0
+    for _ in range(30):
+        told = control(np.array([[0.5, 0.0, 0.6]]), speed)
+        speed = speed + (told - speed) * 0.1 / 0.3
+        most = np.maximum(most, told[0])
+    assert most[0] < 0.65
+    assert most[2] < 0.80
+    assert speed[0] == pytest.approx([0.5, 0.0, 0.6], abs=0.05)
 
 
 def test_the_speed_control_makes_up_for_a_robot_that_is_too_slow():
@@ -52,7 +53,18 @@ def test_the_speed_control_keeps_the_robots_apart():
     for _ in range(10):  # neither moves, but only one is told to
         told = control(np.stack([standing, walking]), np.zeros((2, 3)))
     assert told[0].tolist() == [0.0, 0.0, 0.0]
-    assert told[1, 0] > 0.8
+    assert told[1, 0] > 0.6
+
+
+def test_the_speed_control_never_asks_for_hardly_anything():
+    """The policy cannot tell a very small speed from none. So it is told to walk or to stand, and nothing between."""
+    control, told, walked = SpeedControl(1, 0.1), [], 0.0
+    for _ in range(200):
+        told.append(control(np.array([[0.05, 0.0, 0.0]]), np.array([[walked, 0.0, 0.0]]))[0, 0])
+        walked = told[-1]
+    assert min(told) >= 0.0
+    assert not any(0.0 < abs(t) < 0.12 for t in told)
+    assert np.mean(told) == pytest.approx(0.05, abs=0.01)  # it goes in steps, but as fast as wanted on average
 
 
 def test_to_stand_is_to_stand():

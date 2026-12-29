@@ -6,7 +6,7 @@
 The env is built as ``isaaclab play`` builds it, and every env runs for ``--episodes`` episodes.
 
     python scripts/eval_policy.py --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 128 \\
-        --checkpoint "$PWD/checkpoints/rubble_policy.pt" --out logs/eval/rubble.json
+        --checkpoint "$PWD/checkpoints/walk_rubble.pt" --out logs/eval/rubble.json
 """
 
 from __future__ import annotations

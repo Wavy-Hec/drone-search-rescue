@@ -52,7 +52,7 @@ fi
 [[ -n $POLICY && $POLICY != /* ]] && POLICY=$PWD/$POLICY # the mission runs in another folder
 POLICY=${POLICY:-$ROOT/downloads/arl-robot-1_policy.pt}
 WEIGHTS=$ROOT/downloads/drone_sar_yolo26n.pt
-QUAD_POLICY=$ROOT/quadruped/checkpoints/rubble_policy.pt
+QUAD_POLICY=$ROOT/quadruped/checkpoints/walk_rubble.pt
 
 if ((!DRY)); then
   find_conda

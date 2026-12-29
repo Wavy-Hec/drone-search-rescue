@@ -3,8 +3,10 @@
 
 """The rubble task: settings, terrain, commands, rewards and curriculum."""
 
+import itertools
 import math
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +14,7 @@ import pytest
 pytest.importorskip("isaaclab_tasks")
 torch = pytest.importorskip("torch")
 
+PROJECT = Path(__file__).resolve().parents[1]
 RUBBLE = "Isaac-Velocity-Rubble-Custom-Quad-v0"
 ROUGH = "Isaac-Velocity-Rough-Custom-Quad-v0"
 
@@ -228,11 +231,10 @@ def test_rubble_rewards_use_the_real_feet(resolve: Callable[..., tuple]) -> None
 
     env_cfg, _ = resolve(RUBBLE)
     r = env_cfg.rewards
-    assert r.feet_air_time.params["sensor_cfg"].body_names == ".*_foot" and r.feet_air_time.weight == 0.125
     assert r.undesired_contacts.params["sensor_cfg"].body_names == [".*_calf", ".*_hip"]
     assert r.undesired_contacts.weight == -1.0
     assert env_cfg.terminations.base_contact.params["sensor_cfg"].body_names == ["trunk", ".*_thigh"]
-    assert r.base_height_l2.func is base_mdp.base_height_l2 and r.base_height_l2.weight == -20.0
+    assert r.base_height_l2.func is base_mdp.base_height_l2 and r.base_height_l2.weight == -40.0
     assert r.base_height_l2.params["target_height"] == RUBBLE_BASE_HEIGHT == 0.55
     assert r.base_height_l2.params["sensor_cfg"].name == "height_scanner"
     assert r.lin_vel_overspeed_l2.func is lin_vel_overspeed_l2 and r.lin_vel_overspeed_l2.weight == -2.0
@@ -240,7 +242,7 @@ def test_rubble_rewards_use_the_real_feet(resolve: Callable[..., tuple]) -> None
     assert r.alive.func is base_mdp.is_alive and r.alive.weight == 1.0
     assert (r.track_lin_vel_xy_exp.weight, r.track_ang_vel_z_exp.weight) == (3.0, 1.5)
     assert r.dof_torques_l2.weight == -1.0e-4
-    assert r.lean_l2.weight == -5.0 and r.flat_orientation_l2.weight == 0.0
+    assert r.lean_l2.weight == -10.0 and r.flat_orientation_l2.weight == 0.0
     assert env_cfg.scene.contact_forces.prim_path == "{ENV_REGEX_NS}/Robot/[^/]*"
 
     # nothing within the margin of the command, then the squared excess
@@ -285,3 +287,20 @@ def test_lean_is_measured_against_the_ground() -> None:
     )
     expected = [math.sin(math.radians(c[2])) ** 2 for c in cases]
     assert lean_l2(env, SceneEntityCfg("height_scanner")).tolist() == pytest.approx(expected, abs=1e-5)
+
+
+@pytest.mark.parametrize("name", ["walk_flat.pt", "walk_rubble.pt"])
+def test_the_training_can_go_on_from_the_policies(resolve: Callable[..., tuple], name: str) -> None:
+    """Their networks have the layers of the rubble task, and their optimizers know every weight of both."""
+    _, agent_cfg = resolve(RUBBLE)
+    policy = torch.load(PROJECT / "checkpoints" / name, map_location="cpu", weights_only=True)
+    weights = []
+    for net, outputs in (("actor", 12), ("critic", 1)):
+        state = policy[f"{net}_state_dict"]
+        sizes = [235, *getattr(agent_cfg, net).hidden_dims, outputs]
+        layers = [tuple(value.shape) for name, value in state.items() if name.endswith(".weight")]
+        assert layers == [(after, before) for before, after in itertools.pairwise(sizes)]
+        weights += state.values()
+    assert all(torch.isfinite(weight).all() for weight in weights)
+    remembered = policy["optimizer_state_dict"]["state"]
+    assert [remembered[i]["exp_avg"].shape for i in range(len(remembered))] == [weight.shape for weight in weights]

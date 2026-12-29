@@ -28,19 +28,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "indoor"), str(ROOT / "sim" / "src"), str(ROOT / "quadruped" / "src")]
-CHECKPOINT = ROOT / "quadruped" / "checkpoints" / "rubble_policy.pt"
+CHECKPOINT = ROOT / "quadruped" / "checkpoints" / "walk_flat.pt"
 
 from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("--floors", default="200", help="seeds of the floors and of the sensors' noise: 202 or 200-231")
 parser.add_argument("--out", type=Path, required=True, help="folder for the files")
-parser.add_argument("--policy", type=Path, default=CHECKPOINT, help="walking policy (model_*.pt of the rubble task)")
+parser.add_argument("--policy", type=Path, default=CHECKPOINT, help="walking policy, a checkpoint of RSL-RL")
 parser.add_argument("--fixed-laser", action="store_true", help="fix the laser to the robot, so that it leans with it")
 parser.add_argument("--people", action="store_true", help="put people on the floors, and let the robots look for them")
 parser.add_argument("--minutes", type=float, default=15.0, help="stop after so long")
-# The outline of the robot while it walks, legs included. With the released policy it leans to one side, and its feet
-# reach up to 0.1 m farther now and then.
+# The outline of the robot while it walks, legs included. Only its rear knees reach up to 0.08 m farther, when it turns.
 parser.add_argument("--front", type=float, default=0.54, help="from the middle of the robot to its front and rear [m]")
 parser.add_argument("--side", type=float, default=0.36, help="and to either side [m]")
 parser.add_argument("--narrow", type=float, default=0.42, help="it keeps this far from walls with its middle [m]")
@@ -157,7 +156,7 @@ def settings(columns: int):
     for name in ("add_base_mass", "base_com", "base_external_force_torque", "push_robot"):
         setattr(cfg.events, name, None)
     # It may touch a door frame, which explore() counts. It has fallen when its trunk is tilted too far or too low: it
-    # walks at 0.6 to 0.7 m, and lies at less than 0.35 m.
+    # walks at 0.55 m, and lies at less than 0.35 m.
     cfg.terminations.base_contact = None
     cfg.terminations.flipped = DoneTerm(func=mdp.bad_orientation, params={"limit_angle": 1.2})
     cfg.terminations.sank = DoneTerm(func=mdp.root_height_below_minimum, params={"minimum_height": 0.42})

@@ -134,7 +134,7 @@ class SteerAction(PreTrainedPolicyAction):
 @configclass
 class SteerActionCfg(PreTrainedPolicyActionCfg):
     class_type: type = SteerAction
-    forward: tuple[float, float] = (-0.2, 0.8)  # [m/s]; backwards it only creeps, at about 0.05
+    forward: tuple[float, float] = (-0.2, 0.8)  # [m/s]
     sideways: tuple[float, float] = (-0.25, 0.25)  # [m/s]
     turn: tuple[float, float] = (-1.0, 1.0)  # [rad/s]
 

@@ -9,26 +9,32 @@ through buildings with a [laser on its back](../indoor/README.md).
        alt="The robot in Isaac Sim, starting down a flight of stairs, with the arrows of its commanded and its real speed above it">
 </p>
 
-There are two walking policies. The first was trained in Isaac Lab 2.3 on rough terrain. The second, the rubble policy,
-continues its training for the disaster site, and is the one the project uses. When I moved the first one to Isaac Lab
-3.0 it walked worse. [PORT_NOTES.md](PORT_NOTES.md) tells how I found the causes.
+There are two walking policies in [`checkpoints`](checkpoints):
+
+| Policy | Where it walks |
+|---|---|
+| `walk_flat.pt` | through [buildings](../indoor/README.md) |
+| `walk_rubble.pt` | over the disaster site to a person |
+
+They replace two older ones that got there too, but [did not really walk](#from-a-shuffle-to-a-walk). The first of those
+was trained in Isaac Lab 2.3, and did worse in Isaac Lab 3.0. [PORT_NOTES.md](PORT_NOTES.md) tells how I found the
+causes.
 
 ## Run it
 
-Set up the environment `env_isaaclab` as in the [main README](../README.md#run-it). The first two commands are part of
-that, so skip them if you followed it. From this folder:
+Set up the environment `env_isaaclab` as in the [main README](../README.md#run-it). The first command is part of that,
+so skip it if you followed it. From this folder:
 
 ```bash
 python -m pip install --no-deps -e .    # so that Isaac Lab finds the tasks
-../scripts/download_assets.sh           # the policies
 
-# watch the rubble policy; Ctrl+C ends it
+# watch it on the rubble; Ctrl+C ends it
 isaaclab play --rl_library rsl_rl --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 32 \
-    --checkpoint "$PWD/checkpoints/rubble_policy.pt" --viz kit --real-time
+    --checkpoint "$PWD/checkpoints/walk_rubble.pt" --viz kit --real-time
 
-# measure it: falls, how well it follows its commands, what touches the ground
+# measure it: falls, how well it follows its commands, how far it leans
 python scripts/eval_policy.py --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 128 --episodes 2 \
-    --policy checkpoint --checkpoint "$PWD/checkpoints/rubble_policy.pt" --seed 42 --out logs/eval/rubble_s42.json
+    --policy checkpoint --checkpoint "$PWD/checkpoints/walk_rubble.pt" --seed 42 --out logs/eval/rubble_s42.json
 
 # train a policy from nothing on the rough terrain; without a window, into logs/rsl_rl/
 isaaclab train --rl_library rsl_rl --task Isaac-Velocity-Rough-Custom-Quad-v0 --num_envs 1024 --max_iterations 1500
@@ -48,8 +54,8 @@ position for each of the 12 joints. A model of the motors turns those into torqu
 
 | Task | What the policy sees | |
 |---|---|---|
-| `Isaac-Velocity-Rough-Custom-Quad-v0` | body and ground | the task of the first policy: Isaac Lab's rough terrain |
-| `Isaac-Velocity-Rubble-Custom-Quad-v0` | body and ground | the task of the rubble policy |
+| `Isaac-Velocity-Rubble-Custom-Quad-v0` | body and ground | rubble, slopes, boxes and stairs, with the rewards for a proper walk |
+| `Isaac-Velocity-Rough-Custom-Quad-v0` | body and ground | Isaac Lab's rough terrain, the task of the very first policy |
 | `Isaac-Velocity-Flat-Custom-Quad-v0` | body only | flat ground; there is no trained policy |
 | `Isaac-Velocity-Rough-Depth-Custom-Quad-v0` | body and a 64 × 48 depth image | an experiment, not trained yet |
 
@@ -59,90 +65,83 @@ robot itself is in [`custom_quad.py`](src/quadruped_lab/assets/custom_quad.py).
 
 ## Results
 
-Each row is 768 episodes of up to 20 seconds, on ground of every difficulty (2026-11-29).
+On flat ground, told to walk at 0.5 m/s, next to the policy that walked over the rubble before:
 
-| Terrain | Policy | Falls | Speed error | Turning error | Foot / calf on the ground |
-|---|---|---|---|---|---|
-| rubble | first | 6.2 % | 0.144 m/s | 0.098 rad/s | 21 % / 42 % of the time |
-| rubble | **rubble** | **0.5 %** | **0.110 m/s** | 0.113 rad/s | **43 % / 12 %** |
-| rough | first | 18.9 % | 0.195 m/s | 0.102 rad/s | 0 % / 54 % |
-| rough | rubble | 22.1 % | 0.210 m/s | 0.136 rad/s | 0 % / 47 % |
+| | Before | `walk_flat.pt` | `walk_rubble.pt` |
+|---|---|---|---|
+| Feet lifted | 0.8 cm | 8 cm | 13 cm |
+| Steps per second and leg | 5.8 | 1.5 | 1.8 |
+| The trunk leans | 6 to 20° | 0.6° | 3° |
 
-On the way to a person, on ten layouts of the disaster site with 32 robots each, the rubble policy arrived 320 of 320
-times without a fall. The first policy also arrives, as long as the planner keeps it off steep climbs. Without that limit,
-on five layouts, it arrived 135 of 160 times and the rubble policy 160 of 160.
+Told to stand, the two new ones stand still.
 
-On the rough terrain the rubble policy falls a little more often than the first one. There it walks the old model of the
-robot, whose feet cannot touch the ground, with commands it hardly trained on.
+- **Inside**, 48 of 48 robots searched [buildings](../indoor/README.md#the-walking-robot) they had never seen and came
+  back. None fell.
+- **Outside**, 320 of 320 robots reached a person on [ten disaster
+  sites](../sim/src/drone_lab/teaming/README.md#results). None fell.
+- **On stairs, boxes and debris** `walk_rubble.pt` is not good yet: in MuJoCo every fifth walk of 10 seconds there ended
+  with a fall. It has mostly practised on ground like that of the disaster site, which has none of them on its routes.
 
-## Retraining for the rescue finale
+Everything else was measured on PhysX, the physics engine of Isaac Sim, but on a CPU and without Isaac Sim itself.
 
-The rescue finale is the walk to a person after the drone's flight. The rubble task changes what the first policy did
-wrong there:
+## From a shuffle to a walk
 
-| The first policy | The rubble task |
+<p align="center">
+  <img src="docs/media/old-and-new-walk.gif" width="1000"
+       alt="The robot from the side, twice. Left it hurries along on straight legs, with tiny steps. Right it trots calmly on bent legs and lifts its feet">
+</p>
+
+Both are told to walk at 0.5 m/s, first straight on and then on an arc. Recorded in Isaac Lab, drawn with three.js, in
+real time.
+
+The first two policies kept the robot on its feet, but it did not look like walking: it took six tiny steps a second on
+straight legs, hardly lifted its feet, and leaned to one side. Three things were wrong, and longer training would not
+have helped with any of them:
+
+- **The joints stuck.** A hidden setting in the robot file braked every joint, most of all in the legs that carry the
+  robot. Isaac Lab reports it as 0. [How I found it](PORT_NOTES.md#the-joints-stick)
+- **The rear legs stood on their calves**, because the feet were a few millimetres too small. So the rewards for the
+  feet never saw those legs. [More](PORT_NOTES.md#the-feet-never-touch-the-ground)
+- **Nothing asked for steps.** The rewards were for the right speed and for staying up, and shuffling does both.
+
+These rewards of the [rubble task](src/quadruped_lab/tasks/locomotion/config/custom_quad/rubble_env_cfg.py) now ask for
+them:
+
+| Reward | What it is for |
 |---|---|
-| walks on its calves, because the feet of the robot model [never touch the ground](PORT_NOTES.md#the-feet-never-touch-the-ground) | a model with 4 cm balls as feet, a reward for lifting them, a penalty for calves and hips on the ground |
-| runs away downhill when it turns on slopes of 17° and more | slopes up to 28° with turns on them, a penalty for walking faster than commanded |
-| trained on random commands in all directions | commands like those on a planned path: mostly 0.3 to 0.7 m/s forward, turning on the spot, standing still |
-| walks tall on nearly straight legs | a target of 0.55 m for the height of the trunk; it did not work, the trunk stays at 0.68 m |
+| `trot` | the legs move in diagonal pairs that take turns; Isaac Lab uses it for Spot |
+| `hasty_steps` | a foot that is in the air or on the ground for less than 0.28 s costs |
+| `step_height` | a step that is not 9 cm high costs |
+| `stands_still` | standing when told to pays as much as walking; as long as marching on the spot only cost something, the robot marched |
+| `base_height_l2`, `lean_l2` | a level trunk at 0.55 m, so the knees stay bent |
 
-Trained from nothing, the robot learned to fall at once: as long as it could not walk, the penalties of every second
-standing cost more than the rewards gave. So it now gets a point for every second it stays up, and starts from the
-first policy. Two more things changed on the way. The terrain now gets harder when a robot lasts its episode and
-follows its commands, not when it gets far from its start. And following the commands counts twice as much, because
-the robots drifted off their routes into objects.
+Both policies learned in MuJoCo, on a copy of the robot with the same masses, motors, inputs and outputs: 1,024 robots
+at once, about 2,000 rounds each. On a CPU that is ten times as fast as Isaac Lab, and a walk that holds in two
+simulators does not live off the mistakes of one. The MuJoCo part is not in this repository yet.
 
-The released policy took 3,700 iterations in three runs, with those two changes made between them. This repeats it in
-one run of about two hours on an RTX 5080, and puts the result in the place of the released one:
+`walk_flat.pt` had two teachers in the end. One version followed every speed but marched on the spot when it was told to
+stand; another stood still but ignored slow speeds. More training always gave one or the other. So a third network
+learned to imitate the second one when told to stand, and the first one otherwise
+([DAgger](https://arxiv.org/abs/1011.0686)).
 
-```bash
-isaaclab train --rl_library rsl_rl --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 3700 \
-    --seed 42 --run_name finetune --checkpoint "$PWD/checkpoints_2x/height_scanner_model_rslrl5.pt" \
-    env.rewards.lean_l2.weight=0.0    # this penalty came later, see below
-cp "$(ls -v logs/rsl_rl/custom_quad_rubble/*_finetune/model_*.pt | tail -1)" checkpoints/rubble_policy.pt
-```
+## Train it further
 
-### Walking upright
-
-The released rubble policy leans the trunk 10 to 30 degrees to one side when it walks, because nothing in its reward spoke
-against that. A laser fixed to its back then looks at the ground, and the [search inside](../indoor/README.md) needs one.
-The task now has a penalty for the angle between the trunk and the ground under it, `lean_l2`. My first version measured
-against gravity. It made 21 of 32 robots stop on a slope, because following a slope counted as leaning.
-
-I tried it with a short training on a CPU, 152 rounds with 256 robots, on PhysX without Isaac Sim:
-
-| | Released | Short training |
-|---|---|---|
-| Lean on the training terrain | 19° | 8° |
-| Falls there | 2 of 128 | 4 of 128 |
-| Walks to a person on ten sites | 320 of 320 arrived (in Isaac Sim) | 208 of 208 |
-| SLAM with the laser fixed to the trunk | gets lost | 5 cm off on average, 24 cm at most, on 12 floors |
-
-The full training is still to do. Run it from this folder:
+`walk_rubble.pt` still has to learn boxes, debris and stairs. The rubble task has all of them, and can go on from it:
 
 ```bash
-isaaclab train --rl_library rsl_rl --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 500 \
-    --seed 42 --run_name upright --checkpoint "$PWD/checkpoints/rubble_policy.pt"
-NEW=$PWD/$(ls -v logs/rsl_rl/custom_quad_rubble/*_upright/model_*.pt | tail -1)
+isaaclab train --rl_library rsl_rl --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 2000 \
+    --seed 42 --run_name stairs --checkpoint "$PWD/checkpoints/walk_rubble.pt"
+NEW=$PWD/$(ls -v logs/rsl_rl/custom_quad_rubble/*_stairs/model_*.pt | tail -1)
 ```
 
-That should take about 15 minutes on an RTX 5080. Then compare it with the released one, on the task and on the walks to a
-person, where the released one arrived with 320 of 320 robots:
+That should take about an hour on an RTX 5080. So far I have only tried that it starts, on a CPU. Compare the result
+with the present one before you use it, and above all on the ten sites, where that one arrives 320 of 320 times:
 
 ```bash
 python scripts/eval_policy.py --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 128 --episodes 2 \
     --policy checkpoint --checkpoint "$NEW" --seed 42          # frac_base_contact: falls; lean_deg: how far it leans
-../scripts/run_rescue_benchmark.sh --seeds 0-9 --name upright -- --checkpoint "$NEW"
+../scripts/run_rescue_benchmark.sh --seeds 0-9 --name stairs -- --checkpoint "$NEW"
 ```
-
-If it is as good, put it where everything looks for the walking policy:
-
-```bash
-cp checkpoints/rubble_policy.pt checkpoints/rubble_policy_leaning.pt && cp "$NEW" checkpoints/rubble_policy.pt
-```
-
-`../scripts/download_assets.sh` brings the released one back and writes over yours, so keep yours under another name too.
 
 ## Limits
 

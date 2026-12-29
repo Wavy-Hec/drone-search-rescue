@@ -20,7 +20,6 @@ REPO=Wavy-Hec/drone-search-rescue
 ASSETS=(
   "arl-robot-1_policy.pt|downloads/arl-robot-1_policy.pt|flight policy of the drone, for sim/scripts/sar_mission.py"
   "drone_sar_yolo26n.pt|downloads/drone_sar_yolo26n.pt|fine-tuned YOLO26n detector, for gcs/scripts/gcs.py (AGPL-3.0)"
-  "rubble_policy.pt|quadruped/checkpoints/rubble_policy.pt|walking policy for the rubble"
   "height_scanner_model_rslrl5.pt|quadruped/checkpoints_2x/height_scanner_model_rslrl5.pt|the first walking policy, converted for Isaac Lab 3.0"
   "height_scanner_model.pt|quadruped/checkpoints_2x/height_scanner_model.pt|the same policy as Isaac Lab 2.x saved it"
   "drone-sar-demo.mp4|downloads/drone-sar-demo.mp4|demo video"

@@ -46,28 +46,29 @@ Ten times a second the C++ program [`pilot`](explorer/src/pilot_main.cpp) gets w
 laser, odometry and, with `--people`, what its camera shows. It answers how fast to go, and the walking policy of
 [`quadruped/`](../quadruped/README.md) turns that into steps. The robot starts in any direction and does not know which.
 
-I tested it once on 48 new floors of 24 m x 16 m (`--floors 900-947`). All 48 robots saw everything they could get to
+I tested it once on 48 new floors of 24 m x 16 m (`--floors 1800-1847`). All 48 robots saw everything they could get to
 through passages of 1.1 m, and came back. None fell, and none touched a wall with its trunk, hips or thighs. That took
-3.2 minutes and 88 m on average, and the SLAM was 2 cm off. On 9 of the floors rubble closes doors, and there is hardly
-more than one room to see.
+3.9 minutes and 104 m on average, and the SLAM was 2 cm off. On 15 of the floors rubble closes doors, and there are only
+one or two rooms to see.
 
-With `--people` I tested it on 8 more new floors (`--floors 1000-1007`), with a [simulated camera](#looking-for-people).
-All 8 robots came back, and none fell. They found 21 of the 26 people they could get near. 3 more are on their maps as
-"maybe", and once they took something else for a person. On one floor the outline of the robot, legs included, was over
-somebody by 1 cm. That took 7.4 minutes and 176 m on average.
+With `--people` I tested it on 16 more new floors (`--floors 1900-1915`), with a [simulated
+camera](#looking-for-people). All 16 robots came back, none fell, and none was ever over anybody. They found 30 of the 40
+people they could get near. 3 more are on their maps as "maybe", and they took nothing else for a person. One of them
+turned back at a door that is 1.1 m wide, and so missed 56 of the 180 m² it could have seen. That took 5.3 minutes and
+126 m on average.
 
-A robot with legs does not do exactly as it is told. It ignores small speeds, so
-[`SpeedControl`](indoor_sar/speed_control.py) asks for more until it moves. It sways, and needs 1.1 m x 0.7 m while it
-walks. In a doorway every movement can seem to lead into the frame; then it [plans a way
-out](#how-it-decides-where-to-go), like somebody who parks a car.
+A robot with legs does not do exactly as it is told: it takes a moment to start, and drifts a little to the side.
+[`SpeedControl`](indoor_sar/speed_control.py) makes up for that. While it walks it needs 1.15 m x 0.65 m, legs included.
+In a doorway every movement can seem to lead into the frame; then it [plans a way out](#how-it-decides-where-to-go),
+like somebody who parks a car.
 
 Some things are simpler than on a real robot:
 
 - The floor is flat, and the walking policy is told so. Its height scan would show a wall beside it as a step of 1.2 m.
 - It knows its own speed and tilt exactly, and its odometry has only [small errors](#2-the-slam-on-the-walking-robot).
-- The laser stays level although the body leans. With the laser fixed to the body, and a policy that had been trained
-  for a short time to [walk upright](../quadruped/README.md#walking-upright), 31 of 32 robots came back, but only 21 saw
-  everything: when the body leans, the laser hits the ground, and the SLAM takes that for a wall.
+- The laser stays level, as on a gimbal. For the SLAM that makes [no difference](#2-the-slam-on-the-walking-robot) any
+  more, because the robot leans by only 1°. Exploring with the laser fixed to its back (`--fixed-laser`) I have not
+  tested on enough floors yet.
 
 ### In a simple 2-D simulator
 
@@ -95,7 +96,8 @@ to: of a hall of 24 m x 16 m it saw only about 80 % in 15 minutes.
 ### Looking for people
 
 <p align="center">
-  <img src="docs/people.png" width="900" alt="Two maps of the same building, after 4 and after 7 minutes. On the second one all rooms that can be reached are white, and red discs lie on four of the five people">
+  <img src="docs/people.png" width="900" alt="Two maps of the same building, after 4 and after 7 minutes. On the second
+  one all rooms that can be reached are white, and red discs lie on four of the five people">
 </p>
 
 The robot on floor 202, after 4 and after 7 minutes. Its camera has searched the white floor; the yellow one only its
@@ -123,10 +125,10 @@ rooms with people in them. The film shows 30 seconds of it in 10. On 10 new floo
 it could get near, all 12 who lay on the floor among them. The last one is on its map as "maybe". It touched nobody, and
 once it took a heap of rubble for a person that looks like somebody with a hood.
 
-Then the walking robot did the same, on 8 more new floors. One of them is in the film on the [front page](../README.md).
-It found 26 of the 32 people it could get near, and 2 of the 6 others, whom it saw through doors. Of the 6 it missed, 4
-are on its maps as "maybe", and 2 are close beside somebody else, so that it took both for one. It took nothing else for
-a person, but marked one person twice. It never fell, and came back every time, after 8.6 minutes and 196 m on average.
+Then the walking robot did the same, still with its earlier walk, on 8 more new floors. It found 26 of the 32 people it
+could get near, and 2 of the 6 others, whom it saw through doors. Of the 6 it missed, 4 are on its maps as "maybe", and 2
+are close beside somebody else, so that it took both for one. It took nothing else for a person, but marked one person
+twice. It never fell, and came back every time, after 8.6 minutes and 196 m on average.
 
 Once it walked onto somebody who lay beside a door: for 6 s its outline, legs included, was up to 21 cm over their head.
 It had seen them a moment before, and forgot them after a second, when its camera had turned away. Now it does not walk
@@ -192,13 +194,12 @@ python indoor/scripts/draw_map.py runs/isaac/floor_202.log runs/isaac/slam.tum r
 
 Here the way is planned beforehand on the floor plan, and the robot is steered by its exact position from the simulator.
 The SLAM gets only the laser and the odometry: the true motion with a speed error of about 3 %, a small gyroscope error
-and noise. On floors 200 to 211 (734 m) it was 1.8 cm off on average and never more than 6.6 cm. The odometry alone was
-up to 13 m off.
+and noise. On floors 200 to 211 (733 m) it was 2.1 cm off on average and never more than 7.6 cm. The odometry alone
+was up to 12 m off.
 
-The laser stays level, although this walking policy leans the body 10 to 30° to one side. With the laser fixed to the
-body (`--fixed-laser`) the SLAM got lost. So the robot now learns to [walk
-upright](../quadruped/README.md#walking-upright): after a short test training the SLAM was 5 cm off with a fixed laser.
-`--policy model_N.pt` walks with another policy.
+The laser stays level here, as on a gimbal. Fixed to the body (`--fixed-laser`) it is just as good: 2.0 cm off on average
+and 7.2 cm at most, because the robot leans by only 1°. Its earlier walk leaned by 10 to 30°, and the SLAM got lost that
+way. `--policy model_N.pt` walks with another policy.
 
 All walks here were made on a CPU, with PhysX, the physics engine of Isaac Sim, but without Isaac Sim itself. The small
 changes this needs are not in the repository. For speed, the laser of section 1 was worked out on the floor plan; it
@@ -245,7 +246,7 @@ Radish data sets, DSpace@MIT, 2010.
 
 The robot learns to walk to a goal in a building it does not know, without bumping into anything. It has no map: it sees
 its laser, its own motion, and where the goal is, and decides how fast to walk and turn. The walking itself is the
-policy it already has, so train that one to [walk upright](../quadruped/README.md#walking-upright) first.
+[policy it already has](../quadruped/README.md).
 
 ```bash
 isaaclab train --rl_library rsl_rl --task Indoor-Navigation-Custom-Quad-v0
@@ -258,8 +259,8 @@ The training opens no window and writes to `logs/rsl_rl/indoor_navigation/`. It 
 5080; watch `Episode_Termination/reached`, the share of robots that got to their goal. The third line measures the
 newest policy on 48 floors it was not trained on, the last one a robot that knows the floor plan, for comparison.
 
-The full training has not been run yet. After 20 of the 300 rounds, on a CPU with 512 robots, the policy reached 156 of
-200 goals on those floors. The robot that knows the floor plan reached 198.
+The full training has not been run yet. After 20 of the 300 rounds, on a CPU with 512 robots and the walking policy of
+that time, the policy reached 156 of 200 goals on those floors. The robot that knows the floor plan reached 198.
 
 ## How it decides where to go
 

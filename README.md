@@ -45,6 +45,9 @@ seconds.
        alt="The walking robot follows the route planned on the drone's map and stops in front of the person sitting at the foot of the hill, facing them">
 </p>
 
+These films are from Isaac Sim. The last one still shows an earlier walk of the robot; the
+[new one](quadruped/README.md#from-a-shuffle-to-a-walk) is in the films below.
+
 ## Inside: search a building
 
 Inside there is no GPS and no map. The robot carries a laser, and the SLAM draws a map from it and finds the robot's
@@ -55,12 +58,12 @@ searches a building like this on its own.
 
 <p align="center">
   <img src="docs/media/explore_walking.gif" width="900"
-       alt="A four-legged robot walks from room to room through a building with rubble in it. Next to it its map grows with every door it passes, until all rooms are on it and it is back where it started">
+       alt="A four-legged robot walks from room to room through a building with rubble in it, with calm, even steps. Next to it its map grows with every door it passes, until all rooms are on it and it is back where it started">
 </p>
 
-The robot in a building it has never seen, simulated in Isaac Lab, 5 minutes in 25 seconds. Left: drawn from the recorded
-walk, not by Isaac Sim. Right: what it knows, in white. Orange is the way it has walked. Green are the places where its
-map ends, and the way it wants to go next. [How it decides](indoor/README.md#how-it-decides-where-to-go)
+The robot in a building it has never seen: four scenes from a walk of four minutes in Isaac Lab, twice as fast as real.
+Left: drawn from the recorded walk, not by Isaac Sim. Right: the map the robot draws. [How it
+decides](indoor/README.md#how-it-decides-where-to-go)
 
 With a camera it also looks for people. It goes on until the camera has looked into every corner, puts everybody it finds
 on the map, and walks round them. That last part [does not always work yet](indoor/README.md#looking-for-people). A
@@ -92,9 +95,9 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 |---|---|
 | People found by the drone, one flight | all 10 in the survey area, no false alarm, placed 6 cm off on average |
 | Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107. On [real drone photos](gcs/README.md#on-real-photos) it finds fewer people than the stock model |
-| Walking to a person, 32 robots at a time | on the drone's map 160 of 160 arrived, on routes to five people; on ten layouts of the site, with the simulator's own map, 320 of 320 |
-| LiDAR SLAM on the walking robot, 12 floors, 734 m | 1.8 cm off on average, with a laser that stays level and measures all rays at once; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
-| Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall with its trunk, hips or thighs; 3.2 minutes and 88 m on average |
+| Walking to a person on ten layouts of the site, 32 robots each | 320 of 320 arrived, and none fell, with routes planned on the simulator's own map; on the drone's map 160 of 160 with the [walk before](sim/src/drone_lab/teaming/README.md#results) |
+| LiDAR SLAM on the walking robot, 12 floors, 733 m | 2.0 cm off on average, with a laser on its back that measures all rays at once. In recordings of its [earlier walk](indoor/README.md#how-exact-it-is), with a level laser, 1.8 cm; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
+| Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall with its trunk, hips or thighs; 3.9 minutes and 104 m on average |
 | The same with a simple robot in a 2-D simulator, 100 new floors | on all of them it saw everything it could get to, touched no wall and came back; 3.8 minutes and 107 m on average |
 | Looking for people with a [real detector on rendered pictures](indoor/README.md#looking-for-people), the simple robot, 10 new floors | found 21 of the 22 people it could get near, touched nobody, and took one heap of rubble for a person |
 | The walking robot with the same detector and pictures, 8 new floors | found 26 of the 32 people it could get near, took nothing else for a person, and came back every time; but once it walked onto somebody who lay beside a door; 8.6 minutes and 196 m on average |

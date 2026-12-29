@@ -93,10 +93,17 @@ python scripts/rescue_finale.py --report ../gcs/runs/demo --replan --localize --
 
 ## Results
 
-Measured on 2026-11-30 with the default robot on an RTX 5080, 32 robots at once. It is a success if the robot arrives,
-stands there for 2 seconds without falling, and is then at most 2.5 m from the centre of the real person.
+It is a success if the robot arrives, stands there for 2 seconds without falling, and is then at most 2.5 m from the
+centre of the real person. 32 robots walk at once.
 
-On the drone's map of the demo site, to five of the people it had found:
+On 2026-12-29 the robot got a [new walk](../../../../quadruped/README.md#from-a-shuffle-to-a-walk). With it 320 of 320
+robots arrived on ten sites, and none fell. The routes were planned on the simulator's own map, the steepest climb was
+23°, and it all ran on a CPU, on PhysX without Isaac Sim. On the seven sites where a stop was found, the robots stopped
+0.85 to 1.18 m from the person, 223 of 224 faced them within 15°, and the smallest gap between body and person was
+0.39 m.
+
+The new walk has not been on the drone's map yet. Everything below is from the walk before it, measured on 2026-11-30 in
+Isaac Sim on an RTX 5080. On the drone's map of the demo site, to five of the people it had found:
 
 | Person | Route | Time | Success | Stops this far from the person's centre | Smallest gap between body and person |
 |---|---|---|---|---|---|

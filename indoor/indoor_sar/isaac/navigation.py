@@ -30,7 +30,7 @@ from .navigation_terms import COLUMNS, FLOOR_SIZE, RAYS, GoalCommandCfg, SteerAc
 from .scene import BUILDING_COLOUR, building_terrain, laser
 from .walking import exported_policy, flat_ground
 
-CHECKPOINT = Path(__file__).resolve().parents[3] / "quadruped" / "checkpoints" / "rubble_policy.pt"
+CHECKPOINT = Path(__file__).resolve().parents[3] / "quadruped" / "checkpoints" / "walk_flat.pt"
 PLAY_FLOORS = range(5000, 5048)
 
 

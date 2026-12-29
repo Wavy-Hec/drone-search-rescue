@@ -54,14 +54,14 @@ CUSTOM_QUAD = RobotProfile(
     camera_scale=1.25,
 )
 
-# The same robot with sphere feet and the 2.x policy fine-tuned on rubble and slopes like the site's.
+# The same robot with feet that touch the ground, and a policy that learned to walk on grounds like that of the site.
 CUSTOM_QUAD_RUBBLE = RobotProfile(
     key="custom_rubble",
     name="Custom quadruped, rubble policy",
     task="DroneLab-Rescue-CustomQuad-Rubble-v0",
     physics="isaacsim_physx",
-    checkpoint=str(quadruped_lab_dir() / "checkpoints" / "rubble_policy.pt"),
-    # every robot got up routes that rose at 21.2 and 21.7 deg (32 of 32 each)
+    checkpoint=str(quadruped_lab_dir() / "checkpoints" / "walk_rubble.pt"),
+    # every robot got up a route that rises at 23 deg over half a metre (32 of 32)
     traversability=replace(CUSTOM_QUAD.traversability, max_climb_deg=22.0),
     stand_off_m=1.0,  # the only robot that was walked with a final approach
     camera_scale=1.25,

@@ -77,9 +77,8 @@ def building_terrain(
 def laser(body: str, directions: int, level: bool = True) -> RayCasterCfg:
     """A 2-D laser with ``directions`` rays on a body of the robot.
 
-    With ``level`` it does not lean with the body, as on a gimbal. The released walking policy needs that, because it
-    leans the trunk 10 to 30 degrees to one side. The rays then point in fixed directions of the world, and
-    :func:`scan` picks those the robot would see.
+    With ``level`` it does not lean with the body, as on a gimbal. The rays then point in fixed directions of the world,
+    and :func:`scan` picks those the robot would see.
     """
     return RayCasterCfg(
         prim_path=body,

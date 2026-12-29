@@ -8,4 +8,4 @@
 
 from .commands_cfg import MixedVelocityCommandCfg, VelocityModeCfg
 from .curriculums import terrain_levels_tracking
-from .rewards import lean_l2, lin_vel_overspeed_l2
+from .rewards import StepHeight, hasty_steps, lean_l2, lin_vel_overspeed_l2, stands_still

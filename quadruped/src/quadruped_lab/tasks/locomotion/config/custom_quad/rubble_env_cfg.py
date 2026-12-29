@@ -29,6 +29,7 @@ from isaaclab.terrains.trimesh import (
 )
 from isaaclab.utils import configclass, replace
 from isaaclab_physx.physics import PhysxCfg
+from isaaclab_tasks.contrib.velocity.config.spot.mdp import GaitReward
 from isaaclab_tasks.core.velocity import mdp
 from isaaclab_tasks.core.velocity.velocity_env_cfg import EventsCfg, RewardsCfg
 from isaaclab_tasks.utils import PresetCfg
@@ -36,16 +37,26 @@ from isaaclab_tasks.utils import PresetCfg
 from quadruped_lab.assets.custom_quad import CUSTOM_QUAD_FEET_CFG
 from quadruped_lab.tasks.locomotion.mdp import (
     MixedVelocityCommandCfg,
+    StepHeight,
     VelocityModeCfg,
+    hasty_steps,
     lean_l2,
     lin_vel_overspeed_l2,
+    stands_still,
     terrain_levels_tracking,
 )
 
 from .rough_env_cfg import CustomQuadRoughEnvCfg
 
 MAX_SLOPE = math.tan(math.radians(28.0))  # the steepest slopes of the search site, its crater walls, have about 24 deg
-RUBBLE_BASE_HEIGHT = 0.55  # wanted trunk height [m], between the default pose (0.455) and nearly straight legs (0.69)
+RUBBLE_BASE_HEIGHT = 0.55  # wanted trunk height [m], between the default pose (0.46) and nearly straight legs (0.69)
+STEP_TIME = 0.28  # the feet should stay at least so long in the air, and on the ground [s]
+STEP_HEIGHT = 0.09  # wanted height of a step [m]
+
+
+def _feet(sensor: str) -> SceneEntityCfg:
+    return SceneEntityCfg(sensor, body_names=".*_foot")
+
 
 # 10 rows of rising difficulty, 20 columns. Every proportion is a multiple of 1/20, so each terrain fills whole columns.
 RUBBLE_TERRAINS_CFG = TerrainGeneratorCfg(
@@ -122,7 +133,7 @@ class CustomQuadRubbleRewardsCfg(RewardsCfg):
     # the policy of the rough task walks on nearly straight legs, and most of its falls are thigh contacts
     base_height_l2 = RewTerm(
         func=mdp.base_height_l2,
-        weight=-20.0,
+        weight=-40.0,
         params={"target_height": RUBBLE_BASE_HEIGHT, "sensor_cfg": SceneEntityCfg("height_scanner")},
     )
     # the policy of the rough task runs away downhill
@@ -131,8 +142,41 @@ class CustomQuadRubbleRewardsCfg(RewardsCfg):
     )
     # Without it the policy walked with the trunk 10 to 30 degrees to one side, and a laser on its back looked at the
     # ground there. Measured against the ground, not against gravity: it may follow a slope.
-    lean_l2 = RewTerm(func=lean_l2, weight=-5.0, params={"sensor_cfg": SceneEntityCfg("height_scanner")})
+    lean_l2 = RewTerm(func=lean_l2, weight=-10.0, params={"sensor_cfg": SceneEntityCfg("height_scanner")})
     termination_penalty = RewTerm(func=mdp.is_terminated, weight=-100.0)
+
+    # How it walks. Without these four it shuffled along with 5 steps a second, each 1 cm high.
+    # The feet on a diagonal move together, and the two pairs take turns.
+    trot = RewTerm(
+        func=GaitReward,
+        weight=4.0,
+        params={
+            "synced_feet_pair_names": (("FL_foot", "RR_foot"), ("FR_foot", "RL_foot")),
+            "std": 0.06,
+            "max_err": 0.2,
+            "velocity_threshold": 0.5,
+            "asset_cfg": SceneEntityCfg("robot"),
+            "sensor_cfg": SceneEntityCfg("contact_forces"),
+        },
+    )
+    hasty_steps = RewTerm(
+        func=hasty_steps,
+        weight=-10.0,
+        params={"command_name": "base_velocity", "sensor_cfg": _feet("contact_forces"), "shortest": STEP_TIME},
+    )
+    step_height = RewTerm(
+        func=StepHeight,
+        weight=-6.0,
+        params={
+            "command_name": "base_velocity",
+            "target": STEP_HEIGHT,
+            "sensor_cfg": _feet("contact_forces"),
+            "asset_cfg": _feet("robot"),
+        },
+    )
+    stands_still = RewTerm(
+        func=stands_still, weight=4.0, params={"command_name": "base_velocity", "sensor_cfg": _feet("contact_forces")}
+    )
 
 
 @configclass
@@ -169,7 +213,7 @@ class CustomQuadRubbleEnvCfg(CustomQuadRoughEnvCfg):
         # twice the tracking weights of the rough task, with which the robots drifted off their routes into objects
         self.rewards.track_lin_vel_xy_exp.weight = 3.0
         self.rewards.track_ang_vel_z_exp.weight = 1.5
-        self.rewards.feet_air_time.weight = 0.125
+        self.rewards.feet_air_time = None  # it wants 0.5 s in the air, so every normal step costs
         self.rewards.undesired_contacts = RewTerm(
             func=mdp.undesired_contacts,
             weight=-1.0,

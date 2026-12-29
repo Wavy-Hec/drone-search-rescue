@@ -86,8 +86,9 @@ How it is made, and how to look at one without flying: [src/drone_lab/sar](src/d
 
 The [walking robot](../quadruped/README.md) gets the drone's height map and the marked people and objects. It plans a
 way over the rubble and walks to a person. On ten layouts of the site, planned on the simulator's own map, 320 of 320
-walks arrived without a fall. On the drone's map of the demo site 160 of 160 arrived. How it plans, what I measured and
-what it cannot do: [src/drone_lab/teaming](src/drone_lab/teaming/README.md).
+walks arrived without a fall. On the drone's map of the demo site 160 of 160 arrived with the walk before the present
+one, which is also the one in the film. How it plans, what I measured and what it cannot do:
+[src/drone_lab/teaming](src/drone_lab/teaming/README.md).
 
 ## Many sites
 

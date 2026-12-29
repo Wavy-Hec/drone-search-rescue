@@ -21,7 +21,7 @@ datasets/
 wandb/
 .pretrained_checkpoints/
 
-# Trained weights, videos and data: release assets, brought by scripts/download_assets.sh
+# Trained weights, videos and data: release assets, brought by scripts/download_assets.sh. Two policies are in git.
 downloads/
 *.mp4
 *.mkv
@@ -29,6 +29,8 @@ downloads/
 *.avi
 *.mov
 *.pt
+!quadruped/checkpoints/walk_flat.pt
+!quadruped/checkpoints/walk_rubble.pt
 *.pth
 *.ckpt
 *.jit

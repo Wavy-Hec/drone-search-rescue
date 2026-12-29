@@ -8,6 +8,7 @@ tells how I found the causes, and what else turned up on the way.
 |---|---|---|
 | [The policy follows its commands worse](#two-settings-that-cost-a-quarter-of-the-reward) | the motor model gets old joint positions, and the solver applies external forces differently | the settings of 2.3.2, on PhysX |
 | [A reward for lifting the feet never paid anything](#the-feet-never-touch-the-ground) | the feet sit inside the calves; it was like that in 2.3.2 too | a second robot model with real feet |
+| [The joints of the robot stick](#the-joints-stick) | the robot file has a friction that Isaac Lab neither shows nor changes; it was like that in 2.3.2 too | it is 0 in the second robot model |
 | [The robot does not load on Newton, and then does not walk](#newton) | Newton skips its 17 collision shapes, and numbers the joints differently | a second layer over the robot file, and a fixed joint order |
 | [The depth camera shows the same picture forever](#the-depth-camera-stood-still) | without the Kit renderer nothing moves it along with the robot | its pose is written before every picture |
 
@@ -96,12 +97,25 @@ model it was trained with. It walks on nearly straight legs, with the trunk 0.69
 default pose, and 94 % of its falls are a thigh hitting something.
 
 For new training [`make_feet_asset.py`](scripts/make_feet_asset.py) writes `robot_feet.usd`, a layer over the
-untouched robot file that replaces each foot by a ball with a radius of 4 cm. The ball sticks out of the calf by at
-least 2.9 mm as long as the calf is not nearly flat on the ground. The script checks this over the whole range of the
+untouched robot file that replaces each foot by a ball with a radius of 4.5 cm. The ball sticks out of the calf by at
+least 7.9 mm as long as the calf is not nearly flat on the ground. The script checks this over the whole range of the
 joints: in all 17,844 leg positions with the calf within 85° of vertical, the foot is the lowest point of its leg.
 
-The [rubble policy](README.md#retraining-for-the-rescue-finale) is trained on that model. It has a foot on the ground
-43 % of the time and a calf 12 %. The first policy, on the same model, has 21 % and 42 %.
+At first the balls had 4 cm and stuck out by 2.9 mm. That was not enough: PhysX makes the calf a few millimetres thicker
+than its mesh, and the rear legs still stood on their calves, with 106 to 114 N next to a foot that felt 0 to 5 N. So
+half of the rewards for the feet never saw the rear legs. With 4.5 cm all of the load is on the feet.
+
+## The joints stick
+
+When I moved one joint of a robot in free fall, the others did not move at all. In MuJoCo, with the same masses, motors
+and commands, they shake, as they have to: a thigh that swings also pulls at the hip and the calf. The robot file sets
+`physxJoint:jointFriction = 0.1` on every joint, and the configuration of the motors says `friction=0.0`. But since
+Isaac Sim 5.0 that writes another kind of friction, and the old one from the file stays. Isaac Lab even reports 0. It
+grows with the load on the joint, so it is strongest in the leg that carries the robot.
+
+With 0 in the file the two simulators agree to the second decimal, in all seven tests with single joints and with
+several at once. `make_feet_asset.py` now writes that 0 into `robot_feet.usd`. I measured this on the PhysX that comes
+with Isaac Lab 3.0, without Isaac Sim, which uses the same engine and the same file.
 
 ## Newton
 
