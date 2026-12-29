@@ -52,8 +52,8 @@ through passages of 1.1 m, and came back. None fell, and none touched a wall wit
 one or two rooms to see.
 
 With `--people` I tested it on 16 more new floors (`--floors 1900-1915`), with a [simulated
-camera](#looking-for-people). All 16 robots came back, none fell, and none was ever over anybody. They found 30 of the 40
-people they could get near. 3 more are on their maps as "maybe", and they took nothing else for a person. One of them
+camera](#looking-for-people). All 16 robots came back, none fell, and none was ever over anybody. They found 30 of the
+40 people they could get near. 3 more are on their maps as "maybe", and they took nothing else for a person. One of them
 turned back at a door that is 1.1 m wide, and so missed 56 of the 180 m² it could have seen. That took 5.3 minutes and
 126 m on average.
 
@@ -125,16 +125,19 @@ rooms with people in them. The film shows 30 seconds of it in 10. On 10 new floo
 it could get near, all 12 who lay on the floor among them. The last one is on its map as "maybe". It touched nobody, and
 once it took a heap of rubble for a person that looks like somebody with a hood.
 
-Then the walking robot did the same, still with its earlier walk, on 8 more new floors. It found 26 of the 32 people it
-could get near, and 2 of the 6 others, whom it saw through doors. Of the 6 it missed, 4 are on its maps as "maybe", and 2
-are close beside somebody else, so that it took both for one. It took nothing else for a person, but marked one person
-twice. It never fell, and came back every time, after 8.6 minutes and 196 m on average.
+Then the walking robot did the same on 8 more new floors. It found 20 of the 29 people it could get near, and 4 of the
+others are on its maps as "maybe": it could look at them from one side only, through a door or a gap in the rubble. It
+took nothing else for a person. For 0.2 s its outline, legs included, was 2 cm over somebody. It came back from 7 of the
+floors, after 5.4 minutes and 129 m on average, and on one it fell.
 
-Once it walked onto somebody who lay beside a door: for 6 s its outline, legs included, was up to 21 cm over their head.
-It had seen them a moment before, and forgot them after a second, when its camera had turned away. Now it does not walk
-where the camera has seen something until a new picture shows the place empty, or 20 s have gone by
-([`navigator.cpp`](explorer/src/navigator.cpp)). On the same floor it then stopped at their feet, 7 cm too late: what
-lies right in front of its feet, the camera does not show.
+It fell when the pilot changed its mind: it was turning to the right on the spot, and from one moment to the next had to
+go on and turn to the left. In Isaac Lab I repeated that 1,400 times, and it fell 15 times. Now
+[`SpeedControl`](indoor_sar/speed_control.py) lets it stop at once but start gently, and in 1,400 more it did not fall.
+
+An earlier version walked onto somebody who lay beside a door. It had seen them a moment before, and forgot them after a
+second, when its camera had turned away. Now it does not walk where the camera has seen something until a new picture
+shows the place empty, or 20 s have gone by ([`navigator.cpp`](explorer/src/navigator.cpp)). What lies right in front of
+its feet, the camera does not show.
 
 [`depth_camera.py`](indoor_sar/depth_camera.py) turns the depth and the boxes of the detector into points on the floor.
 YOLO runs in a program of its own, [`find_people.py`](../gcs/scripts/find_people.py). What is missing is the camera of
@@ -197,9 +200,9 @@ The SLAM gets only the laser and the odometry: the true motion with a speed erro
 and noise. On floors 200 to 211 (733 m) it was 2.1 cm off on average and never more than 7.6 cm. The odometry alone
 was up to 12 m off.
 
-The laser stays level here, as on a gimbal. Fixed to the body (`--fixed-laser`) it is just as good: 2.0 cm off on average
-and 7.2 cm at most, because the robot leans by only 1°. Its earlier walk leaned by 10 to 30°, and the SLAM got lost that
-way. `--policy model_N.pt` walks with another policy.
+The laser stays level here, as on a gimbal. Fixed to the body (`--fixed-laser`) it is just as good: 2.0 cm off on
+average and 7.2 cm at most, because the robot leans by only 1°. Its earlier walk leaned by 10 to 30°, and the SLAM got
+lost that way. `--policy model_N.pt` walks with another policy.
 
 All walks here were made on a CPU, with PhysX, the physics engine of Isaac Sim, but without Isaac Sim itself. The small
 changes this needs are not in the repository. For speed, the laser of section 1 was worked out on the floor plan; it

@@ -29,6 +29,27 @@ def test_the_speed_control_does_not_push_a_robot_that_starts():
     assert speed[0] == pytest.approx([0.5, 0.0, 0.6], abs=0.05)
 
 
+def test_a_change_of_mind_is_no_jolt():
+    """A robot that turned to the right on the spot, and from one moment to the next had to go on and turn to the left,
+    fell."""
+    control, still = SpeedControl(1, 0.1), np.zeros((1, 3))
+    for _ in range(10):
+        control(np.array([[0.0, 0.0, -1.0]]), np.array([[0.0, 0.0, -1.0]]))
+    told = [control(np.array([[0.5, 0.0, 1.0]]), still)[0] for _ in range(8)]
+    assert 0.0 <= told[0][0] <= 0.25 and 0.0 <= told[0][2] <= 0.5
+    steps = np.diff(told, axis=0)
+    assert steps[:, 0].max() < 0.26 and steps[:, 2].max() < 0.51
+    assert told[-1][0] >= 0.5 and told[-1][2] == 1.0
+
+
+def test_the_robot_may_stop_at_once():
+    control = SpeedControl(1, 0.1)
+    walk(control, [0.5, 0.0, 1.0], 2.0, lambda told: told)
+    slower = control(np.array([[0.2, 0.0, 0.0]]), np.array([[0.5, 0.0, 1.0]]))[0]
+    assert slower[0] < 0.25 and abs(slower[2]) < 0.15
+    assert control(np.zeros((1, 3)), np.array([[0.2, 0.0, 0.0]])).tolist() == [[0.0, 0.0, 0.0]]
+
+
 def test_the_speed_control_makes_up_for_a_robot_that_is_too_slow():
     walked = walk(SpeedControl(1, 0.1), [0.5, 0.0, 0.0], 20.0, lambda told: 0.8 * told)
     assert walked[0] == pytest.approx(10.0, abs=0.3)
