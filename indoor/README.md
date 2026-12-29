@@ -46,16 +46,16 @@ Ten times a second the C++ program [`pilot`](explorer/src/pilot_main.cpp) gets w
 laser, odometry and, with `--people`, what its camera shows. It answers how fast to go, and the walking policy of
 [`quadruped/`](../quadruped/README.md) turns that into steps. The robot starts in any direction and does not know which.
 
-I tested it once on 48 new floors of 24 m x 16 m (`--floors 1800-1847`). All 48 robots saw everything they could get to
+I tested it once on 48 new floors of 24 m x 16 m (`--floors 2100-2147`). All 48 robots saw everything they could get to
 through passages of 1.1 m, and came back. None fell, and none touched a wall with its trunk, hips or thighs. That took
-3.9 minutes and 104 m on average, and the SLAM was 2 cm off. On 15 of the floors rubble closes doors, and there are only
+3.1 minutes and 86 m on average, and the SLAM was 2 cm off. On 12 of the floors rubble closes doors, and there are only
 one or two rooms to see.
 
-With `--people` I tested it on 16 more new floors (`--floors 1900-1915`), with a [simulated
-camera](#looking-for-people). All 16 robots came back, none fell, and none was ever over anybody. They found 30 of the
-40 people they could get near. 3 more are on their maps as "maybe", and they took nothing else for a person. One of them
-turned back at a door that is 1.1 m wide, and so missed 56 of the 180 m² it could have seen. That took 5.3 minutes and
-126 m on average.
+With `--people` I tested it on 16 more new floors (`--floors 1916-1931`), with a [simulated
+camera](#looking-for-people). All 16 robots came back, and none fell or walked onto anybody. They found 31 of the 37
+people they could get near. One more is on their maps as "maybe", and once they took something else for a person. One of
+them turned back at a tight door, and so missed 60 of the 90 m² it could have seen. That took 4.2 minutes and 100 m on
+average.
 
 A robot with legs does not do exactly as it is told: it takes a moment to start, and drifts a little to the side.
 [`SpeedControl`](indoor_sar/speed_control.py) makes up for that. While it walks it needs 1.15 m x 0.65 m, legs included.
@@ -132,7 +132,8 @@ floors, after 5.4 minutes and 129 m on average, and on one it fell.
 
 It fell when the pilot changed its mind: it was turning to the right on the spot, and from one moment to the next had to
 go on and turn to the left. In Isaac Lab I repeated that 1,400 times, and it fell 15 times. Now
-[`SpeedControl`](indoor_sar/speed_control.py) lets it stop at once but start gently, and in 1,400 more it did not fall.
+[`SpeedControl`](indoor_sar/speed_control.py) lets it stop at once but start gently. In 1,400 more it did not fall, and
+neither did any of the 64 robots in the [tests above](#the-walking-robot).
 
 An earlier version walked onto somebody who lay beside a door. It had seen them a moment before, and forgot them after a
 second, when its camera had turned away. Now it does not walk where the camera has seen something until a new picture
