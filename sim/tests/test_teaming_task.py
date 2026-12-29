@@ -600,6 +600,8 @@ def test_robot_profiles():
     # the first policy is a release asset (scripts/download_assets.sh), not a file of the repository: only its place
     assert Path(custom.checkpoint) == quadruped_lab_dir() / "checkpoints_2x" / "height_scanner_model_rslrl5.pt"
     assert Path(rubble.checkpoint) == quadruped_lab_dir() / "checkpoints" / "walk_rubble.pt"
+    assert Path(rubble.level_checkpoint) == quadruped_lab_dir() / "checkpoints" / "walk_flat.pt"
+    assert custom.level_checkpoint == go2.level_checkpoint == ""  # one policy everywhere
     # both custom-quadruped policies walk at the same speed with the same limits, except that the rubble policy may
     # climb steeper ground
     assert replace(rubble.traversability, max_climb_deg=None) == replace(custom.traversability, max_climb_deg=None)

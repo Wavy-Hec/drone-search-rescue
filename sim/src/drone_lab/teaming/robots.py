@@ -27,6 +27,8 @@ class RobotProfile:
     physics: str  # physics preset the policy walks on
     # RSL-RL checkpoint or TorchScript file, fetched by scripts/download_assets.sh. Empty: --checkpoint is required.
     checkpoint: str
+    # Walks where the ground is level, calmer than the other. Empty: that one walks there too.
+    level_checkpoint: str = ""
     traversability: TraversabilityCfg = field(default_factory=TraversabilityCfg)
     cruise_speed: float = 0.7  # on open, straight stretches [m/s]
     lookahead_m: float = 0.8  # of the path follower
@@ -34,11 +36,11 @@ class RobotProfile:
     camera_scale: float = 1.0  # distance of the follow camera, 1 for a Go2-sized robot
 
 
-# The robot as converted from Isaac Lab 2.x, with its height-scan policy. It walks on its calves and climbs worse than
-# with the rubble policy. It is 0.89 m long and 0.47 m wide, feet included.
+# The robot as converted from Isaac Lab 2.x, with its oldest policy. It walks on its calves, and climbs worse than the
+# next one. It is 0.89 m long and 0.47 m wide, feet included.
 CUSTOM_QUAD = RobotProfile(
     key="custom",
-    name="Custom quadruped",
+    name="Custom quadruped, oldest policy",
     task="DroneLab-Rescue-CustomQuad-v0",
     physics="isaacsim_physx",
     checkpoint=str(quadruped_lab_dir() / "checkpoints_2x" / "height_scanner_model_rslrl5.pt"),
@@ -54,13 +56,15 @@ CUSTOM_QUAD = RobotProfile(
     camera_scale=1.25,
 )
 
-# The same robot with feet that touch the ground, and a policy that learned to walk on grounds like that of the site.
+# The same robot with feet that touch the ground, and with two policies: one for level ground, and one that learned to
+# walk on grounds like that of the site.
 CUSTOM_QUAD_RUBBLE = RobotProfile(
     key="custom_rubble",
-    name="Custom quadruped, rubble policy",
+    name="Custom quadruped",
     task="DroneLab-Rescue-CustomQuad-Rubble-v0",
     physics="isaacsim_physx",
     checkpoint=str(quadruped_lab_dir() / "checkpoints" / "walk_rubble.pt"),
+    level_checkpoint=str(quadruped_lab_dir() / "checkpoints" / "walk_flat.pt"),
     # every robot got up a route that rises at 23 deg over half a metre (32 of 32)
     traversability=replace(CUSTOM_QUAD.traversability, max_climb_deg=22.0),
     stand_off_m=1.0,  # the only robot that was walked with a final approach

@@ -32,8 +32,8 @@ seconds.
    to a point and hover there. A target that moves along the path makes it fly the whole survey.
 2. A ground station receives its scans and camera images live, builds a height map, and marks every person a YOLO
    detector finds.
-3. The four-legged robot gets that map, plans a way over the rubble, and walks to a person. Its walking policy was
-   trained by reinforcement learning too.
+3. The four-legged robot gets that map, plans a way over the rubble, and walks to a person. It has one walking policy
+   for level ground and one for slopes and rubble, both trained by reinforcement learning too.
 
 <p align="center">
   <img src="docs/media/flight.gif" height="280"
@@ -45,8 +45,16 @@ seconds.
        alt="The walking robot follows the route planned on the drone's map and stops in front of the person sitting at the foot of the hill, facing them">
 </p>
 
-These films are from Isaac Sim. The last one still shows an earlier walk of the robot; the
-[new one](quadruped/README.md#from-a-shuffle-to-a-walk) is in the films below.
+These films are from Isaac Sim. The last one still shows an earlier walk of the robot. This is how it walks now:
+
+<p align="center">
+  <img src="docs/media/walk_to_person.gif" width="720"
+       alt="The four-legged robot trots calmly off the drone's landing pad, walks down into a crater and up the other side, and stops in front of somebody who lies on the ground">
+</p>
+
+Four moments of a walk on another site, in real time, recorded in Isaac Lab and drawn with three.js. Where the ground is
+level the robot trots calmly, and on slopes it takes quicker steps. [How it learned to
+walk](quadruped/README.md#from-a-shuffle-to-a-walk)
 
 ## Inside: search a building
 
@@ -95,7 +103,7 @@ minutes and about 500 m through the Intel Research Lab in Seattle.
 |---|---|
 | People found by the drone, one flight | all 10 in the survey area, no false alarm, placed 6 cm off on average |
 | Detector, on 7 simulated layouts it was not trained on | 255 of 256 people; the stock YOLO26n: 107. On [real drone photos](gcs/README.md#on-real-photos) it finds fewer people than the stock model |
-| Walking to a person on ten layouts of the site, 32 robots each | 320 of 320 arrived, and none fell, with routes planned on the simulator's own map; on the drone's map 160 of 160 with the [walk before](sim/src/drone_lab/teaming/README.md#results) |
+| Walking to a person on ten layouts of the site, 32 robots each | 320 of 320 arrived, with routes planned on the simulator's own map. One of them fell on the way, was put back on the route, and arrived as well; on the drone's map 160 of 160 with the [walk before](sim/src/drone_lab/teaming/README.md#results) |
 | LiDAR SLAM on the walking robot, 12 floors, 733 m | 2.0 cm off on average, with a laser on its back that measures all rays at once. In recordings of its [earlier walk](indoor/README.md#how-exact-it-is), with a level laser, 1.8 cm; `slam_toolbox` with its default settings 5.7 cm; the odometry alone 2.2 m |
 | Exploring with the SLAM on the walking robot, 48 new floors | all 48 robots saw everything they could get to and came back; none fell or touched a wall with its trunk, hips or thighs; 3.9 minutes and 104 m on average |
 | The same with a simple robot in a 2-D simulator, 100 new floors | on all of them it saw everything it could get to, touched no wall and came back; 3.8 minutes and 107 m on average |

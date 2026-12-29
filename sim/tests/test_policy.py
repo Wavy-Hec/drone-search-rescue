@@ -8,7 +8,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from drone_lab.policy import load_policy
+from drone_lab.policy import by_ground, load_policy
 
 TASK = "DroneLab-Survey-ARL-Robot-1-v0"
 
@@ -60,6 +60,27 @@ def test_a_training_checkpoint(tmp_path):
 
     policy, kind = load_policy(str(tmp_path / "model_0.pt"), env, "cpu", TASK)
     assert kind == "rsl_rl" and torch.allclose(policy(env.obs_buf["policy"]), expected)
+
+
+def test_the_ground_decides_which_policy_walks():
+    def one_point(height):  # the scan is how far the ground is below the robot
+        return torch.cat([torch.tensor([-height]), torch.zeros(186)])
+
+    level = torch.zeros(187)
+    slope = 0.1 * torch.linspace(-0.8, 0.8, 187)  # 6 deg over the length of the scan
+    step = 0.06 * (torch.arange(187) < 93)
+    scans = torch.stack(
+        [level, level - 0.1, one_point(0.005), one_point(0.015), one_point(-0.025), one_point(0.035), step, slope]
+    )
+    body = torch.rand(len(scans), 48)
+
+    policy = by_ground(lambda obs: torch.ones(len(obs), 12), lambda obs: torch.zeros(len(obs), 12))
+    share = policy(torch.cat([body, scans], dim=1))
+    assert share.shape == (8, 12) and bool((share == share[:, :1]).all())
+    on_level, crouching, pebble, stone, hole, block, step, slope = share[:, 0].tolist()
+    assert on_level == crouching == pebble == 1.0
+    assert (stone, hole) == pytest.approx((0.75, 0.25), abs=0.02)
+    assert block == slope == 0.0 and step == pytest.approx(0.0, abs=0.01)
 
 
 def test_a_missing_file(tmp_path):

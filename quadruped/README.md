@@ -13,12 +13,16 @@ There are two walking policies in [`checkpoints`](checkpoints):
 
 | Policy | Where it walks |
 |---|---|
-| `walk_flat.pt` | through [buildings](../indoor/README.md) |
-| `walk_rubble.pt` | over the disaster site to a person |
+| `walk_flat.pt` | through [buildings](../indoor/README.md), and on the disaster site where the ground is level |
+| `walk_rubble.pt` | on the slopes and the rubble of the disaster site |
 
-They replace two older ones that got there too, but [did not really walk](#from-a-shuffle-to-a-walk). The first of those
-was trained in Isaac Lab 2.3, and did worse in Isaac Lab 3.0. [PORT_NOTES.md](PORT_NOTES.md) tells how I found the
-causes.
+On the disaster site the robot has both, and [the ground around it](../sim/src/drone_lab/policy.py) decides: where it is
+level within 1 cm `walk_flat.pt` walks, from 3 cm on `walk_rubble.pt`, and in between a mix of both. `walk_flat.pt` is
+the calmer one: its trunk leans by 0.6° instead of 3°. But it has only practised on level ground.
+
+These two replace two older ones that also reached the people, but [did not really walk](#from-a-shuffle-to-a-walk). The
+first of those was trained in Isaac Lab 2.3, and did worse in Isaac Lab 3.0. [PORT_NOTES.md](PORT_NOTES.md) tells how I
+found the causes.
 
 ## Run it
 
@@ -78,7 +82,7 @@ Told to stand, the two new ones stand still.
 - **Inside**, 48 of 48 robots searched [buildings](../indoor/README.md#the-walking-robot) they had never seen and came
   back. None fell.
 - **Outside**, 320 of 320 robots reached a person on [ten disaster
-  sites](../sim/src/drone_lab/teaming/README.md#results). None fell.
+  sites](../sim/src/drone_lab/teaming/README.md#results). One of them fell on the way.
 - **On stairs, boxes and debris** `walk_rubble.pt` is not good yet: in MuJoCo every fifth walk of 10 seconds there ended
   with a fall. It has mostly practised on ground like that of the disaster site, which has none of them on its routes.
 
@@ -117,16 +121,21 @@ them:
 
 Both policies learned in MuJoCo, on a copy of the robot with the same masses, motors, inputs and outputs: 1,024 robots
 at once, about 2,000 rounds each. On a CPU that is ten times as fast as Isaac Lab, and a walk that holds in two
-simulators does not live off the mistakes of one. The MuJoCo part is not in this repository yet.
+simulators does not live off the mistakes of one. The MuJoCo part is not in this repository.
 
 `walk_flat.pt` had two teachers in the end. One version followed every speed but marched on the spot when it was told to
 stand; another stood still but ignored slow speeds. More training always gave one or the other. So a third network
 learned to imitate the second one when told to stand, and the first one otherwise
 ([DAgger](https://arxiv.org/abs/1011.0686)).
 
+I also made one network for level ground and rubble in this way. In MuJoCo it fell in 7 % of the walks over rubble,
+`walk_rubble.pt` in none, and the two policies with the rule that chooses between them in 1 %. So I kept the rule.
+
 ## Train it further
 
-`walk_rubble.pt` still has to learn boxes, debris and stairs. The rubble task has all of them, and can go on from it:
+`walk_rubble.pt` still has to learn boxes, debris and stairs. The rubble task has all of them, and can go on from it.
+Where the ground is level `walk_flat.pt` keeps walking, so the training only has to make the other one better on rough
+ground:
 
 ```bash
 isaaclab train --rl_library rsl_rl --task Isaac-Velocity-Rubble-Custom-Quad-v0 --num_envs 4096 --max_iterations 2000 \

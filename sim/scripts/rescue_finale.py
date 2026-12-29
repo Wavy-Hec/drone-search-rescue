@@ -28,7 +28,7 @@ for _src in (PROJECT_ROOT.parent / "quadruped" / "src", PROJECT_ROOT / "src"):
 
 from isaaclab.app import add_launcher_args, launch_simulation
 
-from drone_lab.policy import load_policy
+from drone_lab.policy import by_ground, load_policy
 from drone_lab.survey_io import resolve_run_dir
 from drone_lab.teaming.finale.log import log
 from drone_lab.teaming.finale.plan import GOAL_BAND_M, RescuePlan, person_pose, plan_rescue
@@ -50,7 +50,7 @@ LEG_OPTIONS = (
     "robot", "report", "elevation", "grid", "gcs_layer", "pins", "all_pins", "ground_truth", "sar_seed",
     "plain_terrain", "resolution", "no_apron", "obstacle_height", "no_surface_obstacles", "max_goal_snap",
     "person_pose", "max_slope", "max_climb", "max_step", "max_roughness", "robot_radius", "cross_slope_weight",
-    "task", "checkpoint", "physics_backend", "speed", "lookahead",
+    "task", "checkpoint", "no_level_policy", "physics_backend", "speed", "lookahead",
 )  # fmt: skip
 PATH_OPTIONS = ("report", "elevation", "grid", "pins", "checkpoint")
 
@@ -61,8 +61,8 @@ def make_parser() -> argparse.ArgumentParser:
         "--robot",
         choices=tuple(ROBOTS),
         default=next(iter(ROBOTS)),
-        help="custom_rubble: the custom quadruped with its rubble policy. custom: the same robot with its older "
-        "policy. go2: the Unitree Go2 on Newton, needs --checkpoint.",
+        help="custom_rubble: the custom quadruped, with one policy for level ground and one for the rest. custom: the "
+        "same robot with its oldest policy. go2: the Unitree Go2 on Newton, needs --checkpoint.",
     )
     parser.add_argument("--out", type=str, default=None, help="Run name under runs/, or a path.")
     parser.add_argument("--theme", choices=("light", "dark"), default="light", help="Colours of the figures.")
@@ -161,7 +161,17 @@ def add_plan_options(parser: argparse.ArgumentParser) -> None:
 def add_walk_options(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("walk")
     group.add_argument("--task", type=str, default=None, help="Rescue task (default: the robot's).")
-    group.add_argument("--checkpoint", type=str, default=None, help="RSL-RL or TorchScript policy (else the robot's).")
+    group.add_argument(
+        "--checkpoint",
+        type=str,
+        default=None,
+        help="RSL-RL or TorchScript policy (else the robot's). On level ground custom_rubble keeps its own.",
+    )
+    group.add_argument(
+        "--no_level_policy",
+        action="store_true",
+        help="Leave out the calmer policy that custom_rubble has for level ground.",
+    )
     group.add_argument(
         "--physics",
         dest="physics_backend",  # launch_simulation() would act on an option named "physics"
@@ -248,6 +258,7 @@ def robot_profile(args: argparse.Namespace) -> RobotProfile:
         base,
         task=args.task or base.task,
         checkpoint=args.checkpoint or base.checkpoint,
+        level_checkpoint="" if args.no_level_policy else base.level_checkpoint,
         physics=args.physics_backend or base.physics,
         cruise_speed=base.cruise_speed if args.speed is None else args.speed,
         lookahead_m=base.lookahead_m if args.lookahead is None else args.lookahead,
@@ -387,12 +398,16 @@ def walk(
         base = env.unwrapped
         policy, policy_kind = load_policy(profile.checkpoint, base, base.device, profile.task)
         log(f"policy: {profile.checkpoint} ({policy_kind})")
+        if profile.level_checkpoint:
+            level_policy, kind = load_policy(profile.level_checkpoint, base, base.device, profile.task)
+            policy = by_ground(level_policy, policy)
+            log(f"policy on level ground: {profile.level_checkpoint} ({kind})")
         term = base.command_manager.get_term("base_velocity")
         print(str(term), flush=True)
         sensing = WalkSensing(onboard_cfg(args), plan, base, term) if args.replan or args.localize else None
         video = open_walk_video(args, plan, profile, run_dir, base, term) if args.record_video else None
 
-        obs, _ = base.reset()
+        obs, _ = base.reset(seed=args.seed)  # the same start whatever was loaded above
         walk_log = WalkLog(
             term,
             base.scene["robot"].data.root_pos_w.torch.detach().cpu().numpy(),

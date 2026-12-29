@@ -206,11 +206,12 @@ class _WalkEnv:
     def _obs(self):
         import torch
 
-        return {"policy": torch.zeros(self.num_envs, 1)}
+        return {"policy": torch.zeros(self.num_envs, 235)}  # level ground
 
-    def reset(self):
+    def reset(self, seed=None):
         from _world import Walker
 
+        self.seed = seed
         x, y, _, yaw = self.term.route_pose(0.0)
         side = np.array([-np.sin(yaw), np.cos(yaw)])
         self.walkers = [Walker(np.array([x, y]) + 0.2 * (k - 0.5) * side, yaw) for k in range(self.num_envs)]
@@ -221,6 +222,7 @@ class _WalkEnv:
     def step(self, actions):
         import torch
 
+        self.actions = actions
         if self.steps_left is not None:
             self.steps_left -= 1
             if self.steps_left < 0:
@@ -281,7 +283,8 @@ def walk(walk_modules, launcher, monkeypatch, tmp_path):
         return envs[-1]
 
     def load_policy(checkpoint, env, device, task):
-        return (lambda obs: torch.zeros(obs.shape[0], 12)), "stand-in"
+        calm = float(Path(checkpoint).name == "walk_flat.pt")
+        return (lambda obs: torch.full((obs.shape[0], 12), calm)), "stand-in"
 
     monkeypatch.setattr(finale, "launch_simulation", launcher)
     monkeypatch.setattr(finale, "load_policy", load_policy)
@@ -405,6 +408,20 @@ def test_the_summary_says_when_no_stop_passed(walk):
     assert s["approach_cfg"] == plan["approach_cfg"] and s["approach_cfg"]["stand_off_m"] == 1.0
     assert env.term.planned_route.final_leg_m == 0.0 and not any(f.stops_at_line for f in env.term.followers)
     assert "approach         : none, no stop 1 m or more from the person's footprint passes the rules" in text
+
+
+def test_on_level_ground_the_calm_policy_walks(walk):
+    env, _, s, text = walk("--sar_seed", "2")
+    assert bool((env.actions == 1.0).all())
+    assert Path(s["checkpoint"]).name == "walk_rubble.pt" and Path(s["level_checkpoint"]).name == "walk_flat.pt"
+    assert "/ walk_rubble.pt (stand-in), on level ground walk_flat.pt" in text
+    assert env.seed == 0
+
+
+def test_one_policy_everywhere(walk):
+    env, _, s, text = walk("--sar_seed", "2", "--no_level_policy")
+    assert bool((env.actions == 0.0).all())
+    assert s["level_checkpoint"] is None and "/ walk_rubble.pt (stand-in)" in text
 
 
 def test_a_walk_on_the_plain_terrain(walk):

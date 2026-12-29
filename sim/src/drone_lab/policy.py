@@ -1,7 +1,8 @@
-"""Load a trained policy. Imports without a simulator and without PyTorch."""
+"""Load trained policies, and make one out of two. Imports without a simulator and without PyTorch."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,6 +10,10 @@ if TYPE_CHECKING:
     import torch
 
     from isaaclab.envs import ManagerBasedRLEnv
+
+    Policy = Callable[[torch.Tensor], torch.Tensor]
+
+HEIGHT_SCAN = slice(48, None)  # of the inputs of a walking policy: the ground at 187 points around the robot
 
 
 def load_policy(checkpoint: str, env: ManagerBasedRLEnv, device: str, task: str) -> tuple[torch.nn.Module, str]:
@@ -44,3 +49,16 @@ def load_policy(checkpoint: str, env: ManagerBasedRLEnv, device: str, task: str)
     policy = runner.alg.get_policy().as_jit().to(device)
     policy.eval()
     return policy, "rsl_rl"
+
+
+def by_ground(level: Policy, rough: Policy) -> Policy:
+    """One walking policy out of two: ``level`` where every point of the ground around the robot is within 1 cm of
+    their mean height, ``rough`` where one of them is 3 cm or more off, and a mix of both in between."""
+
+    def policy(obs: torch.Tensor) -> torch.Tensor:
+        scan = obs[:, HEIGHT_SCAN]
+        uneven = (scan - scan.mean(dim=1, keepdim=True)).abs().amax(dim=1, keepdim=True)
+        share = ((0.03 - uneven) / 0.02).clamp(0.0, 1.0)
+        return share * level(obs) + (1.0 - share) * rough(obs)
+
+    return policy

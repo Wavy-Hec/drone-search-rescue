@@ -65,6 +65,7 @@ def summarize_walk(
         "task": profile.task,
         "physics": profile.physics,
         "checkpoint": str(Path(profile.checkpoint).expanduser().resolve()),
+        "level_checkpoint": str(Path(profile.level_checkpoint).resolve()) if profile.level_checkpoint else None,
         "cruise_speed_mps": profile.cruise_speed,
         "lookahead_m": profile.lookahead_m,
         "retries": args.retries,
@@ -188,6 +189,7 @@ def format_summary(s: dict) -> str:
     if s["strict_success"]:
         strict = f"yes (held {hold} s without a fall, within {radius} m of a real person)"
     falls = f" at {[(f['x'], f['y']) for f in s['fall_events']]}" if s["falls"] else ""
+    level = f", on level ground {Path(s['level_checkpoint']).name}" if s.get("level_checkpoint") else ""
     lines = [
         f"Rescue finale ({s['robot']})",
         _line("outcome", s["outcome"] + (" (arrived)" if s["arrived"] else "")),
@@ -201,7 +203,7 @@ def format_summary(s: dict) -> str:
         _line("cross-track", f"mean {s['cross_track_mean_m']} m, max {s['cross_track_max_m']} m"),
         _line("mean speed", f"{s['mean_speed_mps']} m/s (cruise {s['cruise_speed_mps']} m/s)"),
         _line("min clearance", f"{s['min_clearance_m']} m to the nearest no-go cell (planning map)"),
-        _line("physics / policy", f"{s['physics']} / {Path(s['checkpoint']).name} ({s['policy_kind']})"),
+        _line("physics / policy", f"{s['physics']} / {Path(s['checkpoint']).name} ({s['policy_kind']}){level}"),
         _line("sim / wall time", f"{s['sim_time_s']:.1f} s / {s['wall_time_s']:.0f} s"),
     ]
     if s["goal_check"]:
